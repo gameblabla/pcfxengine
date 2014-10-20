@@ -33,13 +33,13 @@ u8 ioprt_io_r(u16 adr)
     return g_io_buf;
 
   simpad = (((val >> 8) & 1) << 0) | /* Up */
-           (((val >> 9) & 1) << 2) | /* Right */
-           (((val >>10) & 1) << 1) | /* Down */
+           (((val >> 9) & 1) << 1) | /* Right */
+           (((val >>10) & 1) << 2) | /* Down */
            (((val >>11) & 1) << 3) | /* Left */
            (((val >> 0) & 1) << 4) | /* BtnI */
-           (((val >> 1) & 1) << 6) | /* BtnII */
-           (((val >> 6) & 1) << 7) | /* Select */
-           (((val >> 7) & 1) << 8);  /* Run */
+           (((val >> 1) & 1) << 5) | /* BtnII */
+           (((val >> 6) & 1) << 6) | /* Select */
+           (((val >> 7) & 1) << 7);  /* Run */
   simpad = ~simpad;
 
   if(ioprt_state & 1) /* Dirpad */
