@@ -1,8 +1,6 @@
 	.section .text
 	.align	4
 
-#define SNDBOX_BASE 0x100
-
 	.global	_intctrl_init
 	.global	_intctrl_reset
 	.global	_intctrl_io_r
