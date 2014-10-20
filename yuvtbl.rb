@@ -23,16 +23,16 @@ def rgb2yuv(r,g,b)
 end
 
 def gen_rgb2yuv
-  print "static u16 rgb2yuv_tbl[512] = {\n"
+  print "_rgb2yuv_tbl:\n"
   for i in 0...512
     r = (i >> 3) & 7
     g = (i >> 6) & 7
     b = (i >> 0) & 7
-    print "  " if (i & 15) == 0
-    printf "0x%04X,", rgb2yuv(r,g,b)
-    print "\n" if (i & 15) == 15
+    print "\t.short\t" if (i & 7) == 0
+    printf "0x%04X", rgb2yuv(r,g,b)
+    print "," if (i & 7) != 7
+    print "\n" if (i & 7) == 7
   end
-  print "};\n"
 end
 
 gen_rgb2yuv
