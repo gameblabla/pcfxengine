@@ -24,7 +24,5 @@ int main(int argc, char *argv[])
   emu_init();
   ui_init();
 
-  for(;;) {
-    emu_loop();
-  }
+  emu_run();
 }

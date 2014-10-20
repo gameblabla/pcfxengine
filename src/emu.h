@@ -3,6 +3,6 @@
 
 void emu_init(void);
 void emu_reset(void);
-void emu_loop(void);
+void emu_run(void);
 
 #endif

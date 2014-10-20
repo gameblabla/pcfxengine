@@ -1,3 +1,5 @@
+	.section .text
+	.align	4
 /* If set, allows mem_fetch to handle I/O fetches */
 /* Otherwise we kind of read from non-emulated memory when that happens. */
 /* Theoretically, this will never happen, so it's ok, but leaving this
