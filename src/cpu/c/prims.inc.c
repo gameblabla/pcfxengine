@@ -240,7 +240,7 @@ if(g_cpu.p & PFLG_D) { \
 
 #define OP_Bcond(COND) \
   if(COND) \
-    g_cpu.pc = adr;
+    g_cpu.pc = param;
 
 #define OP_BVC OP_Bcond(!(g_cpu.p & PFLG_V))
 #define OP_BVS OP_Bcond( (g_cpu.p & PFLG_V))
@@ -312,15 +312,15 @@ if(g_cpu.p & PFLG_D) { \
 
 #define OP_TRB \
   g_cpu.p &= ~(PFLG_Z | PFLG_V | PFLG_N); \
-  param &= ~g_cpu.a; \
   g_cpu.p |= param & (PFLG_N | PFLG_V); \
+  param &= ~g_cpu.a; \
   if(param == 0) \
     g_cpu.p |= PFLG_Z;
 
 #define OP_TSB \
   g_cpu.p &= ~(PFLG_Z | PFLG_V | PFLG_N); \
-  param |= g_cpu.a; \
   g_cpu.p |= param & (PFLG_N | PFLG_V); \
+  param |= g_cpu.a; \
   if(param == 0) \
     g_cpu.p |= PFLG_Z;
 
