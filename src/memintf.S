@@ -40,7 +40,6 @@ _mem_fetch8:
 
 	add	r10, r6
 	ld.b	0[r6], r10
-	andi	0xFF, r10, r10
 	jmp	[lp]
 
 /* u16 mem_fetch16(void); */
@@ -64,7 +63,6 @@ _mem_fetch16:
 
 	add	r10, r6
 	ld.h	0[r6], r10
-	andi	0xFFFF, r10, r10
 	jmp	[lp]
 
 #if MEM16_BANKSTRADDLE_ALLOWED
@@ -95,7 +93,6 @@ _mem_fetch16_straddle:
 	ld.b	0[r6], r11
 	shl	8, r11
 	or	r11, r10
-	andi	0xFFFF, r10, r10
 	jmp	[lp]
 #endif
 
@@ -112,7 +109,6 @@ _mem_r8:
 
 	add	r10, r6
 	ld.b	0[r6], r10
-	andi	0xFF, r10, r10
 	jmp	[lp]
 
 /* u8 mem_r8_hw(u32 adr); */
@@ -128,7 +124,6 @@ _mem_r8_hw:
 
 	add	r10, r6
 	ld.b	0[r6], r10
-	andi	0xFF, r10, r10
 	jmp	[lp]
 
 /* I/O (Segment FF) */
