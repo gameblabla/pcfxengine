@@ -1,0 +1,8 @@
+*.bin
+*.cue
+*.o
+*.elf
+lbas.h
+*.pce
+*.hes
+
