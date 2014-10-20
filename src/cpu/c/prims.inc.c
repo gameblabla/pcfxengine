@@ -49,9 +49,9 @@
 
 #define ADDR_IX \
   base = mem_fetch8(g_cpu.pc++) + g_cpu.x; \
-  adr = mem_r8(base); \
+  adr = mem_r8(ZP_BASE | base); \
   base++; \
-  adr |= mem_r8(base) << 8;
+  adr |= mem_r8(ZP_BASE | base) << 8;
 
 #define ADDR_IY \
   base = mem_fetch8(g_cpu.pc++); \
