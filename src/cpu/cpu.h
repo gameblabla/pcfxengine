@@ -3,20 +3,34 @@
 
 typedef struct CpuState CpuState;
 struct CpuState {
+/* +0 */
   s32 cyc_left;
 
+/* +4 */
   u16 pc;
+/* +6 */
   u16 pad1;
+/* +8 */
   u8 s;
+/* +9 */
   u8 pad2_fix1;
 
+/* +A */
   u8 a;
+/* +B */
   u8 p;
+/* +C */
   u8 x;
+/* +D */
   u8 y;
 
+/* +E */
   u8 speed;
+/* +F */
+  u8 pad3;
+/* +10 */
   u8 irq_mask;
+/* +11 */
   u8 irq_pend;
 };
 
