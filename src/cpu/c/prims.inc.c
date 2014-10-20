@@ -230,6 +230,14 @@ if(g_cpu.p & PFLG_D) { \
     g_cpu.pc += disp; \
   }else \
     g_cpu.pc++;
+#define OP_BBR0 OP_BBR(0)
+#define OP_BBR1 OP_BBR(1)
+#define OP_BBR2 OP_BBR(2)
+#define OP_BBR3 OP_BBR(3)
+#define OP_BBR4 OP_BBR(4)
+#define OP_BBR5 OP_BBR(5)
+#define OP_BBR6 OP_BBR(6)
+#define OP_BBR7 OP_BBR(7)
 
 #define OP_BBS(I) \
   if(param & (1 << I)) { \
@@ -237,6 +245,14 @@ if(g_cpu.p & PFLG_D) { \
     g_cpu.pc += disp; \
   }else \
     g_cpu.pc++;
+#define OP_BBS0 OP_BBS(0)
+#define OP_BBS1 OP_BBS(1)
+#define OP_BBS2 OP_BBS(2)
+#define OP_BBS3 OP_BBS(3)
+#define OP_BBS4 OP_BBS(4)
+#define OP_BBS5 OP_BBS(5)
+#define OP_BBS6 OP_BBS(6)
+#define OP_BBS7 OP_BBS(7)
 
 #define OP_Bcond(COND) \
   if(COND) \
@@ -325,7 +341,24 @@ if(g_cpu.p & PFLG_D) { \
     g_cpu.p |= PFLG_Z;
 
 #define OP_SMB(I) param |= 1 << I;
+#define OP_SMB0 OP_SMB(0)
+#define OP_SMB1 OP_SMB(1)
+#define OP_SMB2 OP_SMB(2)
+#define OP_SMB3 OP_SMB(3)
+#define OP_SMB4 OP_SMB(4)
+#define OP_SMB5 OP_SMB(5)
+#define OP_SMB6 OP_SMB(6)
+#define OP_SMB7 OP_SMB(7)
+
 #define OP_RMB(I) param &= ~(1 << I);
+#define OP_RMB0 OP_RMB(0)
+#define OP_RMB1 OP_RMB(1)
+#define OP_RMB2 OP_RMB(2)
+#define OP_RMB3 OP_RMB(3)
+#define OP_RMB4 OP_RMB(4)
+#define OP_RMB5 OP_RMB(5)
+#define OP_RMB6 OP_RMB(6)
+#define OP_RMB7 OP_RMB(7)
 
 #define OP_LDA g_cpu.a = param; PRIM_ZN_MASK(g_cpu.a);
 #define OP_LDX g_cpu.x = param; PRIM_ZN_MASK(g_cpu.x);
@@ -384,3 +417,5 @@ if(g_cpu.p & PFLG_D) { \
     mem_w8(blk_dst, mem_r8(blk_src++)); \
   } while(--blk_len);
 
+#define OP_BRK cpu_irq(CPUV_BRK);
+#define OP_NOP
