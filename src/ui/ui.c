@@ -224,7 +224,7 @@ static DbgInfo dbginfo[] = {
 };
 void ui_dbg_update(void)
 {
-  u32 val;
+  u32 val = 0;
   DbgInfo *ptr;
   for(ptr = dbginfo; ptr->ptr != NULL; ptr++) {
     switch(ptr->size) {

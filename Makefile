@@ -31,7 +31,7 @@ LDFLAGS       += -O2
 endif
 
 CFLAGS        += -mno-long-calls -mno-prolog-function
-CFLAGS        += -Wall
+CFLAGS        += -Wall -Werror
 
 ELF_TARGET     = fxeng.elf
 BIN_TARGET     = fxeng.bin

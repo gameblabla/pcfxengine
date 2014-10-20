@@ -25,4 +25,5 @@ int main(int argc, char *argv[])
   ui_init();
 
   emu_run();
+  return 0;
 }
