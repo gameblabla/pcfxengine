@@ -415,9 +415,12 @@ def gen_asm_skels
       lname = insn[1]
       printf "\n/**** %s ****/\n", insn[1]
     end
+    name = insn[1].downcase
+    name += "_"+insn[2] if insn[2] != "none" 
+
     func = sprintf "OP_%s", insn[1].upcase
-    func = sprintf "A%s_%s\t%s", insn[4], insn[2].upcase, func if insn[2] != "none"
-    printf "cpuop_%s: /* 0x%02X */\n\t%s\n\tjr\topcode_end\n", insn[1], insn[0], func
+    func = sprintf "A%s_%s(%s)", insn[4], insn[2].upcase, func if insn[2] != "none"
+    printf "cpuop_%s: /* 0x%02X */\n\t%s\n\tjr\topcode_end\n", name, insn[0], func
   end
 end
 
@@ -429,10 +432,7 @@ def gen_opfunc_list
     name = insn[1].downcase
     name += "_"+insn[2] if insn[2] != "none" 
     name = "BAD" if insn[1] == "BAD"
-    printf "\t.long\t" if (i & 3) == 0
-    printf "%-17s", (sprintf "cpuop_%s", name)
-    printf "," if (i & 3) != 3
-    printf "\n" if (i & 3) == 3
+    printf "\tjr\tcpuop_%s\n", name
   end
 end
 
@@ -448,12 +448,27 @@ def gen_opcyc_list
   end
 end
 
-def gen_asm_stuff
-  gen_asm_skels
-  gen_opfunc_list
-  gen_opcyc_list
+def gen_zntbl
+  printf "_cpu_zn_tbl:\n"
+  for i in 0..255
+    flg = "0"
+    flg = "PFLG_Z" if i == 0
+    flg = "PFLG_N" if i >= 0x80
+    printf "\t.byte\t" if (i & 7) == 0
+    printf "%6s", flg
+    printf "," if (i & 7) != 7
+    printf "\n" if (i & 7) == 7
+  end
 end
 
-gen_c_stuff
-#gen_asm_stuff
+def gen_asm_stuff
+  gen_asm_skels
+  printf "_cpu_tbl_base:\n\n"
+  gen_opfunc_list
+  gen_opcyc_list
+  gen_zntbl
+end
+
+#gen_c_stuff
+gen_asm_stuff
 

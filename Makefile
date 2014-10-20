@@ -1,6 +1,6 @@
 DEBUG = 0
 
-CPU_CORE       = c
+CPU_CORE       = asm
 
 CD_OBJECTS     =
 OBJECTS        = src/main.o src/emu.o \
@@ -18,6 +18,7 @@ CFLAGS        += -DCPUCORE_C=1
 OBJECTS       += src/cpu/$(CPU_CORE)/core.o
 else ifeq ($(CPU_CORE),asm)
 CFLAGS        += -DCPUCORE_ASM=1
+OBJECTS       += src/cpu/$(CPU_CORE)/core.o
 endif
 
 ifeq ($(DEBUG),1)
