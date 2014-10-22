@@ -70,4 +70,5 @@ _emu_loop:
 	cmp	0, r11
 	be	_emu_loop
 	ori	50000, r0, r6
-	jr	_cpu_run
+	jal	_cpu_run
+	jmp	_emu_loop
