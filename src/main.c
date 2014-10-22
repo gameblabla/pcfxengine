@@ -4,8 +4,6 @@ int g_running;
 
 int main(int argc, char *argv[])
 {
-  /* Make sure cache is enabled */
-  cache_enable();
   /* Mask off all the IRQs then let the CPU manage interrupts */
   irq_set_mask(0xFF);
   irq_enable();
