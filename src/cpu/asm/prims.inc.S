@@ -504,15 +504,19 @@
 	PRIM_ZN_MASK(ERG_PARAM)
 #define OP_DEX \
 	add	-1, ERG_X ;\
+	andi	0xFF, ERG_X, ERG_X ;\
 	PRIM_ZN_MASK(ERG_X)
 #define OP_INX \
 	add	1, ERG_X ;\
+	andi	0xFF, ERG_X, ERG_X ;\
 	PRIM_ZN_MASK(ERG_X)
 #define OP_DEY \
 	add	-1, ERG_Y ;\
+	andi	0xFF, ERG_Y, ERG_Y ;\
 	PRIM_ZN_MASK(ERG_Y)
 #define OP_INY \
 	add	1, ERG_Y ;\
+	andi	0xFF, ERG_Y, ERG_Y ;\
 	PRIM_ZN_MASK(ERG_Y)
 
 #define OP_TST \
@@ -530,49 +534,49 @@
 	be	1f ;\
 	mov	7, r6 ;\
 	jal	_mem_getmpr ;\
-	mov	r10, ERG_A ;\
+	andi	0xFF, r10, ERG_A ;\
 	br	2f ;\
 1:	andi	0x40, ERG_PARAM, r0 ;\
 	be	1f ;\
 	mov	6, r6 ;\
 	jal	_mem_getmpr ;\
-	mov	r10, ERG_A ;\
+	andi	0xFF, r10, ERG_A ;\
 	br	2f ;\
 1:	andi	0x20, ERG_PARAM, r0 ;\
 	be	1f ;\
 	mov	5, r6 ;\
 	jal	_mem_getmpr ;\
-	mov	r10, ERG_A ;\
+	andi	0xFF, r10, ERG_A ;\
 	br	2f ;\
 1:	andi	0x10, ERG_PARAM, r0 ;\
 	be	1f ;\
 	mov	4, r6 ;\
 	jal	_mem_getmpr ;\
-	mov	r10, ERG_A ;\
+	andi	0xFF, r10, ERG_A ;\
 	br	2f ;\
 1:	andi	0x08, ERG_PARAM, r0 ;\
 	be	1f ;\
 	mov	3, r6 ;\
 	jal	_mem_getmpr ;\
-	mov	r10, ERG_A ;\
+	andi	0xFF, r10, ERG_A ;\
 	br	2f ;\
 1:	andi	0x04, ERG_PARAM, r0 ;\
 	be	1f ;\
 	mov	2, r6 ;\
 	jal	_mem_getmpr ;\
-	mov	r10, ERG_A ;\
+	andi	0xFF, r10, ERG_A ;\
 	br	2f ;\
 1:	andi	0x02, ERG_PARAM, r0 ;\
 	be	1f ;\
 	mov	1, r6 ;\
 	jal	_mem_getmpr ;\
-	mov	r10, ERG_A ;\
+	andi	0xFF, r10, ERG_A ;\
 	br	2f ;\
 1:	andi	0x01, ERG_PARAM, r0 ;\
 	be	2f ;\
 	mov	0, r6 ;\
 	jal	_mem_getmpr ;\
-	mov	r10, ERG_A ;\
+	andi	0xFF, r10, ERG_A ;\
 2:
 
 #define OP_TAM \
@@ -781,10 +785,12 @@
 	mov	r0, r20 ;\
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	add	r20, r6 ;\
+	andi	0xFFFF, r6, r6 ;\
 	jal	_mem_r8 ;\
 	mov	r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	addi	1, r6, r10 ;\
+	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKDST[sp] ;\
 	jal	_mem_w8 ;\
 	xori	1, r20, r20 ;\
@@ -795,11 +801,13 @@
 #define OP_TDD \
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	addi	-1, r6, r10 ;\
+	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKSRC[sp] ;\
 	jal	_mem_r8 ;\
 	mov	r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	addi	-1, r6, r10 ;\
+	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKDST[sp] ;\
 	jal	_mem_w8 ;\
 	ld.w	ESTK_BLKLEN[sp], r6 ;\
@@ -810,11 +818,13 @@
 	mov	r0, r20 ;\
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	addi	1, r6, r10 ;\
+	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKSRC[sp] ;\
 	jal	_mem_r8 ;\
 	mov	r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	add	r20, r6 ;\
+	andi	0xFFFF, r6, r6 ;\
 	jal	_mem_w8 ;\
 	xori	1, r20, r20 ;\
 	ld.w	ESTK_BLKLEN[sp], r6 ;\
@@ -824,11 +834,13 @@
 #define OP_TII \
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	addi	1, r6, r10 ;\
+	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKSRC[sp] ;\
 	jal	_mem_r8 ;\
 	mov	r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	addi	1, r6, r10 ;\
+	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKDST[sp] ;\
 	jal	_mem_w8 ;\
 	ld.w	ESTK_BLKLEN[sp], r6 ;\
@@ -838,6 +850,7 @@
 #define OP_TIN \
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	addi	1, r6, r10 ;\
+	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKSRC[sp] ;\
 	jal	_mem_r8 ;\
 	mov	r10, r7 ;\
