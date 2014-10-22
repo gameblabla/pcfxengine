@@ -140,6 +140,9 @@ _vce_io_w_0:
 	andi	3, r7, r7
 	out.h	r0, VCE_BASE+0[r0]
 	shl	3, r7
+	in.h	VCE_BASE+4[r0], r10
+	andi	0x400, r10, r10
+	or	r10, r7
 	ori	0x300, r7, r7
 	out.h	r7, VCE_BASE+4[r0]
 	jmp	[lp]
