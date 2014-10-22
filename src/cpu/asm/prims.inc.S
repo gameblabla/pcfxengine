@@ -464,7 +464,7 @@
 1:
 
 #define OP_BRA \
-	mov	ERG_PARAM, ERG_PC
+	andi	0xFFFF, ERG_PARAM, ERG_PC
 
 #define OP_TAX \
 	mov	ERG_A, ERG_X ;\
@@ -688,13 +688,13 @@
 #define OP_RMB7 OP_RMB(7)
 
 #define OP_LDA \
-	mov	ERG_PARAM, ERG_A ;\
+	andi	0xFF, ERG_PARAM, ERG_A ;\
 	PRIM_ZN_MASK(ERG_A)
 #define OP_LDX \
-	mov	ERG_PARAM, ERG_X ;\
+	andi	0xFF, ERG_PARAM, ERG_X ;\
 	PRIM_ZN_MASK(ERG_X)
 #define OP_LDY \
-	mov	ERG_PARAM, ERG_Y ;\
+	andi	0xFF, ERG_PARAM, ERG_Y ;\
 	PRIM_ZN_MASK(ERG_Y)
 
 #define OP_STA \
@@ -718,12 +718,12 @@
 
 #define OP_RTS \
 	jal	_cpu_pop_int ;\
-	andi	0xFF, r10, r20 ;\
+	andi	0xFF, r10, ERG_PC ;\
 	jal	_cpu_pop_int ;\
 	shl	8, r10 ;\
-	or	r20, r10 ;\
-	add	1, r10 ;\
-	andi	0xFFFF, r10, ERG_PC
+	or	r10, ERG_PC ;\
+	add	1, ERG_PC ;\
+	andi	0xFFFF, ERG_PC, ERG_PC
 
 #define OP_PHA \
 	mov	ERG_A, r6 ;\
@@ -802,7 +802,6 @@
 	addi	-1, r6, r10 ;\
 	st.h	r10, ESTK_BLKDST[sp] ;\
 	jal	_mem_w8 ;\
-	xori	1, r20, r20 ;\
 	ld.w	ESTK_BLKLEN[sp], r6 ;\
 	add	-1, r6 ;\
 	st.h	r6, ESTK_BLKLEN[sp] ;\
@@ -832,7 +831,6 @@
 	addi	1, r6, r10 ;\
 	st.h	r10, ESTK_BLKDST[sp] ;\
 	jal	_mem_w8 ;\
-	xori	1, r20, r20 ;\
 	ld.w	ESTK_BLKLEN[sp], r6 ;\
 	add	-1, r6 ;\
 	st.h	r6, ESTK_BLKLEN[sp] ;\
@@ -845,7 +843,6 @@
 	mov	r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	jal	_mem_w8 ;\
-	xori	1, r20, r20 ;\
 	ld.w	ESTK_BLKLEN[sp], r6 ;\
 	add	-1, r6 ;\
 	st.h	r6, ESTK_BLKLEN[sp] ;\
