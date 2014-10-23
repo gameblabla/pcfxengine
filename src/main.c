@@ -12,6 +12,7 @@ int main(int argc, char *argv[])
 	eris_tetsu_init();
 	eris_tetsu_set_priorities(0, 0, 1, 2, 3, 4, 5);
 	eris_tetsu_set_king_palette(KING_PAL_BASE,KING_PAL_BASE,KING_PAL_BASE,KING_PAL_BASE);
+  /* Set the 7up palettes */
   out16(VCE_BASE+0, 0x04);
   out16(VCE_BASE+4, 0x8000);
 
