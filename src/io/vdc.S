@@ -72,6 +72,7 @@ _vdc_reset:
 	st.h	r0, 0[r10]
 	not	r0, r11
 	st.h	r11, 2[r10]
+	st.w	r0, 4[r10]
 	jmp	[lp]
 
 /* u8 vdc_io_r(u16 adr); */
@@ -79,19 +80,27 @@ _vdc_io_r:
 	shl	31, r6
 	bnc	1f
 	bne	2f
-/* 2 */
+/* Low */
 	movhi	hi(_vdc_reg), r0, r10
 	ld.b	lo(_vdc_reg)[r10], r10
 	cmp	2, r10
 	be	3f
 
 	in.h	VDC_BASE+4[r0], r10
+	andi	0xFF, r10, r10
 	jmp	[lp]
+/* Reading VRR, need to reload cached MARR */
 3:
-	movhi	hi(_vdc_rdbuf), r0, r10
-	ld.b	lo(_vdc_rdbuf)[r10], r10
+	in.h	VDC_BASE+4[r0], r10
+	andi	0xFF, r10, r10
+	mov	1, r11
+	out.h	r11, VDC_BASE[r0]
+	movhi	hi(_vdc_regbuf+2), r0, r11
+	ld.h	lo(_vdc_regbuf+2)[r11], r11
+	out.h	r11, VDC_BASE+4[r0]
+	andi	0xFF, r10, r10
 	jmp	[lp]
-/* 3 */
+/* High */
 2:
 	movhi	hi(_vdc_reg), r0, r10
 	ld.b	lo(_vdc_reg)[r10], r10
@@ -100,13 +109,17 @@ _vdc_io_r:
 
 	in.h	VDC_BASE+4[r0], r10
 	shr	8, r10
+	andi	0xFF, r10, r10
 	jmp	[lp]
+/* Reading VRR, need to update cached MARR */
 3:
-	movhi	hi(_vdc_rdbuf), r0, r1
-	movea	lo(_vdc_rdbuf)[r1], r1
-	ld.b	1[r1], r10
-	in.h	VDC_BASE+4[r0], r11
-	st.h	r11, 0[r1]
+	movhi	hi(_vdc_regbuf+2), r0, r1
+	ld.h	lo(_vdc_regbuf+2)[r1], r11
+	add	1, r11
+	st.h	r11, lo(_vdc_regbuf+2)[r1]
+	in.h	VDC_BASE+4[r0], r10
+	shr	8, r10
+	andi	0xFF, r10, r10
 	jmp	[lp]
 
 /* Status/zero */
@@ -157,21 +170,18 @@ _vdc_io_w:
 	st.b	r7, 1[r1]
 	ld.h	0[r1], r12
 	out.h	r12, VDC_BASE+4[r0]
-	mov	2, r11
-	cmp	r11, r10
+	cmp	4, r10
 	bne	3f
-	out.h	r11, VDC_BASE[r0]
-	movhi	hi(_vdc_rdbuf), r0, r1
-	in.h	VDC_BASE+4[r0], r10
-	st.h	r10, lo(_vdc_rdbuf)[r1]
-	movhi	hi(_vdc_reg), r0, r1
-	ld.b	lo(_vdc_reg)[r1], r10
-	out.h	r10, VDC_BASE[r0]
-	jmp	[lp]
+/* Writing VWR, need to update cached MAWR */
+	ld.h	-4[r1], r11
+	add	1, r11
+	st.h	r11, -4[r1]
+	br	3f
 /* Select/Nop */
 1:
 	bne	3f
 /* Select */
+	andi	0xFF, r7, r7
 	out.h	r7, VDC_BASE[r0]
 	st.b	r7, lo(_vdc_reg)[r1]
 /* Nop */

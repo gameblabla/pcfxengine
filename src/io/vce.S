@@ -102,6 +102,7 @@ _vce_io_r:
 	shl	1, r10
 	movhi	hi(_vce_palcache), r10, r10
 	ld.b	lo(_vce_palcache)[r10], r10
+	andi	0xFF, r10, r10
 	jmp	[lp]
 /* hi */
 2:
@@ -113,6 +114,7 @@ _vce_io_r:
 	shl	1, r10
 	movhi	hi(_vce_palcache+1), r10, r10
 	ld.b	lo(_vce_palcache+1)[r10], r10
+	andi	0x01, r10, r10
 	ori	0xFE, r10, r10
 1:
 	jmp	[lp]
@@ -128,6 +130,7 @@ _vce_io_w_jmptbl:
 	.long	_vce_io_w_null
 /* void vce_io_w(u16 adr, u8 dat); */
 _vce_io_w:
+	andi	0xFF, r7, r7
 	andi	7, r6, r6
 	shl	2, r6
 	movhi	hi(_vce_io_w_jmptbl), r6, r10
