@@ -34,6 +34,24 @@
 	andi	~(PFLG_Z|PFLG_N), ERG_P, ERG_P ;\
 	PRIM_ZN(REG)
 
+#define PFX_T \
+	andi	PFLG_T, ERG_P, r0 ;\
+	be	1f ;\
+	st.b	ERG_A, ESTK_TSAVE_A[sp] ;\
+	ori	ZP_BASE, ERG_X, r6 ;\
+	jal	_mem_r8 ;\
+	andi	0xFF, r10, ERG_A ;\
+1:
+
+#define SFX_T \
+	andi	PFLG_T, ERG_P, r0 ;\
+	be	1f ;\
+	ori	ZP_BASE, ERG_X, r6 ;\
+	mov	ERG_A, r7 ;\
+	jal	_mem_w8 ;\
+	ld.h	ESTK_TSAVE_A[sp], ERG_A ;\
+1:
+
 /********************************************************/
 /**************** ADDRESS MODE RAW PRIMS ****************/
 /********************************************************/
@@ -259,8 +277,7 @@
 /**********************************************/
 /**************** OPCODE PRIMS ****************/
 /**********************************************/
-/* TODO: This needs T and D flag support */
-#define OP_ADC \
+#define OP_ADC PFX_T ;\
 	andi	PFLG_D, ERG_P, r0 ;\
 	bne	1f ;\
 	andi	PFLG_C, ERG_P, r10 ;\
@@ -279,13 +296,38 @@
 	shr	8, r10 ;\
 	andi	PFLG_C, r10, r10 ;\
 	or	r10, ERG_P ;\
-	PRIM_ZN(ERG_A) ;\
 	br	2f ;\
 1: /* Decimal mode */ ;\
-2:
+	andi	PFLG_C, ERG_P, r10 ;\
+	andi	0xF, ERG_A, r11 ;\
+	andi	0xF, ERG_PARAM, r12 ;\
+	andi	0xF0, ERG_A, r13 ;\
+	andi	0xF0, ERG_PARAM, r14 ;\
+	add	r11, r10 ;\
+	add	r14, r13 ;\
+	add	r12, r10 ;\
+	andi	~(PFLG_N|PFLG_Z|PFLG_C), ERG_P, ERG_P ;\
+	cmp	10, r10 ;\
+	blt	1f ;\
+	add	6, r10 ;\
+	addi	0x10, r13, r13 ;\
+1: ;\
+	movea	0xA0, r0, r11 ;\
+	cmp	r11, r10 ;\
+	blt	1f ;\
+	addi	0x60, r13, r13 ;\
+1: ;\
+	andi	0xF0, r13, r11 ;\
+	andi	0xF, r10, ERG_A ;\
+	or	r11, ERG_A ;\
+	shr	8, r13 ;\
+	andi	PFLG_C, r13, r13 ;\
+	or	r13, ERG_P ;\
+2: /* Common ending */ ;\
+	PRIM_ZN(ERG_A) ;\
+	SFX_T
 
-/* TODO: This needs T and D flag support */
-#define OP_SBC \
+#define OP_SBC PFX_T ;\
 	andi	PFLG_D, ERG_P, r0 ;\
 	bne	1f ;\
 	andi	PFLG_C, ERG_P, r11 ;\
@@ -307,10 +349,46 @@
 	andi	PFLG_C, r10, r10 ;\
 	xori	PFLG_C, r10, r10 ;\
 	or	r10, ERG_P ;\
-	PRIM_ZN(ERG_A) ;\
 	br	2f ;\
 1: /* Decimal mode */ ;\
-2:
+	andi	PFLG_C, ERG_P, r11 ;\
+	xori	PFLG_C, r11, r11 ;\
+	mov	ERG_A, r10 ;\
+	sub	r11, r10 ;\
+	sub	ERG_PARAM, r10 ;\
+	/* r10 = res */ ;\
+	andi	0xF, ERG_A, r12 ;\
+	andi	0xF, ERG_PARAM, r13 ;\
+	sub	r13, r12 ;\
+	sub	r11, r12 ;\
+	/* r12 = low */ ;\
+	andi	0xF0, ERG_A, r13 ;\
+	andi	0xF0, ERG_PARAM, r14 ;\
+	sub	r14, r13 ;\
+	/* r13 = high */ ;\
+	andi	~(PFLG_N|PFLG_Z|PFLG_C), ERG_P, ERG_P ;\
+	andi	0xF0, r12, r0 ;\
+	be	1f ;\
+	add	-6, r12 ;\
+1: ;\
+	andi	0x80, r12, r0 ;\
+	be	1f ;\
+	addi	-0x10, r13, r13 ;\
+1: ;\
+	andi	0xF00, r13, r0 ;\
+	be	1f ;\
+	addi	-0x60, r13, r13 ;\
+1: ;\
+	shr	8, r10 ;\
+	andi	PFLG_C, r10, r10 ;\
+	xori	PFLG_C, r10, r10 ;\
+	or	r10, ERG_P ;\
+	andi	0xF0, r13, ERG_A ;\
+	andi	0xF, r12, r12 ;\
+	or	r12, ERG_A ;\
+2: /* Common ending */ ;\
+	PRIM_ZN(ERG_A) ;\
+	SFX_T
 
 #define OP_CMP_BASE(REG) \
 	mov	REG, r10 ;\
@@ -327,16 +405,18 @@
 #define OP_CPX OP_CMP_BASE(ERG_X)
 #define OP_CPY OP_CMP_BASE(ERG_Y)
 
-/* TODO: These need T flag support */
-#define OP_AND \
+#define OP_AND PFX_T ;\
 	and	ERG_PARAM, ERG_A ;\
-	PRIM_ZN_MASK(ERG_A)
-#define OP_EOR \
+	PRIM_ZN_MASK(ERG_A) ;\
+	SFX_T
+#define OP_EOR PFX_T ;\
 	xor	ERG_PARAM, ERG_A ;\
-	PRIM_ZN_MASK(ERG_A)
-#define OP_ORA \
+	PRIM_ZN_MASK(ERG_A) ;\
+	SFX_T
+#define OP_ORA PFX_T ;\
 	or	ERG_PARAM, ERG_A ;\
-	PRIM_ZN_MASK(ERG_A)
+	PRIM_ZN_MASK(ERG_A) ;\
+	SFX_T
 
 #define OP_BIT \
 	andi	PFLG_N|PFLG_V, ERG_PARAM, r10 ;\

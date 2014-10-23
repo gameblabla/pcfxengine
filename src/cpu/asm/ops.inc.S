@@ -563,7 +563,7 @@ cpuop_pla: /* 0x68 */
 /**** plp ****/
 cpuop_plp: /* 0x28 */
 	OP_PLP
-	jr	opcode_end
+	jr	opcode_end_skip_T
 
 /**** plx ****/
 cpuop_plx: /* 0xFA */
@@ -652,7 +652,7 @@ cpuop_ror_zpx: /* 0x76 */
 /**** rti ****/
 cpuop_rti: /* 0x40 */
 	OP_RTI
-	jr	opcode_end
+	jr	opcode_end_skip_T
 
 /**** rts ****/
 cpuop_rts: /* 0x60 */
@@ -716,7 +716,7 @@ cpuop_sei: /* 0x78 */
 /**** set ****/
 cpuop_set: /* 0xF4 */
 	OP_SET
-	jr	opcode_end
+	jr	opcode_end_skip_T
 
 /**** smb0 ****/
 cpuop_smb0_zp: /* 0x87 */

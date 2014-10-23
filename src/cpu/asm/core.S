@@ -39,6 +39,8 @@
 #define ESTK_BLKDST	16
 #define ESTK_BLKLEN	20
 
+#define ESTK_TSAVE_A	24
+
 #define ERG_PC		r29
 #define ERG_S		r28
 #define ERG_P		r27
@@ -127,12 +129,16 @@ _cpu_run:
 	andi	0xFF, ERG_X, ERG_X
 	andi	0xFF, ERG_Y, ERG_Y
 
+	st.w	r0, ESTK_TSAVE_A[sp]
+
 	/* r6 is the cycles to add */
 	ld.w	0x00[ERG_CPU], r10
 	add	r6, r10
 	st.w	r10, 0x00[ERG_CPU]
 cpu_run_loop:
 opcode_end:
+	andi	~PFLG_T, ERG_P, ERG_P
+opcode_end_skip_T:
 	ld.w	0x00[ERG_CPU], r10
 	cmp	0, r10
 /* If we're greater than 0 cycles left, do instruction */
