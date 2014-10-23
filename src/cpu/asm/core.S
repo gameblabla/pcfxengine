@@ -1,3 +1,5 @@
+#define REG_BOUNDS_CHECKING 1
+
 #define CPUV_RESET 0xFFFE
 #define CPUV_NMI 0xFFFC
 #define CPUV_TIQ 0xFFFA
@@ -89,6 +91,14 @@ cpu_irq_pend:	.byte	0
 
 	.align	4
 
+
+	.global	_regbounds_failed
+_regbounds_failed:
+	mov	lp, r1
+1:
+	jal	_dbgbreak
+	jr	1b
+
 	.global	_cpucore_init
 	.global	_cpu_run
 	.global	_cpu_run_once
@@ -144,6 +154,42 @@ opcode_end_skip_T:
 /* If we're greater than 0 cycles left, do instruction */
 	ble	cpu_run_done	/* use a blt because a taken branch is 2 cycles slower */
 
+#if REG_BOUNDS_CHECKING
+	movea	0xFF00, r0, r10
+	movhi	0xFFFF, r0, r11
+	movea	0xDE00, r0, r14
+	mov	0, r13
+	mov	ERG_A, r12
+	and	r10, r12
+	be	1f
+	jal	_regbounds_failed
+1:	add	1, r13
+	mov	ERG_X, r12
+	and	r10, r12
+	be	1f
+	jal	_regbounds_failed
+1:	add	1, r13
+	mov	ERG_Y, r12
+	and	r10, r12
+	be	1f
+	jal	_regbounds_failed
+1:	add	1, r13
+	mov	ERG_P, r12
+	and	r10, r12
+	be	1f
+	jal	_regbounds_failed
+1:	add	1, r13
+	mov	ERG_PC, r12
+	and	r11, r12
+	be	1f
+	jal	_regbounds_failed
+1:	add	1, r13
+	mov	ERG_S, r12
+	and	r14, r12
+	be	1f
+	jal	_regbounds_failed
+1:
+#endif
 	/* If I flag is clear, we can do interrupts */
 	andi	PFLG_I, ERG_P, r0
 	bne	1f
@@ -174,10 +220,10 @@ opcode_end_skip_T:
 /* Run a single instruction */
 	mov	ERG_PC, r6
 	jal	_mem_fetch8
-	add	1, ERG_PC
 	andi	0xFF, r10, r10
-	andi	0xFFFF, ERG_PC, ERG_PC
 	jal	_dbgbreak
+	add	1, ERG_PC
+	andi	0xFFFF, ERG_PC, ERG_PC
 /* Calculate cycles for the instruction */
 	mov	r10, r11
 	shl	2, r10
@@ -246,6 +292,7 @@ _cpu_pop_int:
 	ld.h	0x08[ERG_CPU], ERG_S
 	mov	ERG_S, r6
 	jal	_mem_r8
+	andi	0xFF, r10, r10
 	ld.w	0[sp], lp
 	addi	4, sp, sp
 	jmp	[lp]
@@ -315,7 +362,9 @@ _cpu_pop:
 	ld.h	lo(_g_cpu+8)[r1], r6
 	add	1, r6
 	st.b	r6, lo(_g_cpu+8)[r1]
+	ld.h	lo(_g_cpu+8)[r1], r6
 	jal	_mem_r8
+	andi	0xFF, r10, r10
 	ld.w	0[sp], lp
 	addi	4, sp, sp
 	jmp	[lp]
