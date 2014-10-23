@@ -430,7 +430,7 @@
 	andi	0xFF, ERG_PARAM, ERG_PARAM ;\
 	PRIM_ZN(ERG_PARAM)
 #define OP_LSR \
-	andi	1, ERG_PARAM, r10 ;\
+	andi	PFLG_C, ERG_PARAM, r10 ;\
 	andi	~(PFLG_Z|PFLG_N|PFLG_C), ERG_P, ERG_P ;\
 	or	r10, ERG_P ;\
 	shr	1, ERG_PARAM ;\
@@ -447,7 +447,7 @@
 	or	r10, ERG_P ;\
 	PRIM_ZN(ERG_PARAM)
 #define OP_ROR \
-	andi	1, ERG_PARAM, r10 ;\
+	andi	PFLG_C, ERG_PARAM, r10 ;\
 	andi	PFLG_C, ERG_P, r11 ;\
 	shr	1, ERG_PARAM ;\
 	shl	7, r11 ;\
@@ -728,21 +728,22 @@
 
 #define OP_TRB \
 	andi	~(PFLG_Z|PFLG_V|PFLG_N), ERG_P, ERG_P ;\
-	andi	PFLG_V|PFLG_N, ERG_PARAM, r10 ;\
-	or	r10, ERG_P ;\
 	xori	0xFF, ERG_A, r10 ;\
 	and	r10, ERG_PARAM ;\
 	bne	1f ;\
 	ori	PFLG_Z, ERG_P, ERG_P ;\
-1:
+1: ;\
+	andi	PFLG_V|PFLG_N, ERG_PARAM, r10 ;\
+	or	r10, ERG_P
 #define OP_TSB \
 	andi	~(PFLG_Z|PFLG_V|PFLG_N), ERG_P, ERG_P ;\
-	andi	PFLG_V|PFLG_N, ERG_PARAM, r10 ;\
-	or	r10, ERG_P ;\
 	or	ERG_A, ERG_PARAM ;\
 	bne	1f ;\
 	ori	PFLG_Z, ERG_P, ERG_P ;\
-1:
+1: ;\
+	andi	PFLG_V|PFLG_N, ERG_PARAM, r10 ;\
+	or	r10, ERG_P
+
 #define OP_SMB(I) \
 	ori	1 << I, ERG_PARAM, ERG_PARAM
 #define OP_SMB0 OP_SMB(0)
