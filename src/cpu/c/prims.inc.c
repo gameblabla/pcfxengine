@@ -11,6 +11,17 @@
 
 #define ZP_BASE 0x2000
 
+#define PFX_T \
+  if(g_cpu.p & PFLG_T) { \
+    tpfx_saved_a = g_cpu.a; \
+    g_cpu.a = mem_r8(ZP_BASE | g_cpu.x); \
+  }
+#define SFX_T \
+  if(g_cpu.p & PFLG_T) { \
+    mem_w8(ZP_BASE | g_cpu.x, g_cpu.a); \
+    g_cpu.a = tpfx_saved_a; \
+  }
+
 /********************************************************/
 /**************** ADDRESS MODE RAW PRIMS ****************/
 /********************************************************/
@@ -70,10 +81,15 @@
 /****************************************************/
 /**************** ADDRESS MODE PRIMS ****************/
 /****************************************************/
-#define ARD_BASE(OP) param = mem_r8(adr); OP
-#define AWR_BASE(OP) OP mem_w8(adr, param);
-#define ARW_BASE(OP) param = mem_r8(adr); OP mem_w8(adr, param);
-#define ARD16_BASE(OP) param = mem_r8(adr) | (mem_r8(adr+1) << 8); OP
+#define ARD_PFX param = mem_r8(adr);
+#define ARD_SFX
+
+#define AWR_PFX
+#define AWR_SFX mem_w8(adr, param);
+#define ARW_PFX param = mem_r8(adr);
+#define ARW_SFX mem_w8(adr, param);
+#define ARD16_PFX param = mem_r8(adr) | (mem_r8(adr+1) << 8);
+#define ARD16_SFX
 
 /* IM PRIMS */
 #define ARD_IM(OP) PRD_IM OP
@@ -84,55 +100,55 @@
 /* REL PRIMS */
 #define ARD_REL(OP) PRD_REL OP
 /* ZP PRIMS */
-#define ARD_ZP(OP) ADDR_ZP ARD_BASE(OP)
-#define AWR_ZP(OP) ADDR_ZP AWR_BASE(OP)
-#define ARW_ZP(OP) ADDR_ZP ARW_BASE(OP)
+#define ARD_ZP(OP) ADDR_ZP ARD_PFX OP ARD_SFX
+#define AWR_ZP(OP) ADDR_ZP AWR_PFX OP AWR_SFX
+#define ARW_ZP(OP) ADDR_ZP ARW_PFX OP ARW_SFX
 /* ZPX PRIMS */
-#define ARD_ZPX(OP) ADDR_ZPX ARD_BASE(OP)
-#define AWR_ZPX(OP) ADDR_ZPX AWR_BASE(OP)
-#define ARW_ZPX(OP) ADDR_ZPX ARW_BASE(OP)
+#define ARD_ZPX(OP) ADDR_ZPX ARD_PFX OP ARD_SFX
+#define AWR_ZPX(OP) ADDR_ZPX AWR_PFX OP AWR_SFX
+#define ARW_ZPX(OP) ADDR_ZPX ARW_PFX OP ARW_SFX
 /* ZPY PRIMS */
-#define ARD_ZPY(OP) ADDR_ZPY ARD_BASE(OP)
-#define AWR_ZPY(OP) ADDR_ZPY AWR_BASE(OP)
-#define ARW_ZPY(OP) ADDR_ZPY ARW_BASE(OP)
+#define ARD_ZPY(OP) ADDR_ZPY ARD_PFX OP ARD_SFX
+#define AWR_ZPY(OP) ADDR_ZPY AWR_PFX OP AWR_SFX
+#define ARW_ZPY(OP) ADDR_ZPY ARW_PFX OP ARW_SFX
 /* ZPIND PRIMS */
-#define ARD_ZPIND(OP) ADDR_ZPIND ARD_BASE(OP)
-#define AWR_ZPIND(OP) ADDR_ZPIND AWR_BASE(OP)
-#define ARW_ZPIND(OP) ADDR_ZPIND ARW_BASE(OP)
+#define ARD_ZPIND(OP) ADDR_ZPIND ARD_PFX OP ARD_SFX
+#define AWR_ZPIND(OP) ADDR_ZPIND AWR_PFX OP AWR_SFX
+#define ARW_ZPIND(OP) ADDR_ZPIND ARW_PFX OP ARW_SFX
 /* AB PRIMS */
-#define ARD_AB(OP) ADDR_AB ARD_BASE(OP)
-#define AWR_AB(OP) ADDR_AB AWR_BASE(OP)
-#define ARW_AB(OP) ADDR_AB ARW_BASE(OP)
+#define ARD_AB(OP) ADDR_AB ARD_PFX OP ARD_SFX
+#define AWR_AB(OP) ADDR_AB AWR_PFX OP AWR_SFX
+#define ARW_AB(OP) ADDR_AB ARW_PFX OP ARW_SFX
 /* ABX PRIMS */
-#define ARD_ABX(OP) ADDR_ABX ARD_BASE(OP)
-#define AWR_ABX(OP) ADDR_ABX AWR_BASE(OP)
-#define ARW_ABX(OP) ADDR_ABX ARW_BASE(OP)
+#define ARD_ABX(OP) ADDR_ABX ARD_PFX OP ARD_SFX
+#define AWR_ABX(OP) ADDR_ABX AWR_PFX OP AWR_SFX
+#define ARW_ABX(OP) ADDR_ABX ARW_PFX OP ARW_SFX
 /* ABY PRIMS */
-#define ARD_ABY(OP) ADDR_ABY ARD_BASE(OP)
-#define AWR_ABY(OP) ADDR_ABY AWR_BASE(OP)
-#define ARW_ABY(OP) ADDR_ABY ARW_BASE(OP)
+#define ARD_ABY(OP) ADDR_ABY ARD_PFX OP ARD_SFX
+#define AWR_ABY(OP) ADDR_ABY AWR_PFX OP AWR_SFX
+#define ARW_ABY(OP) ADDR_ABY ARW_PFX OP ARW_SFX
 /* IX PRIMS */
-#define ARD_IX(OP) ADDR_IX ARD_BASE(OP)
-#define AWR_IX(OP) ADDR_IX AWR_BASE(OP)
-#define ARW_IX(OP) ADDR_IX ARW_BASE(OP)
+#define ARD_IX(OP) ADDR_IX ARD_PFX OP ARD_SFX
+#define AWR_IX(OP) ADDR_IX AWR_PFX OP AWR_SFX
+#define ARW_IX(OP) ADDR_IX ARW_PFX OP ARW_SFX
 /* IY PRIMS */
-#define ARD_IY(OP) ADDR_IY ARD_BASE(OP)
-#define AWR_IY(OP) ADDR_IY AWR_BASE(OP)
-#define ARW_IY(OP) ADDR_IY ARW_BASE(OP)
+#define ARD_IY(OP) ADDR_IY ARD_PFX OP ARD_SFX
+#define AWR_IY(OP) ADDR_IY AWR_PFX OP AWR_SFX
+#define ARW_IY(OP) ADDR_IY ARW_PFX OP ARW_SFX
 /* IMZP PRIMS */
-#define ARD_IMZP(OP)  PRD_TST_NN ADDR_ZP ARD_BASE(OP)
+#define ARD_IMZP(OP)  PRD_TST_NN ADDR_ZP ARD_PFX OP ARD_SFX
 /* IMZPX PRIMS */
-#define ARD_IMZPX(OP) PRD_TST_NN ADDR_ZPX ARD_BASE(OP)
+#define ARD_IMZPX(OP) PRD_TST_NN ADDR_ZPX ARD_PFX OP ARD_SFX
 /* IMAB PRIMS */
-#define ARD_IMAB(OP)  PRD_TST_NN ADDR_AB ARD_BASE(OP)
+#define ARD_IMAB(OP)  PRD_TST_NN ADDR_AB ARD_PFX OP ARD_SFX
 /* IMABX PRIMS */
-#define ARD_IMABX(OP) PRD_TST_NN ADDR_ABX ARD_BASE(OP)
+#define ARD_IMABX(OP) PRD_TST_NN ADDR_ABX ARD_PFX OP ARD_SFX
 /* ABADR PRIMS */
 #define ARD_ABADR(OP) PRD_ABADR OP
 /* ABIND PRIMS */
-#define ARD_ABIND(OP) ADDR_AB ARD16_BASE(OP)
+#define ARD_ABIND(OP) ADDR_AB ARD16_PFX OP ARD16_SFX
 /* ABINDX PRIMS */
-#define ARD_ABINDX(OP) ADDR_ABX ARD16_BASE(OP)
+#define ARD_ABINDX(OP) ADDR_ABX ARD16_PFX OP ARD16_SFX
 /* BLK PRIMS */
 #define ARD_BLK(OP) \
   ADDR_AB blk_src = adr; \
@@ -143,11 +159,21 @@
 /**********************************************/
 /**************** OPCODE PRIMS ****************/
 /**********************************************/
-/* TODO: This needs T flag support */
-#define OP_ADC \
+#define OP_ADC PFX_T \
 if(g_cpu.p & PFLG_D) { \
-  /* TODO */ \
-  dbgbrk1(DBGCODE_DFLAG); \
+  u32 low; \
+  low = (g_cpu.a & 0xF) + (param & 0xF) + (g_cpu.p & PFLG_C); \
+  res = (g_cpu.a & 0xF0) + (param & 0xF0); \
+  g_cpu.p &= ~(PFLG_N|PFLG_Z|PFLG_C); \
+  if(low >= 10) { \
+    res += 0x10; \
+    low += 6; \
+  } \
+  if(res >= 0xA0) { \
+    res += 0x60; \
+  } \
+  g_cpu.p |= (res >> 8) & PFLG_C; \
+  g_cpu.a = (low & 0xF) | (res & 0xF0); \
 }else{ \
   res = g_cpu.a + param + (g_cpu.p & PFLG_C); \
   g_cpu.p &= ~(PFLG_N|PFLG_V|PFLG_Z|PFLG_C); \
@@ -156,14 +182,22 @@ if(g_cpu.p & PFLG_D) { \
   /* Carry calculation */ \
   g_cpu.p |= (res >> 8) & PFLG_C; \
   g_cpu.a = res; \
-  PRIM_ZN(g_cpu.a) \
-}
+} \
+PRIM_ZN(g_cpu.a) \
+SFX_T
 
-/* TODO: This needs T flag support */
-#define OP_SBC \
+#define OP_SBC PFX_T \
 if(g_cpu.p & PFLG_D) { \
-  /* TODO */ \
-  dbgbrk1(DBGCODE_DFLAG); \
+  u32 low, high; \
+  res = g_cpu.a - param - ((g_cpu.p & PFLG_C) ^ PFLG_C); \
+  low = (g_cpu.a & 0xF) - (param & 0xF) - ((g_cpu.p & PFLG_C) ^ PFLG_C); \
+  high = (g_cpu.a & 0xF0) - (param & 0xF0); \
+  g_cpu.p &= ~(PFLG_N|PFLG_Z|PFLG_C); \
+  if(low & 0xF0) low -= 6; \
+  if(low & 0x80) high -= 0x10; \
+  if(high & 0xF00) high -= 0x60; \
+  g_cpu.p |= ((res >> 8) & PFLG_C) ^ PFLG_C; \
+  g_cpu.a = (low & 0xF) | (high & 0xF0); \
 }else{ \
   res = g_cpu.a - param - ((g_cpu.p & PFLG_C) ^ PFLG_C); \
   g_cpu.p &= ~(PFLG_N|PFLG_V|PFLG_Z|PFLG_C); \
@@ -172,8 +206,9 @@ if(g_cpu.p & PFLG_D) { \
   /* Carry calculation */ \
   g_cpu.p |= ((res >> 8) & PFLG_C) ^ PFLG_C; \
   g_cpu.a = res; \
-  PRIM_ZN(g_cpu.a) \
-}
+} \
+PRIM_ZN(g_cpu.a) \
+SFX_T
 
 #define OP_CMP_BASE(reg) \
   res = reg - param; \
@@ -186,10 +221,9 @@ if(g_cpu.p & PFLG_D) { \
 #define OP_CPX OP_CMP_BASE(g_cpu.x)
 #define OP_CPY OP_CMP_BASE(g_cpu.y)
 
-/* TODO: These need T flag support */
-#define OP_AND g_cpu.a &= param; PRIM_ZN_MASK(g_cpu.a)
-#define OP_EOR g_cpu.a ^= param; PRIM_ZN_MASK(g_cpu.a)
-#define OP_ORA g_cpu.a |= param; PRIM_ZN_MASK(g_cpu.a)
+#define OP_AND PFX_T g_cpu.a &= param; PRIM_ZN_MASK(g_cpu.a) SFX_T
+#define OP_EOR PFX_T g_cpu.a ^= param; PRIM_ZN_MASK(g_cpu.a) SFX_T
+#define OP_ORA PFX_T g_cpu.a |= param; PRIM_ZN_MASK(g_cpu.a) SFX_T
 
 #define OP_BIT \
   g_cpu.p &= ~(PFLG_Z|PFLG_V|PFLG_N); \
@@ -417,5 +451,8 @@ if(g_cpu.p & PFLG_D) { \
     mem_w8(blk_dst, mem_r8(blk_src++)); \
   } while(--blk_len);
 
-#define OP_BRK cpu_irq(CPUV_BRK);
+#define OP_BRK \
+  g_cpu.p &= ~PFLG_T; \
+  cpu_irq(CPUV_BRK);
+
 #define OP_NOP

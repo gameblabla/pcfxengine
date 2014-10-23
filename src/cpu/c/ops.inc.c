@@ -207,7 +207,7 @@ case 0x5A: /* none   */ OP_PHY break;
 /**** pla ****/
 case 0x68: /* none   */ OP_PLA break;
 /**** plp ****/
-case 0x28: /* none   */ OP_PLP break;
+case 0x28: /* none   */ OP_PLP goto _no_T_reset;
 /**** plx ****/
 case 0xFA: /* none   */ OP_PLX break;
 /**** ply ****/
@@ -241,7 +241,7 @@ case 0x6E: /* ab     */ ARW_AB(OP_ROR) break;
 case 0x6A: /* a      */ ARW_A(OP_ROR) break;
 case 0x76: /* zpx    */ ARW_ZPX(OP_ROR) break;
 /**** rti ****/
-case 0x40: /* none   */ OP_RTI break;
+case 0x40: /* none   */ OP_RTI goto _no_T_reset;
 /**** rts ****/
 case 0x60: /* none   */ OP_RTS break;
 /**** sax ****/
@@ -265,7 +265,7 @@ case 0xF8: /* none   */ OP_SED break;
 /**** sei ****/
 case 0x78: /* none   */ OP_SEI break;
 /**** set ****/
-case 0xF4: /* none   */ OP_SET break;
+case 0xF4: /* none   */ OP_SET goto _no_T_reset;
 /**** smb0 ****/
 case 0x87: /* zp     */ ARW_ZP(OP_SMB0) break;
 /**** smb1 ****/

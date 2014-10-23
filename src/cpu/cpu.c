@@ -23,6 +23,7 @@ void cpu_irq(int vec)
   cpu_push(g_cpu.pc >> 8);
   cpu_push(g_cpu.pc >> 0);
   cpu_push(g_cpu.p & ~(PFLG_B));
+  g_cpu.p &= ~(PFLG_D|PFLG_T);
   g_cpu.pc = mem_r8(vec) | (mem_r8(vec+1) << 8);
   g_cpu.p |= PFLG_I;
 }

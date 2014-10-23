@@ -61,12 +61,16 @@ void cpu_run_one(u8 insn)
   u8 tst_nn;
   u8 base;
   u32 res;
+  u8 tpfx_saved_a = 0;
   u16 blk_src, blk_dst, blk_len;
   switch(insn) {
 #include "cpu/c/ops.inc.c"
     default: /* BAD */
       break;
   }
+  g_cpu.p &= ~PFLG_T;
+_no_T_reset:
+  return;
 }
 
 void cpu_do_irq(void)
