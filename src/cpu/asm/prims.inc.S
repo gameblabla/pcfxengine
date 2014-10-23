@@ -937,7 +937,24 @@
 	bne	1b
 
 #define OP_BRK \
+	andi	~PFLG_T, ERG_P, ERG_P ;\
+	addi	1, ERG_PC, ERG_PC ;\
+	mov	ERG_PC, r6 ;\
+	shr	8, r6 ;\
+	jal	_cpu_push_int ;\
+	andi	0xFF, ERG_PC, r6 ;\
+	jal	_cpu_push_int ;\
+	ori	PFLG_B, ERG_P, r6 ;\
+	jal	_cpu_push_int ;\
 	ori	CPUV_BRK, r0, r6 ;\
-	jal	_cpu_irq_int
+	jal	_mem_r8 ;\
+	andi	0xFF, r10, ERG_PC ;\
+	ori	CPUV_BRK+1, r0, r6 ;\
+	jal	_mem_r8 ;\
+	shl	8, r10 ;\
+	or	r10, ERG_PC ;\
+	ori	PFLG_I, ERG_P, ERG_P ;\
+	andi	~PFLG_D, ERG_P, ERG_P ;\
+	andi	0xFFFF, ERG_PC, ERG_PC
 
 #define OP_NOP

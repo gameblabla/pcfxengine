@@ -318,6 +318,7 @@ _cpu_irq_int:
 	jal	_mem_r8
 	shl	8, r10
 	or	r10, ERG_PC
+	andi	~(PFLG_D|PFLG_T), ERG_P, ERG_P
 	ori	PFLG_I, ERG_P, ERG_P
 	andi	0xFFFF, ERG_PC, ERG_PC
 	ld.w	0[sp], lp
