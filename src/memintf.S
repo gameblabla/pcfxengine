@@ -11,16 +11,7 @@
    here just in case */
 #define FETCH_IO_ALLOWED 0
 
-/* If set, allows mem_fetch16 to handle straddling banks */
-/* Otherwise we read past the bank's memory -- could be correct, but it
-   probably isn't -- when it happens. */
-/* This is probably unlikely to happen often, but it's a complete possibility,
-   so leaving it around just in case. */
-/* TODO: This is broken if FETCH_IO_ALLOWED */
-#define MEM16_BANKSTRADDLE_ALLOWED 0
-
 	.global	_mem_fetch8
-	.global	_mem_fetch16
 	.global	_mem_r8
 	.global	_mem_r8_hw
 	.global	_mem_w8
@@ -52,72 +43,6 @@ _mem_fetch8:
 	andi	0xFF, r10, r10
 #endif
 	jmp	[lp]
-
-/* u16 mem_fetch16(void); */
-_mem_fetch16:
-#if MEM_ARG_MASKING
-	andi	0xFFFF, r6, r6
-#endif
-	/* Rest of this is basically mem_r8 */
-	andi	0x1FFF, r6, r10
-#if MEM16_BANKSTRADDLE_ALLOWED
-	cmp	0x1FFF, r10 /* If straddling banks, we need to do slow stuff... */
-	be	_mem_fetch16_straddle
-#endif
-
-	shr	11, r6
-	/* r6 is automatically aligned by the CPU */
-	/* r6 is the segment offset, r10 is the address */
-	movhi	hi(_g_mprmap), r6, r6
-	ld.w	lo(_g_mprmap)[r6], r6
-#if FETCH_IO_ALLOWED
-	cmp	0, r6 /* If pointer is NULL, it's I/O */
-	be	_mem_r8_io
-#endif
-
-	add	r10, r6
-	ld.h	0[r6], r10
-#if MEM_RET_MASKING
-	andi	0xFFFF, r10, r10
-#endif
-	jmp	[lp]
-
-#if MEM16_BANKSTRADDLE_ALLOWED
-_mem_fetch16_straddle:
-#if MEM_ARG_MASKING
-	andi	0xFFFF, r6, r6
-#endif
-	/* Rest of this is basically mem_r8 */
-	andi	0x1FFF, r6, r12
-	shr	11, r6
-	/* r6 is automatically aligned by the CPU */
-	/* r6 is the segment offset, r10 is the address */
-	movhi	hi(_g_mprmap), r6, r6
-	ld.w	lo(_g_mprmap)[r6], r11
-#if FETCH_IO_ALLOWED
-#error shit's fucked yo
-	cmp	0, r11 /* If pointer is NULL, it's I/O */
-	be	_mem_r8_io
-#endif
-	add	r12, r11
-	ld.b	0[r11], r10
-	andi	0xFF, r10, r10
-
-	ld.w	lo(_g_mprmap+4)[r6], r6
-#if FETCH_IO_ALLOWED
-#error shit's fucked yo
-	cmp	0, r6 /* If pointer is NULL, it's I/O */
-	be	_mem_r8_io
-#endif
-	add	r12, r6
-	ld.b	0[r6], r11
-	shl	8, r11
-	or	r11, r10
-#if MEM_RET_MASKING
-	andi	0xFFFF, r10, r10
-#endif
-	jmp	[lp]
-#endif
 
 /* u8 mem_r8(u16 adr); */
 _mem_r8:

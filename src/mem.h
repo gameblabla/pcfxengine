@@ -8,7 +8,6 @@ void mem_init(void);
 void mem_reset(void);
 
 u8 mem_fetch8(u16 adr);
-u16 mem_fetch16(u16 adr);
 u8 mem_r8(u16 adr);
 u8 mem_r8_hw(u32 adr);
 void mem_w8(u16 adr, u8 dat);
