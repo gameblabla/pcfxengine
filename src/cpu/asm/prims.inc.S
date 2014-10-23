@@ -88,13 +88,11 @@
 	ori	ZP_BASE, r10, r6 ;\
 	jal	_mem_r8 ;\
 	ori	ZP_BASE, r20, r6 ;\
-	st.b	r10, ESTK_TMPADR+0[sp] ;\
-	st.b	r0, ESTK_TMPADR+1[sp] ;\
+	andi	0xFF, r10, ERG_ADR ;\
 	jal	_mem_r8 ;\
 	shl	8, r10 ;\
-	ld.h	ESTK_TMPADR+0[sp], r11 ;\
-	or	r11, r10 ;\
-	andi	0xFFFF, r10, ERG_ADR
+	or	r10, ERG_ADR ;\
+	andi	0xFFFF, ERG_ADR, ERG_ADR
 
 #define ADDR_AB \
 	FETCH16_PP(ERG_ADR) ;\
@@ -119,13 +117,11 @@
 	ori	ZP_BASE, r10, r6 ;\
 	jal	_mem_r8 ;\
 	ori	ZP_BASE, r20, r6 ;\
-	st.b	r10, ESTK_TMPADR+0[sp] ;\
-	st.b	r0, ESTK_TMPADR+1[sp] ;\
+	andi	0xFF, r10, ERG_ADR ;\
 	jal	_mem_r8 ;\
 	shl	8, r10 ;\
-	ld.h	ESTK_TMPADR+0[sp], r11 ;\
-	or	r11, r10 ;\
-	andi	0xFFFF, r10, ERG_ADR
+	or	r10, ERG_ADR ;\
+	andi	0xFFFF, ERG_ADR, ERG_ADR
 
 #define ADDR_IY \
 	FETCH8_PP ;\
@@ -135,14 +131,12 @@
 	ori	ZP_BASE, r10, r6 ;\
 	jal	_mem_r8 ;\
 	ori	ZP_BASE, r20, r6 ;\
-	st.b	r10, ESTK_TMPADR+0[sp] ;\
-	st.b	r0, ESTK_TMPADR+1[sp] ;\
+	andi	0xFF, r10, ERG_ADR ;\
 	jal	_mem_r8 ;\
 	shl	8, r10 ;\
-	ld.h	ESTK_TMPADR+0[sp], r11 ;\
-	or	r11, r10 ;\
-	add	ERG_Y, r10 ;\
-	andi	0xFFFF, r10, ERG_ADR
+	or	r10, ERG_ADR ;\
+	add	ERG_Y, ERG_ADR ;\
+	andi	0xFFFF, ERG_ADR, ERG_ADR
 
 #define PRD_IM \
 	FETCH8_PP ;\
@@ -195,11 +189,11 @@
 	mov	ERG_ADR, r6 ;\
 	jal	_mem_r8 ;\
 	addi	1, ERG_ADR, r6 ;\
-	st.b	r10, ESTK_TMPACC+0[sp] ;\
+	andi	0xFF, r10, ERG_PARAM ;\
 	andi	0xFFFF, r6, r6 ;\
 	jal	_mem_r8 ;\
-	st.b	r10, ESTK_TMPACC+1[sp] ;\
-	ld.h	ESTK_TMPACC+0[sp], ERG_PARAM ;\
+	shl	8, r10 ;\
+	or	r10, ERG_PARAM ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PARAM
 #define ARD16_SFX
 
@@ -867,7 +861,7 @@
 	add	r20, r6 ;\
 	andi	0xFFFF, r6, r6 ;\
 	jal	_mem_r8 ;\
-	mov	r10, r7 ;\
+	andi	0xFF, r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	addi	1, r6, r10 ;\
 	andi	0xFFFF, r10, r10 ;\
@@ -884,7 +878,7 @@
 	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKSRC[sp] ;\
 	jal	_mem_r8 ;\
-	mov	r10, r7 ;\
+	andi	0xFF, r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	addi	-1, r6, r10 ;\
 	andi	0xFFFF, r10, r10 ;\
@@ -901,7 +895,7 @@
 	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKSRC[sp] ;\
 	jal	_mem_r8 ;\
-	mov	r10, r7 ;\
+	andi	0xFF, r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	add	r20, r6 ;\
 	andi	0xFFFF, r6, r6 ;\
@@ -917,7 +911,7 @@
 	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKSRC[sp] ;\
 	jal	_mem_r8 ;\
-	mov	r10, r7 ;\
+	andi	0xFF, r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	addi	1, r6, r10 ;\
 	andi	0xFFFF, r10, r10 ;\
@@ -933,7 +927,7 @@
 	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKSRC[sp] ;\
 	jal	_mem_r8 ;\
-	mov	r10, r7 ;\
+	andi	0xFF, r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	jal	_mem_w8 ;\
 	ld.w	ESTK_BLKLEN[sp], r6 ;\

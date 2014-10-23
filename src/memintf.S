@@ -1,9 +1,9 @@
 	.section .text
 	.align	4
 /* If set, makes sure inputs aren't out of bounds. */
-#define MEM_ARG_MASKING 1
+#define MEM_ARG_MASKING 0
 /* If set, makes sure outputs aren't out of bounds. */
-#define MEM_RET_MASKING 1
+#define MEM_RET_MASKING 0
 
 /* If set, allows mem_fetch to handle I/O fetches */
 /* Otherwise we kind of read from non-emulated memory when that happens. */
