@@ -259,86 +259,125 @@ codestr = <<EOL
 255	BBS7	zp	6	1
 EOL
 
+#mnem	pacc	noclrt
 modestr = <<EOL
-ADC	RD
-AND	RD
-ASL	RW
-BBR0	RD
-BBR1	RD
-BBR2	RD
-BBR3	RD
-BBR4	RD
-BBR5	RD
-BBR6	RD
-BBR7	RD
-BBS0	RD
-BBS1	RD
-BBS2	RD
-BBS3	RD
-BBS4	RD
-BBS5	RD
-BBS6	RD
-BBS7	RD
-BCC	RD
-BCS	RD
-BEQ	RD
-BIT	RD
-BMI	RD
-BNE	RD
-BPL	RD
-BRA	RD
-BSR	RD
-BVC	RD
-BVS	RD
-CMP	RD
-CPX	RD
-CPY	RD
-DEC	RW
-EOR	RD
-INC	RW
-JMP	RD
-JSR	RD
-LDA	RD
-LDX	RD
-LDY	RD
-LSR	RW
-ORA	RD
-RMB0	RW
-RMB1	RW
-RMB2	RW
-RMB3	RW
-RMB4	RW
-RMB5	RW
-RMB6	RW
-RMB7	RW
-ROL	RW
-ROR	RW
-SBC	RD
-SMB0	RW
-SMB1	RW
-SMB2	RW
-SMB3	RW
-SMB4	RW
-SMB5	RW
-SMB6	RW
-SMB7	RW
-ST0	RD
-ST1	RD
-ST2	RD
-STA	WR
-STX	WR
-STY	WR
-STZ	WR
-TAI	RD
-TAM	RD
-TDD	RD
-TIA	RD
-TII	RD
-TIN	RD
-TMA	RD
-TRB	RW
-TSB	RW
-TST	RD
+ADC	RD	0
+AND	RD	0
+ASL	RW	0
+BBR0	RD	0
+BBR1	RD	0
+BBR2	RD	0
+BBR3	RD	0
+BBR4	RD	0
+BBR5	RD	0
+BBR6	RD	0
+BBR7	RD	0
+BBS0	RD	0
+BBS1	RD	0
+BBS2	RD	0
+BBS3	RD	0
+BBS4	RD	0
+BBS5	RD	0
+BBS6	RD	0
+BBS7	RD	0
+BCC	RD	0
+BCS	RD	0
+BEQ	RD	0
+BIT	RD	0
+BMI	RD	0
+BNE	RD	0
+BPL	RD	0
+BRA	RD	0
+BRK	--	0
+BSR	RD	0
+BVC	RD	0
+BVS	RD	0
+CLC	--	0
+CLA	--	0
+CLD	--	0
+CLI	--	0
+CLV	--	0
+CLX	--	0
+CLY	--	0
+CMP	RD	0
+CPX	RD	0
+CPY	RD	0
+CSH	--	0
+CSL	--	0
+DEC	RW	0
+DEX	--	0
+DEY	--	0
+EOR	RD	0
+INC	RW	0
+INX	--	0
+INY	--	0
+JMP	RD	0
+JSR	RD	0
+LDA	RD	0
+LDX	RD	0
+LDY	RD	0
+LSR	RW	0
+NOP	--	0
+ORA	RD	0
+PHA	--	0
+PHP	--	0
+PHX	--	0
+PHY	--	0
+PLA	--	0
+PLP	--	1
+PLX	--	0
+PLY	--	0
+RMB0	RW	0
+RMB1	RW	0
+RMB2	RW	0
+RMB3	RW	0
+RMB4	RW	0
+RMB5	RW	0
+RMB6	RW	0
+RMB7	RW	0
+ROL	RW	0
+ROR	RW	0
+RTI	--	1
+RTS	--	0
+SAX	--	0
+SAY	--	0
+SXY	--	0
+SBC	RD	0
+SEC	--	0
+SED	--	0
+SEI	--	0
+SET	--	1
+SMB0	RW	0
+SMB1	RW	0
+SMB2	RW	0
+SMB3	RW	0
+SMB4	RW	0
+SMB5	RW	0
+SMB6	RW	0
+SMB7	RW	0
+ST0	RD	0
+ST1	RD	0
+ST2	RD	0
+STA	WR	0
+STX	WR	0
+STY	WR	0
+STZ	WR	0
+TAX	--	0
+TXA	--	0
+TAY	--	0
+TYA	--	0
+TSX	--	0
+TXS	--	0
+TAI	RD	0
+TAM	RD	0
+TDD	RD	0
+TIA	RD	0
+TII	RD	0
+TIN	RD	0
+TMA	RD	0
+TRB	RW	0
+TSB	RW	0
+TST	RD	0
 EOL
 
 i = 0
@@ -365,7 +404,7 @@ codestr.lines.each do |ln|
   adrmode = "" if adrmode == nil
   adrmode = "none" if adrmode == ""
 
-  $insns.push([ op, name, adrmode, cyc, "" ])
+  $insns.push([ op, name, adrmode, cyc, "", 0 ])
   i += 1
 end
 
@@ -376,9 +415,13 @@ modestr.lines.each do |ln|
 
   name = bits[0].downcase
   mode = bits[1]
+  notclr = bits[2]
 
   $insns.map! do |x|
-    x[4] = mode if x[1] == name
+    if x[1] == name
+      x[4] = mode if mode != "--"
+      x[5] = notclr.to_i
+    end
     x
   end
 end
@@ -396,7 +439,12 @@ def gen_c_skels
     func = sprintf "OP_%s", insn[1].upcase
     func = sprintf("A%s_%s(%s)", insn[4], insn[2].upcase, func) if insn[2] != "none"
     
-    printf "case 0x%02X: /* %-6s */ %s break;\n", insn[0], insn[2], func
+    if insn[5] == 1
+      ender = "goto _no_T_reset"
+    else
+      ender = "break"
+    end
+    printf "case 0x%02X: /* %-6s */ %s %s;\n", insn[0], insn[2], func, ender
   end
 end
 
@@ -420,7 +468,12 @@ def gen_asm_skels
 
     func = sprintf "OP_%s", insn[1].upcase
     func = sprintf "A%s_%s(%s)", insn[4], insn[2].upcase, func if insn[2] != "none"
-    printf "cpuop_%s: /* 0x%02X */\n\t%s\n\tjr\topcode_end\n", name, insn[0], func
+    if insn[5] == 1
+      ender = "\tjr\topcode_end_skip_T"
+    else
+      ender = "\tjr\topcode_end"
+    end
+    printf "cpuop_%s: /* 0x%02X */\n\t%s\n%s\n", name, insn[0], func, ender
   end
 end
 
