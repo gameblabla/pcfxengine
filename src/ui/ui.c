@@ -61,10 +61,8 @@ void ui_tetsu_set_mode(int bg0disp)
   out16(VCE_BASE+4, mode);
 }
 
-void ui_tetsu_setup(void)
+void ui_tetsu_set_pal(void)
 {
-  ui_tetsu_set_mode(0);
-
   eris_tetsu_set_palette(KING_PAL_BASE+0, 0x0088);
 	eris_tetsu_set_palette(KING_PAL_BASE+1, 0xE088);
 	eris_tetsu_set_palette(KING_PAL_BASE+2, 0xE0F0);
@@ -73,6 +71,11 @@ void ui_tetsu_setup(void)
 	eris_tetsu_set_palette(KING_PAL_BASE+5, 0xC422);
 	eris_tetsu_set_palette(KING_PAL_BASE+6, 0x9999);
 	eris_tetsu_set_palette(KING_PAL_BASE+7, 0x1234);
+}
+
+void ui_tetsu_setup(void)
+{
+  ui_tetsu_set_mode(0);
 }
 
 void printch(u32 sjis, u32 kram, int tall)
@@ -262,6 +265,7 @@ void ui_update(void)
 
   if(!ui_dbgdisp && dbgdisp) { /* turn on */
     ui_tetsu_set_mode(1);
+    ui_tetsu_set_pal();
   }else if(ui_dbgdisp && !dbgdisp) { /* turn off */
     ui_tetsu_set_mode(0);
   }
