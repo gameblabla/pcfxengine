@@ -1,11 +1,9 @@
 #!/usr/bin/env ruby
 
-# Thanks to Ryphecha for this info
-
-def rgb2yuv(r,g,b)
-  y = (0.2990 * 36 * r) + (0.5870 * 36 * g) + (0.1140 * 36 * b)
-  u = (0.436 * (b * 36 - y) / (1 - 0.114)) + 0x80
-  v = (0.615 * (r * 36 - y) / (1 - 0.299)) + 0x80
+def yuv_algo(r,g,b)
+  y = ( 0.299000 * r) + (0.587000 * g) + (0.114000 * b)
+  u = (-0.147138 * r) - (0.288862 * g) + (0.436000 * b) + 0x80
+  v = ( 0.615000 * r) - (0.514986 * g) - (0.100014 * b) + 0x80
 
   y = 0x00 if(y < 0x00)
   y = 0xFF if(y > 0xFF)
@@ -19,6 +17,13 @@ def rgb2yuv(r,g,b)
   y = y.round
   u = u.round
   v = v.round
+
+  return y,u,v
+end
+
+def rgb2yuv(r,g,b)
+  y,u,v = yuv_algo(r*36,g*36,b*36)
+
   return ((y & 0xFF) << 8) | ((u & 0xF) << 4) | ((v & 0xF) << 0)
 end
 
