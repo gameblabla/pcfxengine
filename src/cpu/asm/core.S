@@ -1,4 +1,5 @@
-#define REG_BOUNDS_CHECKING 1
+#define REG_BOUNDS_CHECKING 0
+#define DO_CYCLE_COUNTING 0
 
 #define CPUV_RESET 0xFFFE
 #define CPUV_NMI 0xFFFC
@@ -149,10 +150,12 @@ cpu_run_loop:
 opcode_end:
 	andi	~PFLG_T, ERG_P, ERG_P
 opcode_end_skip_T:
+#if DO_CYCLE_COUNTING
 	ld.w	0x00[ERG_CPU], r10
 	cmp	0, r10
 /* If we're greater than 0 cycles left, do instruction */
 	ble	cpu_run_done	/* use a blt because a taken branch is 2 cycles slower */
+#endif
 
 #if REG_BOUNDS_CHECKING
 	movea	0xFF00, r0, r10
@@ -225,6 +228,7 @@ opcode_end_skip_T:
 	add	1, ERG_PC
 	andi	0xFFFF, ERG_PC, ERG_PC
 /* Calculate cycles for the instruction */
+#if DO_CYCLE_COUNTING
 	mov	r10, r11
 	shl	2, r10
 	add	ERG_TBL, r11
@@ -233,6 +237,10 @@ opcode_end_skip_T:
 	ld.b	OPCYCTBL_OFFS[r11], r11
 	add	r11, r12
 	st.w	r12, 0x00[ERG_CPU]
+#else
+	shl	2, r10
+	add	ERG_TBL, r10
+#endif
 /* opcode table is a list of jr opcodes, so just jump into the address */
 	jmp	[r10]
 
