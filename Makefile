@@ -19,6 +19,10 @@ OBJECTS       += src/cpu/$(CPU_CORE)/core.o
 else ifeq ($(CPU_CORE),asm)
 CFLAGS        += -DCPUCORE_ASM=1
 OBJECTS       += src/cpu/$(CPU_CORE)/core.o
+else ifeq ($(CPU_CORE),jitc)
+CFLAGS        += -DCPUCORE_JIT=1
+OBJECTS       += src/cpu/$(CPU_CORE)/core.o src/cpu/$(CPU_CORE)/base.o \
+		src/cpu/$(CPU_CORE)/jit.o
 endif
 
 ifeq ($(DEBUG),1)
