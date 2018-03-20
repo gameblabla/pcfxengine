@@ -522,6 +522,10 @@ def gen_asm_stuff
   gen_zntbl
 end
 
-#gen_c_stuff
-gen_asm_stuff
+def gen_jit_stuff
+  gen_c_skels
+end
 
+#gen_c_stuff
+#gen_asm_stuff
+gen_jit_stuff

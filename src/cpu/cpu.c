@@ -16,6 +16,7 @@ void cpu_reset(void)
   g_cpu.speed = 0;
 }
 
+#if !CPUCORE_JIT
 /* Force an IRQ */
 void cpu_irq(int vec)
 {
@@ -36,3 +37,4 @@ void cpu_makecall(u16 npc)
   cpu_push(g_cpu.pc >> 0);
   g_cpu.pc = npc;
 }
+#endif
