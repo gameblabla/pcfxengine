@@ -4,30 +4,36 @@
 /**************** MISC. PRIMS ****************/
 /*********************************************/
 #define FETCH8_PP \
-	mov	ERG_PC, r6 ;\
+	cmp	0, r6 ;\
+	be	8f ;\
+	ld.b	1[r6], r10 ;\
+	add	1, r6 ;\
 	add	1, ERG_PC ;\
-	andi	0xFFFF, ERG_PC, ERG_PC ;\
-	jal	_mem_fetch8
+	br	9f ;\
+8:	jal	fetch_operand ;\
+9:
 
 #define FETCH16_PP(tgtreg) \
-	mov	ERG_PC, r6 ;\
-	add	1, ERG_PC ;\
-	andi	0xFFFF, ERG_PC, ERG_PC ;\
-	jal	_mem_fetch8 ;\
-	andi	0xFF, r10, tgtreg ;\
-	mov	ERG_PC, r6 ;\
-	add	1, ERG_PC ;\
-	andi	0xFFFF, ERG_PC, ERG_PC ;\
-	jal	_mem_fetch8 ;\
+	cmp	0, r6 ;\
+	be	8f ;\
+	ld.b	1[r6], tgtreg ;\
+	ld.b	2[r6], r10 ;\
+	add	2, r6 ;\
+	add	2, ERG_PC ;\
+	br	9f ;\
+8:	jal	fetch_operand ;\
+	mov	r10, tgtreg ;\
+	jal	fetch_operand ;\
+9:	andi	0xFF, tgtreg, tgtreg ;\
 	shl	8, r10 ;\
 	or	r10, tgtreg
 
 #define PRIM_ZN(REG) \
 	andi	0xFF, REG, r11 ;\
-	addi	ZNTBL_OFFS, ERG_TBL, r10 ;\
-	add	r11, r10 ;\
-	ld.b	0[r10], r10 ;\
-	andi	0xFF, r10, r10 ;\
+	setf	z, r10 ;\
+	shl	1, r10 ;\
+	andi	PFLG_N, r11, r11 ;\
+	or	r11, ERG_P ;\
 	or	r10, ERG_P
 
 #define PRIM_ZN_MASK(REG) \
@@ -84,12 +90,12 @@
 
 #define ADDR_ZPIND \
 	FETCH8_PP ;\
-	addi	1, r10, r20 ;\
+	addi	1, r10, ERG_PARAM ;\
 	andi	0xFF, r10, r10 ;\
-	andi	0xFF, r20, r20 ;\
+	andi	0xFF, ERG_PARAM, ERG_PARAM ;\
 	ori	ZP_BASE, r10, r6 ;\
 	jal	_mem_r8 ;\
-	ori	ZP_BASE, r20, r6 ;\
+	ori	ZP_BASE, ERG_PARAM, r6 ;\
 	andi	0xFF, r10, ERG_ADR ;\
 	jal	_mem_r8 ;\
 	shl	8, r10 ;\
@@ -113,12 +119,12 @@
 #define ADDR_IX \
 	FETCH8_PP ;\
 	add	ERG_X, r10 ;\
-	addi	1, r10, r20 ;\
+	addi	1, r10, ERG_PARAM ;\
 	andi	0xFF, r10, r10 ;\
-	andi	0xFF, r20, r20 ;\
+	andi	0xFF, ERG_PARAM, ERG_PARAM ;\
 	ori	ZP_BASE, r10, r6 ;\
 	jal	_mem_r8 ;\
-	ori	ZP_BASE, r20, r6 ;\
+	ori	ZP_BASE, ERG_PARAM, r6 ;\
 	andi	0xFF, r10, ERG_ADR ;\
 	jal	_mem_r8 ;\
 	shl	8, r10 ;\
@@ -127,12 +133,12 @@
 
 #define ADDR_IY \
 	FETCH8_PP ;\
-	addi	1, r10, r20 ;\
+	addi	1, r10, ERG_PARAM ;\
 	andi	0xFF, r10, r10 ;\
-	andi	0xFF, r20, r20 ;\
+	andi	0xFF, ERG_PARAM, ERG_PARAM ;\
 	ori	ZP_BASE, r10, r6 ;\
 	jal	_mem_r8 ;\
-	ori	ZP_BASE, r20, r6 ;\
+	ori	ZP_BASE, ERG_PARAM, r6 ;\
 	andi	0xFF, r10, ERG_ADR ;\
 	jal	_mem_r8 ;\
 	shl	8, r10 ;\
@@ -758,9 +764,11 @@
 	ori	PFLG_T, ERG_P, ERG_P
 
 #define OP_CSH \
+	mov	0, ERG_SHIFT ;\
 	mov	1, r10 ;\
 	st.b	r10, 0x0E[ERG_CPU] /* g_cpu.speed */
 #define OP_CSL \
+	mov	2, ERG_SHIFT ;\
 	st.b	r0, 0x0E[ERG_CPU] /* g_cpu.speed */
 
 #define OP_TRB \
@@ -894,9 +902,9 @@
 	jal	_vdc_io_w
 
 #define OP_TAI \
-	mov	r0, r20 ;\
+	mov	r0, ERG_PARAM ;\
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
-	add	r20, r6 ;\
+	add	ERG_PARAM, r6 ;\
 	andi	0xFFFF, r6, r6 ;\
 	jal	_mem_r8 ;\
 	andi	0xFF, r10, r7 ;\
@@ -905,7 +913,7 @@
 	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKDST[sp] ;\
 	jal	_mem_w8 ;\
-	xori	1, r20, r20 ;\
+	xori	1, ERG_PARAM, ERG_PARAM ;\
 	ld.w	ESTK_BLKLEN[sp], r6 ;\
 	add	-1, r6 ;\
 	st.h	r6, ESTK_BLKLEN[sp] ;\
@@ -933,7 +941,7 @@
 	jal	_vdc_try_tia ;\
 	cmp	0, r10 ;\
 	bne	9f ;\
-	mov	r0, r20 ;\
+	mov	r0, ERG_PARAM ;\
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	addi	1, r6, r10 ;\
 	andi	0xFFFF, r10, r10 ;\
@@ -941,10 +949,10 @@
 	jal	_mem_r8 ;\
 	andi	0xFF, r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
-	add	r20, r6 ;\
+	add	ERG_PARAM, r6 ;\
 	andi	0xFFFF, r6, r6 ;\
 	jal	_mem_w8 ;\
-	xori	1, r20, r20 ;\
+	xori	1, ERG_PARAM, ERG_PARAM ;\
 	ld.w	ESTK_BLKLEN[sp], r6 ;\
 	add	-1, r6 ;\
 	st.h	r6, ESTK_BLKLEN[sp] ;\

@@ -1,5 +1,4 @@
 #define REG_BOUNDS_CHECKING 0
-#define DO_CYCLE_COUNTING 1
 
 #define CPUV_RESET 0xFFFE
 #define CPUV_NMI 0xFFFC
@@ -27,12 +26,9 @@
 	/* r24 = Y */
 	/* r23 = param */
 	/* r22 = adr */
-	/* r21 = tables */
+	/* r21 = cycle shift (0 fast, 2 slow) */
+	/* r20 = remaining slice budget, published on return */
 	/* r5 = g_cpu */
-
-#define OPFUNTBL_OFFS	(0)
-#define OPCYCTBL_OFFS	(OPFUNTBL_OFFS + 256*4)
-#define ZNTBL_OFFS	(OPCYCTBL_OFFS + 256)
 
 #define ESTK_TMPADR	0
 #define ESTK_TMPACC	4
@@ -52,7 +48,8 @@
 #define ERG_Y		r24
 #define ERG_PARAM	r23
 #define ERG_ADR		r22
-#define ERG_TBL		r21
+#define ERG_SHIFT	r21
+#define ERG_LEFT	r20
 #define ERG_CPU		r5
 
 	.section .text
@@ -137,8 +134,9 @@ _cpu_run:
 	ld.b	0x0A[ERG_CPU], ERG_A
 	ld.b	0x0C[ERG_CPU], ERG_X
 	ld.b	0x0D[ERG_CPU], ERG_Y
-	movhi	hi(_cpu_tbl_base), r0, r1
-	movea	lo(_cpu_tbl_base), r1, ERG_TBL
+	ld.b	14[ERG_CPU], ERG_SHIFT
+	xori	1, ERG_SHIFT, ERG_SHIFT
+	shl	1, ERG_SHIFT
 
 	andi	0xFF, ERG_P, ERG_P
 	andi	0xFF, ERG_A, ERG_A
@@ -148,19 +146,15 @@ _cpu_run:
 	st.w	r0, ESTK_TSAVE_A[sp]
 
 	/* r6 is the cycles to add */
-	ld.w	0x00[ERG_CPU], r10
-	add	r6, r10
-	st.w	r10, 0x00[ERG_CPU]
-cpu_run_loop:
+	ld.w	0[ERG_CPU], ERG_LEFT
+	add	r6, ERG_LEFT
+	br	opcode_end_skip_T
+
 opcode_end:
 	andi	~PFLG_T, ERG_P, ERG_P
 opcode_end_skip_T:
-#if DO_CYCLE_COUNTING
-	ld.w	0x00[ERG_CPU], r10
-	cmp	0, r10
-/* If we're greater than 0 cycles left, do instruction */
-	ble	cpu_run_done	/* use a blt because a taken branch is 2 cycles slower */
-#endif
+	cmp	0, ERG_LEFT
+	ble	cpu_run_done
 
 #if REG_BOUNDS_CHECKING
 	movea	0xFF00, r0, r10
@@ -227,33 +221,72 @@ opcode_end_skip_T:
 1:
 /* Inline the normal mapped fetch. Keep I/O fetches on the bus path. */
 	mov	ERG_PC, r6
-	andi	0x1FFF, ERG_PC, r10
+	andi	0x1FFF, ERG_PC, r8
 	shr	11, r6
 	movhi	hi(_g_mprmap), r6, r6
 	ld.w	lo(_g_mprmap)[r6], r6
 	cmp	0, r6
 	be	fetch_io
-	add	r10, r6
+	add	r8, r6
 	ld.b	0[r6], r10
+	/* r6 is the operand cursor. Force bus fetches when even the
+	 * longest instruction (7 bytes) could reach the next MPR or wrap PC. */
+	addi	-8185, r8, r8
+	bge	fetch_edge
 dispatch_opcode:
 	andi	0xFF, r10, r10
+	shl	2, r10
+	movhi	hi(_cpu_tbl_base), r10, r10
+	ld.w	lo(_cpu_tbl_base)[r10], r10
 	add	1, ERG_PC
 	andi	0xFFFF, ERG_PC, ERG_PC
-	mov	ERG_TBL, r11
-	add	r10, r11
-	ld.b	OPCYCTBL_OFFS[r11], r11
-	jal	timer_charge
-	shl	2, r10
-	add	ERG_TBL, r10
-/* opcode table is a list of jr opcodes, so just jump into the address */
-	jmp	[r10]
+	mov	r10, r11
+	sar	24, r11
+	shl	8, r10
+	shr	8, r10
+	/* Fall through into the same accounting used for extra costs. */
+	mov	r10, lp
+/* r11 = negative cost. lp points to the handler or a caller charging
+ * extra cycles. Preserve the operand cursor and instruction temporaries. */
+timer_charge:
+	ld.w	28[ERG_CPU], r13
+	ld.b	18[ERG_CPU], r12
+	shl	ERG_SHIFT, r11
+	add	r11, ERG_LEFT
+	cmp	0, r13
+	ble	4f
+	add	r11, r13
+	st.w	r13, 28[ERG_CPU]
+4:	cmp	0, r12
+	bne	1f
+	jmp	[lp]
+1:
+	ld.w	20[ERG_CPU], r13
+	add	r11, r13
+	bgt	3f
+	ld.w	24[ERG_CPU], r12
+2:	add	r12, r13
+	ble	2b
+	stsr	psw, r14
+	ori	0x1000, r14, r12
+	ldsr	r12, psw
+	ld.b	17[ERG_CPU], r12
+	ori	4, r12, r12
+	st.b	r12, 17[ERG_CPU]
+	ldsr	r14, psw
+3:	st.w	r13, 20[ERG_CPU]
+	jmp	[lp]
 
 fetch_io:
 	mov	ERG_PC, r6
 	jal	_mem_r8
+fetch_edge:
+	mov	0, r6
 	br	dispatch_opcode
 
 cpu_run_done:
+	mov	ERG_LEFT, r10
+	st.w	ERG_LEFT, 0[ERG_CPU]
 	/* store registers to state */
 	st.h	ERG_PC, 0x04[ERG_CPU]
 	st.b	ERG_S, 0x08[ERG_CPU]
@@ -289,43 +322,45 @@ _cpu_run_once:
 	addi	4, sp, sp
 	jmp	[lp]
 
-/* r11 = negative instruction cost. Preserve r10 (opcode).
- * Multiple expirations during a block move latch one pending IRQ. */
-timer_charge:
-	ld.b	14[ERG_CPU], r12
-	ld.w	28[ERG_CPU], r13
-	cmp	0, r12
+/* Index updates leave the mapped opcode cursor intact. Handle a
+ * following BNE/BEQ without another dispatch, but only when the next
+ * instruction cannot be preempted. r6 != 0 guarantees both bytes are
+ * in this bank. Read them live (including code executing from RAM). */
+index_end:
+	cmp	0, ERG_LEFT
+	ble	1f
+	cmp	0, r6
+	be	1f
+	andi	PFLG_I, ERG_P, r0
+	be	1f
+	ld.b	1[r6], r10
+	andi	0xDF, r10, r11
+	xori	0xD0, r11, r0
 	bne	1f
-	shl	2, r11
-1:
-#if DO_CYCLE_COUNTING
-	/* Return to the device loop even when the guest only waits for IRQ2. */
-	ld.w	0[ERG_CPU], r14
-	add	r11, r14
-	st.w	r14, 0[ERG_CPU]
-#endif
-	cmp	0, r13
-	ble	4f
-	add	r11, r13
-	st.w	r13, 28[ERG_CPU]
-4:	ld.b	18[ERG_CPU], r12
-	cmp	0, r12
-	be	5f
-	ld.w	20[ERG_CPU], r13
-	add	r11, r13
-	bgt	3f
-	ld.w	24[ERG_CPU], r12
-2:	add	r12, r13
-	ble	2b
-	stsr	psw, r14
-	ori	0x1000, r14, r12
-	ldsr	r12, psw
-	ld.b	17[ERG_CPU], r12
-	ori	4, r12, r12
-	st.b	r12, 17[ERG_CPU]
-	ldsr	r14, psw
-3:	st.w	r13, 20[ERG_CPU]
-5:	jmp	[lp]
+	/* Bit 5 selects branch on Z set. */
+	shr	4, r10
+	xor	ERG_P, r10
+	addi	2, ERG_PC, ERG_PC
+	mov	-2, r11
+	andi	PFLG_Z, r10, r0
+	bne	2f
+	ld.b	2[r6], r10
+	mov	-4, r11
+	add	r10, ERG_PC
+	andi	0xFFFF, ERG_PC, ERG_PC
+2:	jal	timer_charge
+1:	jr	opcode_end
+
+/* Slow operands can wrap at $ffff or touch I/O. Leave r6 zero so
+ * subsequent operands (TST and block transfers) stay on this path. */
+fetch_operand:
+	mov	lp, ERG_PARAM
+	mov	ERG_PC, r6
+	add	1, ERG_PC
+	andi	0xFFFF, ERG_PC, ERG_PC
+	jal	_mem_fetch8
+	mov	0, r6
+	jmp	[ERG_PARAM]
 
 _cpu_push_int:
 	addi	-4, sp, sp

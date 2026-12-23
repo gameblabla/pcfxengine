@@ -70,3 +70,35 @@ swaps before frame 1400 and presses RUN. Its IPL loads nine sectors
 and checks a marker from the last sector, Super RAM, the card ID,
 backup protection, ADPCM RAM, a direct CD-to-ADPCM transfer and
 playback completion. No retail game image is needed.
+
+## ASM performance and timing checks
+
+Run `python3 tests/cpu.py` for instruction and slice boundary checks and
+`python3 tests/bench.py` for throughput. Both use the headless emulator's
+`--pcfxboot` mode. Each benchmark counts guest loops completed in 240
+emulated PC-FX frames, including startup. The following measurements
+compare the previous ASM core (97c6cb3) with the optimized core using
+the same toolchain, launcher and emulator. They measure synthetic CPU
+workloads. Game frame rates also depend on device and I/O costs.
+
+| Workload | Previous loops | Optimized loops | Gain |
+| --- | ---: | ---: | ---: |
+| Register and branch | 6,248 | 9,421 | 51% |
+| Indexed RAM | 1,892 | 2,893 | 53% |
+| Timer and arithmetic | 1,619 | 2,454 | 52% |
+| IRQ enabled, stack and indirect RAM | 25,925 | 34,993 | 35% |
+
+The ASM dispatcher loads a handler address and signed cycle cost in one
+word. It keeps the slice budget and speed shift in registers. Mapped
+instructions reuse the opcode pointer for operands, with bus reads near
+bank boundaries and for I/O. When IRQs are disabled and the slice has
+time left, index increments and decrements can execute a following
+BEQ or BNE directly. The branch bytes are read live and its cycles
+are charged separately.
+
+The experimental JIT has an empty `jit_get_block` and no slice return
+path in `cpu_run`. A usable JIT would need to track MPR changes, handle
+writes to executable RAM, synchronize generated code with the V810
+instruction cache and preserve interrupt and timer boundaries. The
+ASM approach avoids allocating a translation cache within the 2 MiB
+budget. The measurements above compare two interpreter versions.

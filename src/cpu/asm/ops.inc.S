@@ -342,12 +342,12 @@ cpuop_dec_ab: /* 0xCE */
 /**** dex ****/
 cpuop_dex: /* 0xCA */
 	OP_DEX
-	jr	opcode_end
+	jr	index_end
 
 /**** dey ****/
 cpuop_dey: /* 0x88 */
 	OP_DEY
-	jr	opcode_end
+	jr	index_end
 
 /**** eor ****/
 cpuop_eor_abx: /* 0x5D */
@@ -398,12 +398,12 @@ cpuop_inc_ab: /* 0xEE */
 /**** inx ****/
 cpuop_inx: /* 0xE8 */
 	OP_INX
-	jr	opcode_end
+	jr	index_end
 
 /**** iny ****/
 cpuop_iny: /* 0xC8 */
 	OP_INY
-	jr	opcode_end
+	jr	index_end
 
 /**** jmp ****/
 cpuop_jmp_abindx: /* 0x7C */
@@ -934,328 +934,264 @@ cpuop_txs: /* 0x9A */
 cpuop_tya: /* 0x98 */
 	OP_TYA
 	jr	opcode_end
-_cpu_tbl_base:
 
-_cpu_opfunc_list:
-	jr	cpuop_brk
-	jr	cpuop_ora_ix
-	jr	cpuop_sxy
-	jr	cpuop_st0_im
-	jr	cpuop_tsb_zp
-	jr	cpuop_ora_zp
-	jr	cpuop_asl_zp
-	jr	cpuop_rmb0_zp
-	jr	cpuop_php
-	jr	cpuop_ora_im
-	jr	cpuop_asl_a
-	jr	cpuop_BAD
-	jr	cpuop_tsb_ab
-	jr	cpuop_ora_ab
-	jr	cpuop_asl_ab
-	jr	cpuop_bbr0_zp
-	jr	cpuop_bpl_rel
-	jr	cpuop_ora_iy
-	jr	cpuop_ora_zpind
-	jr	cpuop_st1_im
-	jr	cpuop_trb_zp
-	jr	cpuop_ora_zpx
-	jr	cpuop_asl_zpx
-	jr	cpuop_rmb1_zp
-	jr	cpuop_clc
-	jr	cpuop_ora_aby
-	jr	cpuop_inc_a
-	jr	cpuop_BAD
-	jr	cpuop_trb_ab
-	jr	cpuop_ora_abx
-	jr	cpuop_asl_abx
-	jr	cpuop_bbr1_zp
-	jr	cpuop_jsr_abadr
-	jr	cpuop_and_ix
-	jr	cpuop_sax
-	jr	cpuop_st2_im
-	jr	cpuop_bit_zp
-	jr	cpuop_and_zp
-	jr	cpuop_rol_zp
-	jr	cpuop_rmb2_zp
-	jr	cpuop_plp
-	jr	cpuop_and_im
-	jr	cpuop_rol_a
-	jr	cpuop_BAD
-	jr	cpuop_bit_ab
-	jr	cpuop_and_ab
-	jr	cpuop_rol_ab
-	jr	cpuop_bbr2_zp
-	jr	cpuop_bmi_rel
-	jr	cpuop_and_iy
-	jr	cpuop_and_zpind
-	jr	cpuop_BAD
-	jr	cpuop_bit_zpx
-	jr	cpuop_and_zpx
-	jr	cpuop_rol_zpx
-	jr	cpuop_rmb3_zp
-	jr	cpuop_sec
-	jr	cpuop_and_aby
-	jr	cpuop_dec_a
-	jr	cpuop_BAD
-	jr	cpuop_bit_abx
-	jr	cpuop_and_abx
-	jr	cpuop_rol_abx
-	jr	cpuop_bbr3_zp
-	jr	cpuop_rti
-	jr	cpuop_eor_ix
-	jr	cpuop_say
-	jr	cpuop_tma_im
-	jr	cpuop_bsr_rel
-	jr	cpuop_eor_zp
-	jr	cpuop_lsr_zp
-	jr	cpuop_rmb4_zp
-	jr	cpuop_pha
-	jr	cpuop_eor_im
-	jr	cpuop_lsr_a
-	jr	cpuop_BAD
-	jr	cpuop_jmp_abadr
-	jr	cpuop_eor_ab
-	jr	cpuop_lsr_ab
-	jr	cpuop_bbr4_zp
-	jr	cpuop_bvc_rel
-	jr	cpuop_eor_iy
-	jr	cpuop_eor_zpind
-	jr	cpuop_tam_im
-	jr	cpuop_csl
-	jr	cpuop_eor_zpx
-	jr	cpuop_lsr_zpx
-	jr	cpuop_rmb5_zp
-	jr	cpuop_cli
-	jr	cpuop_eor_aby
-	jr	cpuop_phy
-	jr	cpuop_BAD
-	jr	cpuop_BAD
-	jr	cpuop_eor_abx
-	jr	cpuop_lsr_abx
-	jr	cpuop_bbr5_zp
-	jr	cpuop_rts
-	jr	cpuop_adc_ix
-	jr	cpuop_cla
-	jr	cpuop_BAD
-	jr	cpuop_stz_zp
-	jr	cpuop_adc_zp
-	jr	cpuop_ror_zp
-	jr	cpuop_rmb6_zp
-	jr	cpuop_pla
-	jr	cpuop_adc_im
-	jr	cpuop_ror_a
-	jr	cpuop_BAD
-	jr	cpuop_jmp_abind
-	jr	cpuop_adc_ab
-	jr	cpuop_ror_ab
-	jr	cpuop_bbr6_zp
-	jr	cpuop_bvs_rel
-	jr	cpuop_adc_iy
-	jr	cpuop_adc_zpind
-	jr	cpuop_tii_blk
-	jr	cpuop_stz_zpx
-	jr	cpuop_adc_zpx
-	jr	cpuop_ror_zpx
-	jr	cpuop_rmb7_zp
-	jr	cpuop_sei
-	jr	cpuop_adc_aby
-	jr	cpuop_ply
-	jr	cpuop_BAD
-	jr	cpuop_jmp_abindx
-	jr	cpuop_adc_abx
-	jr	cpuop_ror_abx
-	jr	cpuop_bbr7_zp
-	jr	cpuop_bra_rel
-	jr	cpuop_sta_ix
-	jr	cpuop_clx
-	jr	cpuop_tst_imzp
-	jr	cpuop_sty_zp
-	jr	cpuop_sta_zp
-	jr	cpuop_stx_zp
-	jr	cpuop_smb0_zp
-	jr	cpuop_dey
-	jr	cpuop_bit_im
-	jr	cpuop_txa
-	jr	cpuop_BAD
-	jr	cpuop_sty_ab
-	jr	cpuop_sta_ab
-	jr	cpuop_stx_ab
-	jr	cpuop_bbs0_zp
-	jr	cpuop_bcc_rel
-	jr	cpuop_sta_iy
-	jr	cpuop_sta_zpind
-	jr	cpuop_tst_imab
-	jr	cpuop_sty_zpx
-	jr	cpuop_sta_zpx
-	jr	cpuop_stx_zpy
-	jr	cpuop_smb1_zp
-	jr	cpuop_tya
-	jr	cpuop_sta_aby
-	jr	cpuop_txs
-	jr	cpuop_BAD
-	jr	cpuop_stz_ab
-	jr	cpuop_sta_abx
-	jr	cpuop_stz_abx
-	jr	cpuop_bbs1_zp
-	jr	cpuop_ldy_im
-	jr	cpuop_lda_ix
-	jr	cpuop_ldx_im
-	jr	cpuop_tst_imzpx
-	jr	cpuop_ldy_zp
-	jr	cpuop_lda_zp
-	jr	cpuop_ldx_zp
-	jr	cpuop_smb2_zp
-	jr	cpuop_tay
-	jr	cpuop_lda_im
-	jr	cpuop_tax
-	jr	cpuop_BAD
-	jr	cpuop_ldy_ab
-	jr	cpuop_lda_ab
-	jr	cpuop_ldx_ab
-	jr	cpuop_bbs2_zp
-	jr	cpuop_bcs_rel
-	jr	cpuop_lda_iy
-	jr	cpuop_lda_zpind
-	jr	cpuop_tst_imabx
-	jr	cpuop_ldy_zpx
-	jr	cpuop_lda_zpx
-	jr	cpuop_ldx_zpy
-	jr	cpuop_smb3_zp
-	jr	cpuop_clv
-	jr	cpuop_lda_aby
-	jr	cpuop_tsx
-	jr	cpuop_BAD
-	jr	cpuop_ldy_abx
-	jr	cpuop_lda_abx
-	jr	cpuop_ldx_aby
-	jr	cpuop_bbs3_zp
-	jr	cpuop_cpy_im
-	jr	cpuop_cmp_ix
-	jr	cpuop_cly
-	jr	cpuop_tdd_blk
-	jr	cpuop_cpy_zp
-	jr	cpuop_cmp_zp
-	jr	cpuop_dec_zp
-	jr	cpuop_smb4_zp
-	jr	cpuop_iny
-	jr	cpuop_cmp_im
-	jr	cpuop_dex
-	jr	cpuop_BAD
-	jr	cpuop_cpy_ab
-	jr	cpuop_cmp_ab
-	jr	cpuop_dec_ab
-	jr	cpuop_bbs4_zp
-	jr	cpuop_bne_rel
-	jr	cpuop_cmp_iy
-	jr	cpuop_cmp_zpind
-	jr	cpuop_tin_blk
-	jr	cpuop_csh
-	jr	cpuop_cmp_zpx
-	jr	cpuop_dec_zpx
-	jr	cpuop_smb5_zp
-	jr	cpuop_cld
-	jr	cpuop_cmp_aby
-	jr	cpuop_phx
-	jr	cpuop_BAD
-	jr	cpuop_BAD
-	jr	cpuop_cmp_abx
-	jr	cpuop_dec_abx
-	jr	cpuop_bbs5_zp
-	jr	cpuop_cpx_im
-	jr	cpuop_sbc_ix
-	jr	cpuop_BAD
-	jr	cpuop_tia_blk
-	jr	cpuop_cpx_zp
-	jr	cpuop_sbc_zp
-	jr	cpuop_inc_zp
-	jr	cpuop_smb6_zp
-	jr	cpuop_inx
-	jr	cpuop_sbc_im
-	jr	cpuop_nop
-	jr	cpuop_BAD
-	jr	cpuop_cpx_ab
-	jr	cpuop_sbc_ab
-	jr	cpuop_inc_ab
-	jr	cpuop_bbs6_zp
-	jr	cpuop_beq_rel
-	jr	cpuop_sbc_iy
-	jr	cpuop_sbc_zpind
-	jr	cpuop_tai_blk
-	jr	cpuop_set
-	jr	cpuop_sbc_zpx
-	jr	cpuop_inc_zpx
-	jr	cpuop_smb7_zp
-	jr	cpuop_sed
-	jr	cpuop_sbc_aby
-	jr	cpuop_plx
-	jr	cpuop_BAD
-	jr	cpuop_BAD
-	jr	cpuop_sbc_abx
-	jr	cpuop_inc_abx
-	jr	cpuop_bbs7_zp
-_cpu_opcyc_list:
-	.byte	 -8, -7, -3, -5, -6, -4, -6, -7
-	.byte	 -3, -2, -2, -2, -7, -5, -7, -6
-	.byte	 -2, -7, -7, -5, -6, -4, -6, -7
-	.byte	 -2, -5, -2, -2, -7, -5, -7, -6
-	.byte	 -7, -7, -3, -5, -4, -4, -6, -7
-	.byte	 -4, -2, -2, -2, -5, -5, -7, -6
-	.byte	 -2, -7, -7, -2, -4, -4, -6, -7
-	.byte	 -2, -5, -2, -2, -5, -5, -7, -6
-	.byte	 -7, -7, -3, -4, -8, -4, -6, -7
-	.byte	 -3, -2, -2, -2, -4, -5, -7, -6
-	.byte	 -2, -7, -7, -5, -3, -4, -6, -7
-	.byte	 -2, -5, -3, -2, -2, -5, -7, -6
-	.byte	 -7, -7, -2, -2, -4, -4, -6, -7
-	.byte	 -4, -2, -2, -2, -7, -5, -7, -6
-	.byte	 -2, -7, -7,-17, -4, -4, -6, -7
-	.byte	 -2, -5, -4, -2, -7, -5, -7, -6
-	.byte	 -4, -7, -2, -7, -4, -4, -4, -7
-	.byte	 -2, -2, -2, -2, -5, -5, -5, -6
-	.byte	 -2, -7, -7, -8, -4, -4, -4, -7
-	.byte	 -2, -5, -2, -2, -5, -5, -5, -6
-	.byte	 -2, -7, -2, -7, -4, -4, -4, -7
-	.byte	 -2, -2, -2, -2, -5, -5, -5, -6
-	.byte	 -2, -7, -7, -8, -4, -4, -4, -7
-	.byte	 -2, -5, -2, -2, -5, -5, -5, -6
-	.byte	 -2, -7, -2,-17, -4, -4, -6, -7
-	.byte	 -2, -2, -2, -2, -5, -5, -7, -6
-	.byte	 -2, -7, -7,-17, -3, -4, -6, -7
-	.byte	 -2, -5, -3, -2, -2, -5, -7, -6
-	.byte	 -2, -7, -2,-17, -4, -4, -6, -7
-	.byte	 -2, -2, -2, -2, -5, -5, -7, -6
-	.byte	 -2, -7, -7,-17, -2, -4, -6, -7
-	.byte	 -2, -5, -4, -2, -2, -5, -7, -6
-_cpu_zn_tbl:
-	.byte	PFLG_Z,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	     0,     0,     0,     0,     0,     0,     0,     0
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
-	.byte	PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N,PFLG_N
+/* One aligned load gives the signed cost and the handler address.
+ * All executable code lives in the PC-FX's 2 MiB main RAM. */
+	.align 4
+_cpu_tbl_base:
+	.long	cpuop_brk + (-8 << 24) /* 00 */
+	.long	cpuop_ora_ix + (-7 << 24) /* 01 */
+	.long	cpuop_sxy + (-3 << 24) /* 02 */
+	.long	cpuop_st0_im + (-5 << 24) /* 03 */
+	.long	cpuop_tsb_zp + (-6 << 24) /* 04 */
+	.long	cpuop_ora_zp + (-4 << 24) /* 05 */
+	.long	cpuop_asl_zp + (-6 << 24) /* 06 */
+	.long	cpuop_rmb0_zp + (-7 << 24) /* 07 */
+	.long	cpuop_php + (-3 << 24) /* 08 */
+	.long	cpuop_ora_im + (-2 << 24) /* 09 */
+	.long	cpuop_asl_a + (-2 << 24) /* 0A */
+	.long	cpuop_BAD + (-2 << 24) /* 0B */
+	.long	cpuop_tsb_ab + (-7 << 24) /* 0C */
+	.long	cpuop_ora_ab + (-5 << 24) /* 0D */
+	.long	cpuop_asl_ab + (-7 << 24) /* 0E */
+	.long	cpuop_bbr0_zp + (-6 << 24) /* 0F */
+	.long	cpuop_bpl_rel + (-2 << 24) /* 10 */
+	.long	cpuop_ora_iy + (-7 << 24) /* 11 */
+	.long	cpuop_ora_zpind + (-7 << 24) /* 12 */
+	.long	cpuop_st1_im + (-5 << 24) /* 13 */
+	.long	cpuop_trb_zp + (-6 << 24) /* 14 */
+	.long	cpuop_ora_zpx + (-4 << 24) /* 15 */
+	.long	cpuop_asl_zpx + (-6 << 24) /* 16 */
+	.long	cpuop_rmb1_zp + (-7 << 24) /* 17 */
+	.long	cpuop_clc + (-2 << 24) /* 18 */
+	.long	cpuop_ora_aby + (-5 << 24) /* 19 */
+	.long	cpuop_inc_a + (-2 << 24) /* 1A */
+	.long	cpuop_BAD + (-2 << 24) /* 1B */
+	.long	cpuop_trb_ab + (-7 << 24) /* 1C */
+	.long	cpuop_ora_abx + (-5 << 24) /* 1D */
+	.long	cpuop_asl_abx + (-7 << 24) /* 1E */
+	.long	cpuop_bbr1_zp + (-6 << 24) /* 1F */
+	.long	cpuop_jsr_abadr + (-7 << 24) /* 20 */
+	.long	cpuop_and_ix + (-7 << 24) /* 21 */
+	.long	cpuop_sax + (-3 << 24) /* 22 */
+	.long	cpuop_st2_im + (-5 << 24) /* 23 */
+	.long	cpuop_bit_zp + (-4 << 24) /* 24 */
+	.long	cpuop_and_zp + (-4 << 24) /* 25 */
+	.long	cpuop_rol_zp + (-6 << 24) /* 26 */
+	.long	cpuop_rmb2_zp + (-7 << 24) /* 27 */
+	.long	cpuop_plp + (-4 << 24) /* 28 */
+	.long	cpuop_and_im + (-2 << 24) /* 29 */
+	.long	cpuop_rol_a + (-2 << 24) /* 2A */
+	.long	cpuop_BAD + (-2 << 24) /* 2B */
+	.long	cpuop_bit_ab + (-5 << 24) /* 2C */
+	.long	cpuop_and_ab + (-5 << 24) /* 2D */
+	.long	cpuop_rol_ab + (-7 << 24) /* 2E */
+	.long	cpuop_bbr2_zp + (-6 << 24) /* 2F */
+	.long	cpuop_bmi_rel + (-2 << 24) /* 30 */
+	.long	cpuop_and_iy + (-7 << 24) /* 31 */
+	.long	cpuop_and_zpind + (-7 << 24) /* 32 */
+	.long	cpuop_BAD + (-2 << 24) /* 33 */
+	.long	cpuop_bit_zpx + (-4 << 24) /* 34 */
+	.long	cpuop_and_zpx + (-4 << 24) /* 35 */
+	.long	cpuop_rol_zpx + (-6 << 24) /* 36 */
+	.long	cpuop_rmb3_zp + (-7 << 24) /* 37 */
+	.long	cpuop_sec + (-2 << 24) /* 38 */
+	.long	cpuop_and_aby + (-5 << 24) /* 39 */
+	.long	cpuop_dec_a + (-2 << 24) /* 3A */
+	.long	cpuop_BAD + (-2 << 24) /* 3B */
+	.long	cpuop_bit_abx + (-5 << 24) /* 3C */
+	.long	cpuop_and_abx + (-5 << 24) /* 3D */
+	.long	cpuop_rol_abx + (-7 << 24) /* 3E */
+	.long	cpuop_bbr3_zp + (-6 << 24) /* 3F */
+	.long	cpuop_rti + (-7 << 24) /* 40 */
+	.long	cpuop_eor_ix + (-7 << 24) /* 41 */
+	.long	cpuop_say + (-3 << 24) /* 42 */
+	.long	cpuop_tma_im + (-4 << 24) /* 43 */
+	.long	cpuop_bsr_rel + (-8 << 24) /* 44 */
+	.long	cpuop_eor_zp + (-4 << 24) /* 45 */
+	.long	cpuop_lsr_zp + (-6 << 24) /* 46 */
+	.long	cpuop_rmb4_zp + (-7 << 24) /* 47 */
+	.long	cpuop_pha + (-3 << 24) /* 48 */
+	.long	cpuop_eor_im + (-2 << 24) /* 49 */
+	.long	cpuop_lsr_a + (-2 << 24) /* 4A */
+	.long	cpuop_BAD + (-2 << 24) /* 4B */
+	.long	cpuop_jmp_abadr + (-4 << 24) /* 4C */
+	.long	cpuop_eor_ab + (-5 << 24) /* 4D */
+	.long	cpuop_lsr_ab + (-7 << 24) /* 4E */
+	.long	cpuop_bbr4_zp + (-6 << 24) /* 4F */
+	.long	cpuop_bvc_rel + (-2 << 24) /* 50 */
+	.long	cpuop_eor_iy + (-7 << 24) /* 51 */
+	.long	cpuop_eor_zpind + (-7 << 24) /* 52 */
+	.long	cpuop_tam_im + (-5 << 24) /* 53 */
+	.long	cpuop_csl + (-3 << 24) /* 54 */
+	.long	cpuop_eor_zpx + (-4 << 24) /* 55 */
+	.long	cpuop_lsr_zpx + (-6 << 24) /* 56 */
+	.long	cpuop_rmb5_zp + (-7 << 24) /* 57 */
+	.long	cpuop_cli + (-2 << 24) /* 58 */
+	.long	cpuop_eor_aby + (-5 << 24) /* 59 */
+	.long	cpuop_phy + (-3 << 24) /* 5A */
+	.long	cpuop_BAD + (-2 << 24) /* 5B */
+	.long	cpuop_BAD + (-2 << 24) /* 5C */
+	.long	cpuop_eor_abx + (-5 << 24) /* 5D */
+	.long	cpuop_lsr_abx + (-7 << 24) /* 5E */
+	.long	cpuop_bbr5_zp + (-6 << 24) /* 5F */
+	.long	cpuop_rts + (-7 << 24) /* 60 */
+	.long	cpuop_adc_ix + (-7 << 24) /* 61 */
+	.long	cpuop_cla + (-2 << 24) /* 62 */
+	.long	cpuop_BAD + (-2 << 24) /* 63 */
+	.long	cpuop_stz_zp + (-4 << 24) /* 64 */
+	.long	cpuop_adc_zp + (-4 << 24) /* 65 */
+	.long	cpuop_ror_zp + (-6 << 24) /* 66 */
+	.long	cpuop_rmb6_zp + (-7 << 24) /* 67 */
+	.long	cpuop_pla + (-4 << 24) /* 68 */
+	.long	cpuop_adc_im + (-2 << 24) /* 69 */
+	.long	cpuop_ror_a + (-2 << 24) /* 6A */
+	.long	cpuop_BAD + (-2 << 24) /* 6B */
+	.long	cpuop_jmp_abind + (-7 << 24) /* 6C */
+	.long	cpuop_adc_ab + (-5 << 24) /* 6D */
+	.long	cpuop_ror_ab + (-7 << 24) /* 6E */
+	.long	cpuop_bbr6_zp + (-6 << 24) /* 6F */
+	.long	cpuop_bvs_rel + (-2 << 24) /* 70 */
+	.long	cpuop_adc_iy + (-7 << 24) /* 71 */
+	.long	cpuop_adc_zpind + (-7 << 24) /* 72 */
+	.long	cpuop_tii_blk + (-17 << 24) /* 73 */
+	.long	cpuop_stz_zpx + (-4 << 24) /* 74 */
+	.long	cpuop_adc_zpx + (-4 << 24) /* 75 */
+	.long	cpuop_ror_zpx + (-6 << 24) /* 76 */
+	.long	cpuop_rmb7_zp + (-7 << 24) /* 77 */
+	.long	cpuop_sei + (-2 << 24) /* 78 */
+	.long	cpuop_adc_aby + (-5 << 24) /* 79 */
+	.long	cpuop_ply + (-4 << 24) /* 7A */
+	.long	cpuop_BAD + (-2 << 24) /* 7B */
+	.long	cpuop_jmp_abindx + (-7 << 24) /* 7C */
+	.long	cpuop_adc_abx + (-5 << 24) /* 7D */
+	.long	cpuop_ror_abx + (-7 << 24) /* 7E */
+	.long	cpuop_bbr7_zp + (-6 << 24) /* 7F */
+	.long	cpuop_bra_rel + (-4 << 24) /* 80 */
+	.long	cpuop_sta_ix + (-7 << 24) /* 81 */
+	.long	cpuop_clx + (-2 << 24) /* 82 */
+	.long	cpuop_tst_imzp + (-7 << 24) /* 83 */
+	.long	cpuop_sty_zp + (-4 << 24) /* 84 */
+	.long	cpuop_sta_zp + (-4 << 24) /* 85 */
+	.long	cpuop_stx_zp + (-4 << 24) /* 86 */
+	.long	cpuop_smb0_zp + (-7 << 24) /* 87 */
+	.long	cpuop_dey + (-2 << 24) /* 88 */
+	.long	cpuop_bit_im + (-2 << 24) /* 89 */
+	.long	cpuop_txa + (-2 << 24) /* 8A */
+	.long	cpuop_BAD + (-2 << 24) /* 8B */
+	.long	cpuop_sty_ab + (-5 << 24) /* 8C */
+	.long	cpuop_sta_ab + (-5 << 24) /* 8D */
+	.long	cpuop_stx_ab + (-5 << 24) /* 8E */
+	.long	cpuop_bbs0_zp + (-6 << 24) /* 8F */
+	.long	cpuop_bcc_rel + (-2 << 24) /* 90 */
+	.long	cpuop_sta_iy + (-7 << 24) /* 91 */
+	.long	cpuop_sta_zpind + (-7 << 24) /* 92 */
+	.long	cpuop_tst_imab + (-8 << 24) /* 93 */
+	.long	cpuop_sty_zpx + (-4 << 24) /* 94 */
+	.long	cpuop_sta_zpx + (-4 << 24) /* 95 */
+	.long	cpuop_stx_zpy + (-4 << 24) /* 96 */
+	.long	cpuop_smb1_zp + (-7 << 24) /* 97 */
+	.long	cpuop_tya + (-2 << 24) /* 98 */
+	.long	cpuop_sta_aby + (-5 << 24) /* 99 */
+	.long	cpuop_txs + (-2 << 24) /* 9A */
+	.long	cpuop_BAD + (-2 << 24) /* 9B */
+	.long	cpuop_stz_ab + (-5 << 24) /* 9C */
+	.long	cpuop_sta_abx + (-5 << 24) /* 9D */
+	.long	cpuop_stz_abx + (-5 << 24) /* 9E */
+	.long	cpuop_bbs1_zp + (-6 << 24) /* 9F */
+	.long	cpuop_ldy_im + (-2 << 24) /* A0 */
+	.long	cpuop_lda_ix + (-7 << 24) /* A1 */
+	.long	cpuop_ldx_im + (-2 << 24) /* A2 */
+	.long	cpuop_tst_imzpx + (-7 << 24) /* A3 */
+	.long	cpuop_ldy_zp + (-4 << 24) /* A4 */
+	.long	cpuop_lda_zp + (-4 << 24) /* A5 */
+	.long	cpuop_ldx_zp + (-4 << 24) /* A6 */
+	.long	cpuop_smb2_zp + (-7 << 24) /* A7 */
+	.long	cpuop_tay + (-2 << 24) /* A8 */
+	.long	cpuop_lda_im + (-2 << 24) /* A9 */
+	.long	cpuop_tax + (-2 << 24) /* AA */
+	.long	cpuop_BAD + (-2 << 24) /* AB */
+	.long	cpuop_ldy_ab + (-5 << 24) /* AC */
+	.long	cpuop_lda_ab + (-5 << 24) /* AD */
+	.long	cpuop_ldx_ab + (-5 << 24) /* AE */
+	.long	cpuop_bbs2_zp + (-6 << 24) /* AF */
+	.long	cpuop_bcs_rel + (-2 << 24) /* B0 */
+	.long	cpuop_lda_iy + (-7 << 24) /* B1 */
+	.long	cpuop_lda_zpind + (-7 << 24) /* B2 */
+	.long	cpuop_tst_imabx + (-8 << 24) /* B3 */
+	.long	cpuop_ldy_zpx + (-4 << 24) /* B4 */
+	.long	cpuop_lda_zpx + (-4 << 24) /* B5 */
+	.long	cpuop_ldx_zpy + (-4 << 24) /* B6 */
+	.long	cpuop_smb3_zp + (-7 << 24) /* B7 */
+	.long	cpuop_clv + (-2 << 24) /* B8 */
+	.long	cpuop_lda_aby + (-5 << 24) /* B9 */
+	.long	cpuop_tsx + (-2 << 24) /* BA */
+	.long	cpuop_BAD + (-2 << 24) /* BB */
+	.long	cpuop_ldy_abx + (-5 << 24) /* BC */
+	.long	cpuop_lda_abx + (-5 << 24) /* BD */
+	.long	cpuop_ldx_aby + (-5 << 24) /* BE */
+	.long	cpuop_bbs3_zp + (-6 << 24) /* BF */
+	.long	cpuop_cpy_im + (-2 << 24) /* C0 */
+	.long	cpuop_cmp_ix + (-7 << 24) /* C1 */
+	.long	cpuop_cly + (-2 << 24) /* C2 */
+	.long	cpuop_tdd_blk + (-17 << 24) /* C3 */
+	.long	cpuop_cpy_zp + (-4 << 24) /* C4 */
+	.long	cpuop_cmp_zp + (-4 << 24) /* C5 */
+	.long	cpuop_dec_zp + (-6 << 24) /* C6 */
+	.long	cpuop_smb4_zp + (-7 << 24) /* C7 */
+	.long	cpuop_iny + (-2 << 24) /* C8 */
+	.long	cpuop_cmp_im + (-2 << 24) /* C9 */
+	.long	cpuop_dex + (-2 << 24) /* CA */
+	.long	cpuop_BAD + (-2 << 24) /* CB */
+	.long	cpuop_cpy_ab + (-5 << 24) /* CC */
+	.long	cpuop_cmp_ab + (-5 << 24) /* CD */
+	.long	cpuop_dec_ab + (-7 << 24) /* CE */
+	.long	cpuop_bbs4_zp + (-6 << 24) /* CF */
+	.long	cpuop_bne_rel + (-2 << 24) /* D0 */
+	.long	cpuop_cmp_iy + (-7 << 24) /* D1 */
+	.long	cpuop_cmp_zpind + (-7 << 24) /* D2 */
+	.long	cpuop_tin_blk + (-17 << 24) /* D3 */
+	.long	cpuop_csh + (-3 << 24) /* D4 */
+	.long	cpuop_cmp_zpx + (-4 << 24) /* D5 */
+	.long	cpuop_dec_zpx + (-6 << 24) /* D6 */
+	.long	cpuop_smb5_zp + (-7 << 24) /* D7 */
+	.long	cpuop_cld + (-2 << 24) /* D8 */
+	.long	cpuop_cmp_aby + (-5 << 24) /* D9 */
+	.long	cpuop_phx + (-3 << 24) /* DA */
+	.long	cpuop_BAD + (-2 << 24) /* DB */
+	.long	cpuop_BAD + (-2 << 24) /* DC */
+	.long	cpuop_cmp_abx + (-5 << 24) /* DD */
+	.long	cpuop_dec_abx + (-7 << 24) /* DE */
+	.long	cpuop_bbs5_zp + (-6 << 24) /* DF */
+	.long	cpuop_cpx_im + (-2 << 24) /* E0 */
+	.long	cpuop_sbc_ix + (-7 << 24) /* E1 */
+	.long	cpuop_BAD + (-2 << 24) /* E2 */
+	.long	cpuop_tia_blk + (-17 << 24) /* E3 */
+	.long	cpuop_cpx_zp + (-4 << 24) /* E4 */
+	.long	cpuop_sbc_zp + (-4 << 24) /* E5 */
+	.long	cpuop_inc_zp + (-6 << 24) /* E6 */
+	.long	cpuop_smb6_zp + (-7 << 24) /* E7 */
+	.long	cpuop_inx + (-2 << 24) /* E8 */
+	.long	cpuop_sbc_im + (-2 << 24) /* E9 */
+	.long	cpuop_nop + (-2 << 24) /* EA */
+	.long	cpuop_BAD + (-2 << 24) /* EB */
+	.long	cpuop_cpx_ab + (-5 << 24) /* EC */
+	.long	cpuop_sbc_ab + (-5 << 24) /* ED */
+	.long	cpuop_inc_ab + (-7 << 24) /* EE */
+	.long	cpuop_bbs6_zp + (-6 << 24) /* EF */
+	.long	cpuop_beq_rel + (-2 << 24) /* F0 */
+	.long	cpuop_sbc_iy + (-7 << 24) /* F1 */
+	.long	cpuop_sbc_zpind + (-7 << 24) /* F2 */
+	.long	cpuop_tai_blk + (-17 << 24) /* F3 */
+	.long	cpuop_set + (-2 << 24) /* F4 */
+	.long	cpuop_sbc_zpx + (-4 << 24) /* F5 */
+	.long	cpuop_inc_zpx + (-6 << 24) /* F6 */
+	.long	cpuop_smb7_zp + (-7 << 24) /* F7 */
+	.long	cpuop_sed + (-2 << 24) /* F8 */
+	.long	cpuop_sbc_aby + (-5 << 24) /* F9 */
+	.long	cpuop_plx + (-4 << 24) /* FA */
+	.long	cpuop_BAD + (-2 << 24) /* FB */
+	.long	cpuop_BAD + (-2 << 24) /* FC */
+	.long	cpuop_sbc_abx + (-5 << 24) /* FD */
+	.long	cpuop_inc_abx + (-7 << 24) /* FE */
+	.long	cpuop_bbs7_zp + (-6 << 24) /* FF */
