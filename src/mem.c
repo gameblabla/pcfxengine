@@ -1,11 +1,20 @@
 #include "top.h"
+#include "cdmem.h"
 
-#define EMURAM_SIZE 0x8000
+#define EMURAM_SIZE 0x2000
 
 u8 *g_cpurom;
 size_t g_romsize;
 
-u8 g_cpuram[EMURAM_SIZE];
+u8 g_cpuram[EMURAM_SIZE] __attribute__((aligned(4)));
+#if PCE_CD_MEMORY
+/* 192 KiB from the System Card plus 64 KiB from the CD interface. */
+static u8 cd_ram[0x40000] __attribute__((aligned(4)));
+#endif
+/* Keep the byte store path branch-free for read-only banks. */
+static u8 g_rom_sink[0x2000];
+u8 *g_hw_write[256];
+u8 *g_mpr_write[8];
 u8 *g_hwmap[0x100]; /* Every 0x2000 */
 u8 *g_mprmap[0x8]; /* Every 0x2000 */
 u8 g_mprmap_val[0x8]; /* Every 0x2000 */
@@ -21,27 +30,32 @@ void mem_init(void)
 
 void mem_reset(void)
 {
-  int i, l;
+  int i;
   u8 *ptr;
   memset32(g_cpuram, 0, EMURAM_SIZE/4);
 
-  g_io_buf = 0x00; /* idk lol */
+#if PCE_CD_MEMORY
+  memset32(cd_ram, 0, sizeof(cd_ram)/4);
+#endif
+  g_io_buf = 0;
 
   /* setup the hw mapping */
   for(i = 0; i < 0x100; i++) {
     if(i < 0xF8) {
       ptr = g_cpurom + ((i * 0x2000) % g_romsize);
-    }else if(i < 0xFC) {
-      l = i - 0xF8;
-      ptr = g_cpuram + ((l * 0x2000) % EMURAM_SIZE);
-    }else if(i < 0xFF) { /* Unmapped? */
-      l = i - 0xF8;
-      ptr = g_cpuram + ((l * 0x2000) % EMURAM_SIZE);
+    }else if(i < 0xFF) {
+      ptr = g_cpuram;
     }else{ /* I/O, Segment FF */
       ptr = NULL;
     }
     g_hwmap[i] = ptr;
+    g_hw_write[i] = i < 0xF8 ? g_rom_sink : ptr;
   }
+
+#if PCE_CD_MEMORY
+  for(i = 0x68; i < 0x88; ++i)
+    g_hw_write[i] = g_hwmap[i] = cd_ram + (i - 0x68) * 0x2000;
+#endif
 
   /* I/O mapping */
   g_iormap[0] = vdc_io_r;
@@ -71,3 +85,47 @@ void mem_reset(void)
   mem_setmpr(6, 0x04);
   mem_setmpr(7, 0x00);
 }
+
+#if PCE_CD_MEMORY == 2
+/* Reserve the first 16 KiB for the KING debug plane. The first
+ * 1040 KiB of Arcade memory lives in main RAM, the rest in KRAM.
+ * KING takes word addresses with page select in bit 31. */
+#define ARCADE_MAIN_SIZE (0x100000 + 0x4000)
+static u8 arcade_main[ARCADE_MAIN_SIZE];
+
+static u32 arcade_word(u32 offset)
+{
+  return ((offset & 0x80000) << 12) | ((offset & 0x7FFFF) >> 1);
+}
+
+u8 arcade_ram_read(u32 offset)
+{
+  offset &= 0x1FFFFF;
+  if(offset < ARCADE_MAIN_SIZE)
+    return arcade_main[offset];
+
+  int state = irq_disable();
+  eris_king_set_kram_read(arcade_word(offset), 0);
+  u16 word = eris_king_kram_read();
+  irq_restore(state);
+  return word >> ((offset & 1) * 8);
+}
+
+void arcade_ram_write(u32 offset, u8 value)
+{
+  offset &= 0x1FFFFF;
+  if(offset < ARCADE_MAIN_SIZE) {
+    arcade_main[offset] = value;
+    return;
+  }
+
+  int state = irq_disable();
+  u32 addr = arcade_word(offset);
+  unsigned shift = (offset & 1) * 8;
+  eris_king_set_kram_read(addr, 0);
+  u16 word = eris_king_kram_read();
+  eris_king_set_kram_write(addr, 0);
+  eris_king_kram_write((word & ~(0xFF << shift)) | (value << shift));
+  irq_restore(state);
+}
+#endif

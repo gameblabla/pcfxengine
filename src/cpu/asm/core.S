@@ -70,7 +70,7 @@ cpu_pc:	.short	0
 	.short	0
 /*  u8 s;*/
 cpu_s:	.byte	0
-/*  u8 pad2_fix1;
+/*  u8 pad2_fix1; */
 	.byte	1
 /*  u8 a;*/
 cpu_a:	.byte	0
@@ -88,6 +88,10 @@ cpu_speed:	.byte	0
 cpu_irq_mask:	.byte	0
 /*  u8 irq_pend;*/
 cpu_irq_pend:	.byte	0
+cpu_timer_enabled: .byte 0,0
+cpu_timer_left: .long 1024
+cpu_timer_period: .long 1024
+cpu_frame_left: .long 0
 /*};*/
 
 	.align	4
@@ -112,6 +116,7 @@ _cpucore_init:
 /* s32 cpu_run(s32 cycles) */
 _cpu_run:
 	addi	-84, sp, sp
+	st.w	r20, 40[sp]
 	st.w	lp, 44[sp]
 	st.w	r29, 48[sp]
 	st.w	r28, 52[sp]
@@ -220,13 +225,24 @@ opcode_end_skip_T:
 	ori	CPUV_IRQ2, r0, r6
 	jal	_cpu_irq_int
 1:
-/* Run a single instruction */
+/* Inline the normal mapped fetch. Keep I/O fetches on the bus path. */
 	mov	ERG_PC, r6
-	jal	_mem_fetch8
+	andi	0x1FFF, ERG_PC, r10
+	shr	11, r6
+	movhi	hi(_g_mprmap), r6, r6
+	ld.w	lo(_g_mprmap)[r6], r6
+	cmp	0, r6
+	be	fetch_io
+	add	r10, r6
+	ld.b	0[r6], r10
+dispatch_opcode:
 	andi	0xFF, r10, r10
-	jal	_dbgbreak
 	add	1, ERG_PC
 	andi	0xFFFF, ERG_PC, ERG_PC
+	mov	ERG_TBL, r11
+	add	r10, r11
+	ld.b	OPCYCTBL_OFFS[r11], r11
+	jal	timer_charge
 /* Calculate cycles for the instruction */
 #if DO_CYCLE_COUNTING
 	mov	r10, r11
@@ -243,6 +259,11 @@ opcode_end_skip_T:
 #endif
 /* opcode table is a list of jr opcodes, so just jump into the address */
 	jmp	[r10]
+
+fetch_io:
+	mov	ERG_PC, r6
+	jal	_mem_r8
+	br	dispatch_opcode
 
 cpu_run_done:
 	/* store registers to state */
@@ -263,6 +284,7 @@ cpu_run_done:
 	ld.w	56[sp], r27
 	ld.w	52[sp], r28
 	ld.w	48[sp], r29
+	ld.w	40[sp], r20
 	ld.w	44[sp], lp
 	addi	84, sp, sp
 	jmp	[lp]
@@ -278,6 +300,37 @@ _cpu_run_once:
 	ld.w	0[sp], lp
 	addi	4, sp, sp
 	jmp	[lp]
+
+/* r11 = negative instruction cost. Preserve r10 (opcode).
+ * Multiple expirations during a block move latch one pending IRQ. */
+timer_charge:
+	ld.b	14[ERG_CPU], r12
+	ld.w	28[ERG_CPU], r13
+	cmp	0, r12
+	bne	1f
+	shl	2, r11
+1:	cmp	0, r13
+	ble	4f
+	add	r11, r13
+	st.w	r13, 28[ERG_CPU]
+4:	ld.b	18[ERG_CPU], r12
+	cmp	0, r12
+	be	5f
+	ld.w	20[ERG_CPU], r13
+	add	r11, r13
+	bgt	3f
+	ld.w	24[ERG_CPU], r12
+2:	add	r12, r13
+	ble	2b
+	stsr	psw, r14
+	ori	0x1000, r14, r12
+	ldsr	r12, psw
+	ld.b	17[ERG_CPU], r12
+	ori	4, r12, r12
+	st.b	r12, 17[ERG_CPU]
+	ldsr	r14, psw
+3:	st.w	r13, 20[ERG_CPU]
+5:	jmp	[lp]
 
 _cpu_push_int:
 	addi	-4, sp, sp
@@ -310,6 +363,8 @@ _cpu_irq_int:
 	st.w	lp, 0[sp]
 	st.h	r6, 4[sp]
 	st.h	r0, 6[sp]
+	mov	-8, r11
+	jal	timer_charge
 	mov	ERG_PC, r6
 	shr	8, r6
 	jal	_cpu_push_int

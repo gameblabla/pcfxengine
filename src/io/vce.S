@@ -119,6 +119,7 @@ _vce_io_r:
 1:
 	jmp	[lp]
 
+	.align	4
 _vce_io_w_jmptbl:
 	.long	_vce_io_w_0
 	.long	_vce_io_w_null
@@ -142,7 +143,10 @@ _vce_io_w_null:
 _vce_io_w_0:
 	andi	3, r7, r7
 	out.h	r0, VCE_BASE+0[r0]
-	shl	3, r7
+	/* Use the faster TETSU clock for both higher PCE modes. */
+	be	1f
+	mov	8, r7
+1:
 	in.h	VCE_BASE+4[r0], r10
 	andi	0x400, r10, r10
 	or	r10, r7
@@ -155,6 +159,7 @@ _vce_io_w_2:
 	st.b	r7, lo(_vce_tbladr)[r10]
 	jmp	[lp]
 _vce_io_w_3:
+	andi	1, r7, r7
 	movhi	hi(_vce_tbladr+1), r0, r10
 	st.b	r7, lo(_vce_tbladr+1)[r10]
 	jmp	[lp]

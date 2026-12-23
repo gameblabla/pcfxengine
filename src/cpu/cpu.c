@@ -12,6 +12,7 @@ void cpu_reset(void)
 {
   g_cpu.pc = mem_r8(CPUV_RESET) | (mem_r8(CPUV_RESET+1) << 8);
   g_cpu.cyc_left = 0;
+  g_cpu.frame_left = 0;
   g_cpu.p = PFLG_B | PFLG_I;
   g_cpu.speed = 0;
 }

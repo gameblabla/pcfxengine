@@ -144,7 +144,7 @@ void ui_setup(void)
   printstr("DEM DEBUGGINZ", 9,0x10, 1);
   ui_oldpad = 0;
   ui_dbgdisp = 0;
-  g_running = 0;
+  g_running = 1;
 }
 
 /* Debugger controls:

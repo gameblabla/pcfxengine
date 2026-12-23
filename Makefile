@@ -1,6 +1,9 @@
 DEBUG = 0
 
 CPU_CORE       = asm
+# 0 = HuCard, 1 = Super CD RAM, 2 = Super CD RAM plus Arcade backing
+CD_MEMORY     ?= 0
+CFLAGS        += -DPCE_CD_MEMORY=$(CD_MEMORY)
 
 CD_OBJECTS     =
 OBJECTS        = src/main.o src/emu.o \
@@ -35,7 +38,7 @@ ASFLAGS       += -O2
 LDFLAGS       += -O2
 endif
 
-CFLAGS        += -mno-long-calls -mno-prolog-function
+CFLAGS        += -mno-prolog-function
 CFLAGS        += -Wall -Werror
 
 ELF_TARGET     = fxeng.elf
@@ -62,6 +65,8 @@ all: $(OBJECTS) $(TARGETS)
 
 $(CD_OBJECTS): .FORCE lbas.h
 
+src/cpu/asm/core.o: src/cpu/asm/ops.inc.S src/cpu/asm/prims.inc.S
+src/mem.o: src/cdmem.h .FORCE
 src/cpu/c/core.o: src/cpu/c/core.c src/cpu/c/ops.inc.c src/cpu/c/prims.inc.c
 
 %.o: %.S

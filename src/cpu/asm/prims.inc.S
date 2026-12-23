@@ -37,6 +37,8 @@
 #define PFX_T \
 	andi	PFLG_T, ERG_P, r0 ;\
 	be	1f ;\
+	mov	-3, r11 ;\
+	jal	timer_charge ;\
 	st.b	ERG_A, ESTK_TSAVE_A[sp] ;\
 	ori	ZP_BASE, ERG_X, r6 ;\
 	jal	_mem_r8 ;\
@@ -266,6 +268,15 @@
 	ADDR_AB ;\
 	st.h	ERG_ADR, ESTK_BLKLEN+0[sp] ;\
 	st.h	r0, ESTK_BLKLEN+2[sp] ;\
+	cmp	0, ERG_ADR ;\
+	bne	7f ;\
+	movhi	1, r0, ERG_ADR ;\
+7:	mov	r0, r11 ;\
+	sub	ERG_ADR, r11 ;\
+	shl	1, r11 ;\
+	sub	ERG_ADR, r11 ;\
+	shl	1, r11 ;\
+	jal	timer_charge ;\
 	OP
 
 /**********************************************/
@@ -292,6 +303,8 @@
 	or	r10, ERG_P ;\
 	br	2f ;\
 1: /* Decimal mode */ ;\
+	mov	-1, r11 ;\
+	jal	timer_charge ;\
 	andi	PFLG_C, ERG_P, r10 ;\
 	andi	0xF, ERG_A, r11 ;\
 	andi	0xF, ERG_PARAM, r12 ;\
@@ -307,7 +320,7 @@
 	addi	0x10, r13, r13 ;\
 1: ;\
 	movea	0xA0, r0, r11 ;\
-	cmp	r11, r10 ;\
+	cmp	r11, r13 ;\
 	blt	1f ;\
 	addi	0x60, r13, r13 ;\
 1: ;\
@@ -321,7 +334,7 @@
 	PRIM_ZN(ERG_A) ;\
 	SFX_T
 
-#define OP_SBC PFX_T ;\
+#define OP_SBC \
 	andi	PFLG_D, ERG_P, r0 ;\
 	bne	1f ;\
 	andi	PFLG_C, ERG_P, r11 ;\
@@ -345,6 +358,8 @@
 	or	r10, ERG_P ;\
 	br	2f ;\
 1: /* Decimal mode */ ;\
+	mov	-1, r11 ;\
+	jal	timer_charge ;\
 	andi	PFLG_C, ERG_P, r11 ;\
 	xori	PFLG_C, r11, r11 ;\
 	mov	ERG_A, r10 ;\
@@ -381,8 +396,7 @@
 	andi	0xF, r12, r12 ;\
 	or	r12, ERG_A ;\
 2: /* Common ending */ ;\
-	PRIM_ZN(ERG_A) ;\
-	SFX_T
+	PRIM_ZN(ERG_A)
 
 #define OP_CMP_BASE(REG) \
 	mov	REG, r10 ;\
@@ -466,6 +480,9 @@
 	shl	24, r10 ;\
 	sar	24, r10 ;\
 	add	r10, ERG_PC ;\
+	andi	0xFFFF, ERG_PC, ERG_PC ;\
+	mov	-2, r11 ;\
+	jal	timer_charge ;\
 1:
 #define OP_BBR0 OP_BBR(0)
 #define OP_BBR1 OP_BBR(1)
@@ -486,6 +503,9 @@
 	shl	24, r10 ;\
 	sar	24, r10 ;\
 	add	r10, ERG_PC ;\
+	andi	0xFFFF, ERG_PC, ERG_PC ;\
+	mov	-2, r11 ;\
+	jal	timer_charge ;\
 1:
 #define OP_BBS0 OP_BBS(0)
 #define OP_BBS1 OP_BBS(1)
@@ -500,41 +520,57 @@
 	andi	PFLG_V, ERG_P, r0 ;\
 	bne	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
+	mov	-2, r11 ;\
+	jal	timer_charge ;\
 1:
 #define OP_BVS \
 	andi	PFLG_V, ERG_P, r0 ;\
 	be	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
+	mov	-2, r11 ;\
+	jal	timer_charge ;\
 1:
 #define OP_BCC \
 	andi	PFLG_C, ERG_P, r0 ;\
 	bne	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
+	mov	-2, r11 ;\
+	jal	timer_charge ;\
 1:
 #define OP_BCS \
 	andi	PFLG_C, ERG_P, r0 ;\
 	be	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
+	mov	-2, r11 ;\
+	jal	timer_charge ;\
 1:
 #define OP_BNE \
 	andi	PFLG_Z, ERG_P, r0 ;\
 	bne	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
+	mov	-2, r11 ;\
+	jal	timer_charge ;\
 1:
 #define OP_BEQ \
 	andi	PFLG_Z, ERG_P, r0 ;\
 	be	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
+	mov	-2, r11 ;\
+	jal	timer_charge ;\
 1:
 #define OP_BPL \
 	andi	PFLG_N, ERG_P, r0 ;\
 	bne	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
+	mov	-2, r11 ;\
+	jal	timer_charge ;\
 1:
 #define OP_BMI \
 	andi	PFLG_N, ERG_P, r0 ;\
 	be	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
+	mov	-2, r11 ;\
+	jal	timer_charge ;\
 1:
 
 #define OP_BRA \
@@ -729,21 +765,22 @@
 
 #define OP_TRB \
 	andi	~(PFLG_Z|PFLG_V|PFLG_N), ERG_P, ERG_P ;\
+	andi	PFLG_V|PFLG_N, ERG_PARAM, r10 ;\
+	or	r10, ERG_P ;\
 	xori	0xFF, ERG_A, r10 ;\
 	and	r10, ERG_PARAM ;\
 	bne	1f ;\
 	ori	PFLG_Z, ERG_P, ERG_P ;\
-1: ;\
-	andi	PFLG_V|PFLG_N, ERG_PARAM, r10 ;\
-	or	r10, ERG_P
+1:
+
 #define OP_TSB \
 	andi	~(PFLG_Z|PFLG_V|PFLG_N), ERG_P, ERG_P ;\
+	andi	PFLG_V|PFLG_N, ERG_PARAM, r10 ;\
+	or	r10, ERG_P ;\
 	or	ERG_A, ERG_PARAM ;\
 	bne	1f ;\
 	ori	PFLG_Z, ERG_P, ERG_P ;\
-1: ;\
-	andi	PFLG_V|PFLG_N, ERG_PARAM, r10 ;\
-	or	r10, ERG_P
+1:
 
 #define OP_SMB(I) \
 	ori	1 << I, ERG_PARAM, ERG_PARAM
@@ -842,20 +879,19 @@
 #define OP_BSR OP_JSR
 
 #define OP_ST0 \
-	movhi	hi(0x1FE000), r0, r6 ;\
-	movea	lo(0x1FE000), r6, r6 ;\
+	mov	0, r6 ;\
 	mov	ERG_PARAM, r7 ;\
-	jal	_mem_w8_hw
+	jal	_vdc_io_w
+
 #define OP_ST1 \
-	movhi	hi(0x1FE002), r0, r6 ;\
-	movea	lo(0x1FE002), r6, r6 ;\
+	mov	2, r6 ;\
 	mov	ERG_PARAM, r7 ;\
-	jal	_mem_w8_hw
+	jal	_vdc_io_w
+
 #define OP_ST2 \
-	movhi	hi(0x1FE003), r0, r6 ;\
-	movea	lo(0x1FE003), r6, r6 ;\
+	mov	3, r6 ;\
 	mov	ERG_PARAM, r7 ;\
-	jal	_mem_w8_hw
+	jal	_vdc_io_w
 
 #define OP_TAI \
 	mov	r0, r20 ;\
@@ -891,6 +927,12 @@
 	st.h	r6, ESTK_BLKLEN[sp] ;\
 	bne	1b
 #define OP_TIA \
+	ld.w	ESTK_BLKSRC[sp], r6 ;\
+	ld.w	ESTK_BLKDST[sp], r7 ;\
+	ld.w	ESTK_BLKLEN[sp], r8 ;\
+	jal	_vdc_try_tia ;\
+	cmp	0, r10 ;\
+	bne	9f ;\
 	mov	r0, r20 ;\
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	addi	1, r6, r10 ;\
@@ -906,7 +948,8 @@
 	ld.w	ESTK_BLKLEN[sp], r6 ;\
 	add	-1, r6 ;\
 	st.h	r6, ESTK_BLKLEN[sp] ;\
-	bne	1b
+	bne	1b ;\
+9:
 #define OP_TII \
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	addi	1, r6, r10 ;\

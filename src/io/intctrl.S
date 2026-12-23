@@ -57,10 +57,14 @@ _intctrl_io_w:
 	movea	lo(_g_cpu), r1, r1
 	shl	1, r6
 	bnc	2f
-/* 0x3: Pending */
+/* Timer acknowledge must preserve a concurrent 7up IRQ. */
+	stsr	psw, r13
+	ori	0x1000, r13, r12
+	ldsr	r12, psw
 	ld.b	0x11[r1], r10 /* g_cpu.irq_pend */
 	andi	0x3, r10, r10
 	st.b	r10, 0x11[r1] /* g_cpu.irq_pend */
+	ldsr	r13, psw
 	jmp	[lp]
 /* 0x2: Enables */
 2:

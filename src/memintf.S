@@ -5,12 +5,6 @@
 /* If set, makes sure outputs aren't out of bounds. */
 #define MEM_RET_MASKING 0
 
-/* If set, allows mem_fetch to handle I/O fetches */
-/* Otherwise we kind of read from non-emulated memory when that happens. */
-/* Theoretically, this will never happen, so it's ok, but leaving this
-   here just in case */
-#define FETCH_IO_ALLOWED 0
-
 	.global	_mem_fetch8
 	.global	_mem_r8
 	.global	_mem_r8_hw
@@ -22,29 +16,6 @@
 
 /* u8 mem_fetch8(u16 adr); */
 _mem_fetch8:
-#if MEM_ARG_MASKING
-	andi	0xFFFF, r6, r6
-#endif
-	/* Rest of this is basically mem_r8 */
-	andi	0x1FFF, r6, r10
-	shr	11, r6
-	/* r6 is automatically aligned by the CPU */
-	/* r6 is the segment offset, r10 is the address */
-	movhi	hi(_g_mprmap), r6, r6
-	ld.w	lo(_g_mprmap)[r6], r6
-#if FETCH_IO_ALLOWED
-	cmp	0, r6 /* If pointer is NULL, it's I/O */
-	be	_mem_r8_io
-#endif
-
-	add	r10, r6
-	ld.b	0[r6], r10
-#if MEM_RET_MASKING
-	andi	0xFF, r10, r10
-#endif
-	jmp	[lp]
-
-/* u8 mem_r8(u16 adr); */
 _mem_r8:
 #if MEM_ARG_MASKING
 	andi	0xFFFF, r6, r6
@@ -107,8 +78,8 @@ _mem_w8:
 	shr	11, r6
 	/* r6 is automatically aligned by the CPU */
 	/* r6 is the segment offset, r10 is the address */
-	movhi	hi(_g_mprmap), r6, r6
-	ld.w	lo(_g_mprmap)[r6], r6
+	movhi	hi(_g_mpr_write), r6, r6
+	ld.w	lo(_g_mpr_write)[r6], r6
 	cmp	0, r6 /* If pointer is NULL, it's I/O */
 	be	_mem_w8_io
 
@@ -122,8 +93,8 @@ _mem_w8_hw:
 	shr	11, r6
 	/* r6 is automatically aligned by the CPU */
 	/* r6 is the segment offset, r10 is the address */
-	movhi	hi(_g_hwmap), r6, r6
-	ld.w	lo(_g_hwmap)[r6], r6
+	movhi	hi(_g_hw_write), r6, r6
+	ld.w	lo(_g_hw_write)[r6], r6
 	cmp	0, r6 /* If pointer is NULL, it's I/O */
 	be	_mem_w8_io
 
@@ -154,6 +125,10 @@ _mem_setmpr:
 	st.b	r7, 0[r10] /* g_mprmap_val[mpr] = bank */
 	shl	2, r6
 	shl	2, r7
+	movhi	hi(_g_hw_write), r7, r10
+	ld.w	lo(_g_hw_write)[r10], r10
+	movhi	hi(_g_mpr_write), r6, r11
+	st.w	r10, lo(_g_mpr_write)[r11]
 	movhi	hi(_g_mprmap), r6, r6
 	movhi	hi(_g_hwmap), r7, r7
 	ld.w	lo(_g_hwmap)[r7], r7 /* r7 = g_hwmap[bank] */

@@ -32,6 +32,11 @@ struct CpuState {
   u8 irq_mask;
 /* +11 */
   u8 irq_pend;
+  u8 timer_enabled;
+  u8 reserved;
+  s32 timer_left;
+  s32 timer_period;
+  s32 frame_left;
 };
 
 extern CpuState g_cpu;
