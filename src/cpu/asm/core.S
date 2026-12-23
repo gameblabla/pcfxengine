@@ -1,5 +1,5 @@
 #define REG_BOUNDS_CHECKING 0
-#define DO_CYCLE_COUNTING 0
+#define DO_CYCLE_COUNTING 1
 
 #define CPUV_RESET 0xFFFE
 #define CPUV_NMI 0xFFFC
@@ -243,20 +243,8 @@ dispatch_opcode:
 	add	r10, r11
 	ld.b	OPCYCTBL_OFFS[r11], r11
 	jal	timer_charge
-/* Calculate cycles for the instruction */
-#if DO_CYCLE_COUNTING
-	mov	r10, r11
-	shl	2, r10
-	add	ERG_TBL, r11
-	add	ERG_TBL, r10
-	ld.w	0x00[ERG_CPU], r12
-	ld.b	OPCYCTBL_OFFS[r11], r11
-	add	r11, r12
-	st.w	r12, 0x00[ERG_CPU]
-#else
 	shl	2, r10
 	add	ERG_TBL, r10
-#endif
 /* opcode table is a list of jr opcodes, so just jump into the address */
 	jmp	[r10]
 
@@ -309,7 +297,14 @@ timer_charge:
 	cmp	0, r12
 	bne	1f
 	shl	2, r11
-1:	cmp	0, r13
+1:
+#if DO_CYCLE_COUNTING
+	/* Return to the device loop even when the guest only waits for IRQ2. */
+	ld.w	0[ERG_CPU], r14
+	add	r11, r14
+	st.w	r14, 0[ERG_CPU]
+#endif
+	cmp	0, r13
 	ble	4f
 	add	r11, r13
 	st.w	r13, 28[ERG_CPU]

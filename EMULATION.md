@@ -15,25 +15,44 @@ timing are approximate. TETSU uses its faster clock for both higher
 PC Engine pixel rates. The experimental C and JIT cores do not implement
 the assembly interpreter's timer accounting.
 
-## CD memory experiments
+## Booting a HuCard or CD
 
-Use a fresh build when changing profiles. The default is HuCard.
+Build with the V810 toolchain, liberis and libpcfx (including
+`eris_cd_read_dma`). Set `V810DEV` and put its bin directory on PATH.
+Supply a raw 256 KiB `syscard3.pce` at the project root. ROMs stay
+local and are ignored by Git. The PC-FX boot executable embeds the
+System Card and optional HuCard, so both are in RAM before the swap.
 
-| Command | Additional storage |
+| Command | Boot options |
 | --- | --- |
-| `make -B CD_MEMORY=1` | 192 KiB at banks 68–7F and 64 KiB at 80–87 (hex) |
-| `make -B CD_MEMORY=2` | Same banks plus 2 MiB exposed through the byte accessors in `src/cdmem.h` |
+| `make cd` | CD-ROM² and Super CD-ROM², plus HuCard if `src/rom/shanghai.pce` exists |
+| `make cd HUCARD=game.pce` | Include a headerless HuCard of your choice |
+| `make cd HUCARD=` | Show only CD-ROM² |
+| `make cd CD_MEMORY=0 HUCARD=game.pce` | Boot the HuCard directly without a System Card |
 
-The Arcade profile uses 1040 KiB of main RAM and 1008 KiB of KING KRAM.
-It reserves the first 16 KiB of KRAM page 0 for the debug display. The
-remaining KRAM cannot simultaneously hold disc buffers or ADPCM data.
-Account for the embedded ROM, code, BSS and stack within 2 MiB of
-main RAM. Use `v810-size fxeng.elf` to include BSS in that estimate.
+Boot `fxeng_cd.cue`. Use Up or Down and button I. At the swap prompt,
+replace the boot disc with a PC Engine game disc without resetting.
+Press I after closing the drive, or II to go back. Press RUN at the
+System Card title. The same System Card handles both disc formats.
 
-These profiles provide storage for future work. The guest still needs
-CD commands, disc access, CD audio, ADPCM, save RAM and Arcade Card
-registers. The Arcade accessors preserve the other byte of each word
-and wrap at 21 bits. They do not initialize KRAM contents.
+The CD interface exposes 64 KiB at banks 80–87 and 192 KiB at 68–7F
+(hex). Bank F7 holds a formatted, volatile backup area. Saves do not
+survive a power cycle. The guest issues SCSI commands at $1800–$180F.
+READ(6) uses synchronous READ(10) chunks of up to eight sectors via
+KING KRAM word 0x8000. The drive handles CD audio, TOC and sub-Q.
+ADPCM uses a 64 KiB guest buffer and a playback snapshot at KING word
+0x10000. Playback uses the nearest available hardware rate. Live edits
+to playing samples, subchannel streams, audio metering and exact bus
+and interrupt timing are incomplete. The guest runs slower than the
+drive, so audio can finish well before an opening sequence does.
+
+The default assembly interpreter services audio between CPU slices.
+The diagnostic profiles `CD_MEMORY=1 SYSCARD=` and `CD_MEMORY=2` keep
+the CD RAM mapped for HuCard probes. Profile 2 also reserves 1040 KiB
+of main RAM and 1008 KiB of KING KRAM for the Arcade storage accessors.
+This conflicts with the disc buffers. Arcade Card registers are
+unimplemented. The link check reserves 16 KiB for the stack within
+the 2 MiB RAM budget.
 
 ## Regression test
 
@@ -43,3 +62,11 @@ to override the sibling pcfxemu binary. The test builds temporary
 CD images with a generated diagnostic ROM, checks guest RAM signatures
 and checks for a varying audio signal in each profile. The Arcade
 boundary checks call the storage API from the PC-FX side.
+
+Run `python3 tests/cdboot.py` with the local System Card and a
+pcfx-headless build supporting `--swap-disc FRAME FILE`. It builds a
+CD-only launcher and a temporary two-track test disc, selects CD,
+swaps before frame 1400 and presses RUN. Its IPL loads nine sectors
+and checks a marker from the last sector, Super RAM, the card ID,
+backup protection, ADPCM RAM, a direct CD-to-ADPCM transfer and
+playback completion. No retail game image is needed.

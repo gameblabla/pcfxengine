@@ -22,8 +22,9 @@ int main(int argc, char *argv[])
 
   g_running = 1;
 
-  emu_init();
   ui_init();
+  ui_boot();
+  emu_init();
 
   emu_run();
   return 0;

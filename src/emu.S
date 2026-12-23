@@ -71,4 +71,5 @@ _emu_loop:
 	be	_emu_loop
 	ori	50000, r0, r6
 	jal	_cpu_run
+	jal	_cd_poll
 	jr	_emu_loop

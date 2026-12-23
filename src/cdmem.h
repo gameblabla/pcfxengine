@@ -1,7 +1,7 @@
 #ifndef FXENG_CDMEM_H
 #define FXENG_CDMEM_H
 
-/* Optional backing storage only. Select with make -B CD_MEMORY=1 (Super) or 2 (Arcade). */
+/* CD_MEMORY=1 supplies the Super CD banks. Mode 2 is a storage probe. */
 #ifndef PCE_CD_MEMORY
 #define PCE_CD_MEMORY 0
 #endif

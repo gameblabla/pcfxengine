@@ -23,6 +23,22 @@ MmioW8 g_iowmap[0x8]; /* Every 0x400 */
 
 u8 g_io_buf;
 
+/* The System Card unlocks backup RAM with $1807. A read of $1803
+ * closes it again, including any MPR already pointing at bank F7. */
+static u8 backup[8192] __attribute__((aligned(4))) =
+  {'H','U','B','M',0,0x88,0x10,0x80};
+static u8 unmapped[8192] __attribute__((aligned(4)));
+
+void mem_backup_enable(int enabled)
+{
+  u8 *ptr = enabled ? backup : unmapped;
+  if(g_hwmap[0xf7] == ptr) return;
+  g_hwmap[0xf7] = ptr;
+  g_hw_write[0xf7] = enabled ? backup : g_rom_sink;
+  for(int i=0; i<8; ++i)
+    if(g_mprmap_val[i]==0xf7) mem_setmpr(i,0xf7);
+}
+
 void mem_init(void)
 {
   mem_reset();
@@ -41,7 +57,9 @@ void mem_reset(void)
 
   /* setup the hw mapping */
   for(i = 0; i < 0x100; i++) {
-    if(i < 0xF8) {
+    if(g_cd_mode && i >= 0x40 && i < 0xF8) {
+      ptr = unmapped;
+    }else if(i < 0xF8) {
       ptr = g_cpurom + ((i * 0x2000) % g_romsize);
     }else if(i < 0xFF) {
       ptr = g_cpuram;
@@ -53,9 +71,17 @@ void mem_reset(void)
   }
 
 #if PCE_CD_MEMORY
-  for(i = 0x68; i < 0x88; ++i)
-    g_hw_write[i] = g_hwmap[i] = cd_ram + (i - 0x68) * 0x2000;
+  if(g_cd_mode || !g_syscard_size) {
+    for(i = 0x68; i < 0x88; ++i)
+      g_hw_write[i] = g_hwmap[i] = cd_ram + (i - 0x68) * 0x2000;
+  }
 #endif
+
+  if(g_cd_mode) {
+    memset32(unmapped, ~0u, sizeof(unmapped)/4);
+    memset32(backup+2048, ~0u, (sizeof(backup)-2048)/4);
+    mem_backup_enable(0);
+  }
 
   /* I/O mapping */
   g_iormap[0] = vdc_io_r;

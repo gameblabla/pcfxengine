@@ -32,10 +32,14 @@ void ui_king_setup(void)
 	}
 }
 
+static volatile int booting = 1;
+static volatile u32 boot_pad;
+
 void ui_vdc_irq_handler(void)
 {
   in16(0x500);
-  ui_update();
+  if(booting) boot_pad = eris_pad_read(0);
+  else ui_update();
 }
 
 void ui_7upb_setup(void)
@@ -78,6 +82,8 @@ void ui_tetsu_setup(void)
   ui_tetsu_set_mode(0);
 }
 
+static u16 ink = 1;
+
 void printch(u32 sjis, u32 kram, int tall)
 {
 	u16 px;
@@ -87,7 +93,7 @@ void printch(u32 sjis, u32 kram, int tall)
 		px = 0;
 		for(x = 0; x < 8; x++) {
 			if((glyph[y] >> x) & 1) {
-				px |= 1 << (x << 1);
+				px |= ink << (x << 1);
 			}
 		}
 		eris_king_set_kram_write(kram + (y << 5), 1);
@@ -126,6 +132,7 @@ void ui_setup(void);
  */
 void ui_init(void)
 {
+  eris_pad_init(0);
   /* Setup KING */
   ui_king_setup();
   /* Setup VCE */
@@ -275,4 +282,71 @@ void ui_update(void)
   }
   ui_dbgdisp = dbgdisp;
   ui_oldpad = pad;
+}
+
+static void clear_menu(void)
+{
+  eris_king_set_kram_write(0, 1);
+  for(int i = 0; i < 32 * 240; ++i)
+    eris_king_kram_write(0);
+}
+
+void ui_boot(void)
+{
+  if(g_syscard_size) {
+    u32 old = ~0u;
+    int swap = 0;
+    g_cd_mode = !g_tmprom_size;
+    ui_tetsu_set_pal();
+    eris_tetsu_set_palette(0, 0x18a7);
+    eris_tetsu_set_palette(KING_PAL_BASE+2, 0xd0b3);
+    eris_tetsu_set_palette(KING_PAL_BASE+3, 0x8988);
+    ui_tetsu_set_mode(1);
+    for(;;) {
+      clear_menu();
+      ink = 2;
+      printstr("P C   E N G I N E", 7, 36, 1);
+      ink = 3;
+      printstr("------------------------", 4, 59, 0);
+      ink = 1;
+      if(swap) {
+        printstr("Swap the boot disc for", 5, 88, 1);
+        printstr("a PC Engine CD-ROM2.", 5, 108, 1);
+        printstr("I  Start     II  Back", 5, 174, 0);
+      } else {
+        ink = g_cd_mode ? 3 : 1;
+        if(g_tmprom_size) printstr("HuCard", 8, 86, 1);
+        ink = g_cd_mode ? 1 : 3;
+        printstr("CD-ROM2 / Super CD", 8, 112, 1);
+        ink = 2;
+        printstr(">", 5, g_cd_mode ? 112 : 86, 1);
+        ink = 1;
+        printstr(g_tmprom_size ? "Up/Down  Move   I  Select" : "I  Select", 4, 174, 0);
+      }
+      for(;;) {
+        u32 pad = boot_pad, down = pad & ~old;
+        old = pad;
+        if(!swap && g_tmprom_size && (down & 0x500)) {
+          g_cd_mode = !g_cd_mode;
+          break;
+        }
+        if(swap && (down & 2)) {
+          swap = 0;
+          break;
+        }
+        if(down & 1) {
+          if(!g_cd_mode || swap) goto start;
+          swap = 1;
+          break;
+        }
+      }
+    }
+start:
+    while(boot_pad & 1) {}
+    ui_tetsu_set_mode(0);
+    eris_tetsu_set_palette(0, 0x0088);
+    clear_menu();
+    ui_setup();
+  }
+  booting = 0;
 }

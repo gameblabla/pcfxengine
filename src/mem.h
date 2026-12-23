@@ -4,6 +4,7 @@
 typedef u8 (*MmioR8)(u16 adr);
 typedef void (*MmioW8)(u16 adr, u8 dat);
 
+void mem_backup_enable(int enabled);
 void mem_init(void);
 void mem_reset(void);
 

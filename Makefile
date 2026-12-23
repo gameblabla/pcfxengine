@@ -2,7 +2,20 @@ DEBUG = 0
 
 CPU_CORE       = asm
 # 0 = HuCard, 1 = Super CD RAM, 2 = Super CD RAM plus Arcade backing
-CD_MEMORY     ?= 0
+CD_MEMORY     ?= 1
+HUCARD        ?= $(wildcard src/rom/shanghai.pce)
+SYSCARD       ?= $(if $(filter 1,$(CD_MEMORY)),syscard3.pce)
+ifneq ($(HUCARD),)
+ASFLAGS += -DHUCARD='"$(HUCARD)"'
+endif
+ifneq ($(SYSCARD),)
+ifneq ($(CD_MEMORY),1)
+$(error System Card requires CD_MEMORY=1 for the KING transfer buffers)
+endif
+ASFLAGS += -DSYSCARD='"$(SYSCARD)"'
+else ifeq ($(HUCARD),)
+$(error Provide a HuCard or a System Card)
+endif
 CFLAGS        += -DPCE_CD_MEMORY=$(CD_MEMORY)
 
 CD_OBJECTS     =
@@ -10,7 +23,7 @@ OBJECTS        = src/main.o src/emu.o \
 		src/mem.o src/memintf.o \
 		src/rom/hes.o src/rom/rom.o src/rom/tmprom.o \
 		src/cpu/cpu.o \
-		src/io/ext1.o src/io/ext2.o \
+		src/io/cdrom.o src/io/ext2.o \
 			src/io/intctrl.o src/io/ioprt.o \
 			src/io/psg.o src/io/tmr.o \
 			src/io/vce.o src/io/vdc.o \
@@ -38,7 +51,7 @@ ASFLAGS       += -O2
 LDFLAGS       += -O2
 endif
 
-CFLAGS        += -mno-prolog-function
+CFLAGS        += -mno-prolog-function -std=gnu99 -ffreestanding
 CFLAGS        += -Wall -Werror
 
 ELF_TARGET     = fxeng.elf
@@ -56,7 +69,7 @@ AR             = $(PREFIX)ar
 LD             = $(PREFIX)ld
 OBJCOPY        = $(PREFIX)objcopy
 CFLAGS        += -I$(V810DEV)/include/ -nostdlib -mbig-switch -mv810
-LIBS           = -leris
+LIBS           = -leris -lpcfx
 LDFLAGS       += -L$(V810DEV)/lib/ -T$(V810DEV)/v810/lib/ldscripts/v810.x $(V810DEV)/v810/lib/crt0.o
 
 .PHONY: all cd clean install .FORCE
@@ -66,6 +79,7 @@ all: $(OBJECTS) $(TARGETS)
 $(CD_OBJECTS): .FORCE lbas.h
 
 src/cpu/asm/core.o: src/cpu/asm/ops.inc.S src/cpu/asm/prims.inc.S
+src/rom/tmprom.o: .FORCE
 src/mem.o: src/cdmem.h .FORCE
 src/cpu/c/core.o: src/cpu/c/core.c src/cpu/c/ops.inc.c src/cpu/c/prims.inc.c
 
@@ -76,7 +90,9 @@ src/cpu/c/core.o: src/cpu/c/core.c src/cpu/c/ops.inc.c src/cpu/c/prims.inc.c
 %.o: %.c
 	$(CC) $(CFLAGS) $< -c -o $@
 %.elf: $(OBJECTS)
-	$(LD) $(LDFLAGS) $(OBJECTS) $(LIBS) -o $@ 
+	$(LD) $(LDFLAGS) $(OBJECTS) $(LIBS) -o $@
+	@end=$$($(PREFIX)nm $@ | awk '$$3=="__end" {print "0x"$$1}'); \
+	test $$((end)) -le $$((0x1fc000)) || { echo "Image exceeds RAM with 16 KiB stack reserve. Try HUCARD="; exit 1; }
 %.bin: %.elf
 	$(OBJCOPY) -O binary $< $@
 cd: $(TARGETS)

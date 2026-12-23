@@ -45,6 +45,10 @@ _ioprt_io_r:
 
 	movea	IOPRT_DFLT_STATE, r0, r10
 
+	movhi hi(_g_cd_mode), r0, r1
+	ld.w lo(_g_cd_mode)[r1], r13
+	shl 7, r13
+	sub r13, r10
 	andi	2, r11, r0
 	bne	1f
 	andi	1, r11, r0
@@ -65,6 +69,7 @@ _ioprt_io_r:
 /* SEL is high, dirpad */
 2:
 	shr	8, r12
+	andi	15, r12, r12
 	or	r12, r10
 /* CLR is high, return all-zero */
 1:

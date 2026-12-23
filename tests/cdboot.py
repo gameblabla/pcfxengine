@@ -1,0 +1,89 @@
+"""Boot an original CD-ROM2 IPL through System Card 3 and a live CD swap."""
+from headless import EMU, ROOT
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+def make_disc(path):
+    (path / "audio.bin").write_bytes(bytes(2352 * 300))
+    track = bytearray(2048 * 300)
+    # IPL at sector 1, code at sector 2 relative to the data track.
+    # Load nine sectors (two DMA chunks) at $4000.
+    header = bytes.fromhex("00 00 02 09 00 40 00 40 00 01 02 03 04")
+    track[2048:2048+len(header)] = header
+    # The IPL checks the full identification field against its ROM.
+    bios = (path / "syscard3.pce").read_bytes()
+    track[:1237] = bios[0x3fae1:0x3ffb6]  # Standard IPL sector zero
+    start = bios.index(b"PC Engine CD-ROM SYSTEM")
+    name = bios[start:start+74]
+    track[2080:2080+len(name)] = name
+    # Copy a marker from the last sector to work RAM. Test both ends of
+    # the Super System Card extension and read its hardware signature.
+    code = bytes.fromhex("""
+        78 73 00 80 00 30 08 00
+        a9 68 53 08 8d 00 60 a9 7f 53 08 8d 00 60
+        ad 00 60 8d 08 30 a9 68 53 08 ad 00 60 8d 09 30
+        ad c1 18 8d 0a 30 ad c7 18 8d 0b 30
+    """)
+    # Lock and unlock BRAM while F7 remains mapped. Test the ADPCM latch.
+    code += bytes.fromhex("""
+        a9 f7 53 08 a9 80 8d 07 18 a9 52 8d 00 61
+        ad 03 18 ad 00 61 8d 0c 30 a9 80 8d 07 18
+        ad 00 61 8d 0d 30
+        a9 80 8d 0d 18 a9 03 8d 0d 18 a9 37 8d 0a 18
+        a9 0c 8d 0d 18 ad 0a 18 ad 0a 18 8d 0e 30
+    """)
+    # Reset ADPCM, select the drive, send READ(6) for the marker sector,
+    # then transfer via $180B. Check the first byte and playback end.
+    code += bytes.fromhex("a9 80 8d 0d 18 9c 00 18")
+    ack = bytes.fromhex("a9 80 8d 02 18 9c 02 18")
+    for byte in (8, 0, 2, 0x17, 1, 0):
+        code += bytes([0xa9, byte, 0x8d, 1, 0x18]) + ack
+    code += bytes.fromhex("a9 01 8d 0b 18") + ack * 2
+    code += bytes.fromhex("""
+        ad 0a 18 ad 0a 18 8d 0f 30
+        a9 0f 8d 0e 18 a9 60 8d 0d 18
+        ad 0c 18 29 08 d0 f9 ad 0c 18 8d 10 30 80 fe
+    """)
+    track[4096:4096+len(code)] = code
+    track[20480:20488] = b"CD2-BOOT"
+    (path / "game.bin").write_bytes(track)
+    (path / "game.cue").write_text('''FILE "audio.bin" BINARY
+  TRACK 01 AUDIO
+    INDEX 01 00:00:00
+FILE "game.bin" BINARY
+  TRACK 02 MODE1/2048
+    PREGAP 00:03:00
+    INDEX 01 00:00:00
+''')
+
+
+def check():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)
+        shutil.copytree(ROOT / "src", path / "src", ignore=shutil.ignore_patterns("*.o", "*.pce"))
+        for file in ("Makefile", "syscard3.pce"):
+            shutil.copy(ROOT / file, path)
+        (path / "cdlink.txt").write_text((ROOT / "cdlink.txt").read_text().replace("./out.bin", "./fxeng.bin"))
+        make_disc(path)
+        subprocess.run(["make", "-sj4"], cwd=tmp, check=True)
+        subprocess.run(["pcfx-cdlink", "cdlink.txt", "boot"], cwd=tmp, check=True)
+        (path / "pad").write_text("""1300 0x01
+1330 NONE
+1450 0x01
+1480 NONE
+3000 START
+3150 NONE
+""")
+        subprocess.run([EMU, "boot.cue", "--auto-run", "--commands", "pad",
+                        "--swap-disc", "1400", "game.cue", "--frames", "4200",
+                        "--dump", "ram", "ram"], cwd=tmp, check=True)
+        ram = (path / "ram").read_bytes()
+        assert b"CD2-BOOT\x7f\x68\xaa\x03\xffR7C\x01" in ram
+        print("CD boot and Super System Card RAM passed")
+
+
+if __name__ == "__main__":
+    check()
