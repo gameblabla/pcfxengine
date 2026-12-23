@@ -102,3 +102,32 @@ writes to executable RAM, synchronize generated code with the V810
 instruction cache and preserve interrupt and timer boundaries. The
 ASM approach avoids allocating a translation cache within the 2 MiB
 budget. The measurements above compare two interpreter versions.
+
+### Valis opening benchmark
+
+Run `python3 tests/valis.py "/path/to/Mugen Senshi Valis - The Legend of a Fantasm Soldier (Japan).cue"`
+with the same prerequisites as the CD boot test and a headless build
+supporting `--ram-csv`. The test samples the saved guest PC and the game's
+counter at $22D2 once per PC-FX frame. It times 392 consecutive increments
+from the first observation of 1 in the $4089/$408C wait loop through the
+first observation of 137 after the counter wraps. The script checks
+every transition and excludes the launcher, System Card and initial load.
+
+| Opening measurement | b2cdc17 | Updated ASM |
+| --- | ---: | ---: |
+| First sampled tick, PC-FX frame | 4,110 | 4,044 |
+| Last sampled tick, PC-FX frame | 10,838 | 6,041 |
+| Elapsed PC-FX frames | 6,728 | 1,997 |
+
+The same headless emulator and local release build settings gave 70.3%
+less emulated PC-FX time for this polling-heavy section (3.37× throughput).
+This measures elapsed frames, including device work and interrupts.
+Host CPU utilization and active gameplay performance remain unmeasured.
+
+The interpreter recognizes absolute and zero-page CMP followed by a
+taken BEQ or BNE back to the CMP. Mapped memory stays unchanged until
+guest code can run outside that pair. The interpreter reuses the result
+while charging each instruction and checking slice and interrupt boundaries.
+I/O reads and bank-edge fetches follow the ordinary interpreter path.
+Zero-page LDA and STA also use MPR1 directly with separate read and write
+maps and a fallback for I/O.

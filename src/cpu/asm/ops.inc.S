@@ -281,13 +281,78 @@ cpuop_cmp_zpx: /* 0xD5 */
 	ARD_ZPX(OP_CMP)
 	jr	opcode_end
 cpuop_cmp_ab: /* 0xCD */
-	ARD_AB(OP_CMP)
-	jr	opcode_end
+	ADDR_AB
+	mov	-5, r9
+	br	cmp_poll
 cpuop_cmp_aby: /* 0xD9 */
 	ARD_ABY(OP_CMP)
 	jr	opcode_end
 cpuop_cmp_zp: /* 0xC5 */
-	ARD_ZP(OP_CMP)
+	ADDR_ZP
+	mov	-4, r9
+
+/* CMP followed by a taken BEQ/BNE back to itself. For these two
+ * addressing modes the negative CMP cost also equals the displacement.
+ * r6 points at the last operand, or is zero for a bank edge/I/O fetch. */
+cmp_poll:
+	cmp	0, r6
+	be	cmp_bus
+	ld.b	2[r6], r10
+	cmp	r9, r10
+	bne	cmp_bus
+	ld.b	1[r6], r8
+	andi	0xDF, r8, r10
+	xori	0xD0, r10, r0
+	bne	cmp_bus
+	mov	ERG_ADR, r10
+	shr	11, r10
+	movhi	hi(_g_mprmap), r10, r10
+	ld.w	lo(_g_mprmap)[r10], r10
+	andi	0x1FFF, ERG_ADR, r11
+	cmp	0, r10
+	be	cmp_bus
+	add	r11, r10
+	ld.b	0[r10], ERG_PARAM
+	andi	0xFF, ERG_PARAM, ERG_PARAM
+	OP_CMP
+	shr	4, r8
+	xor	ERG_P, r8
+	andi	PFLG_Z, r8, r0
+	bne	cmp_done
+	andi	~PFLG_T, ERG_P, ERG_P
+
+	/* Only guest stores or remapping can change these mapped bytes.
+	 * Reuse the comparison until a slice or IRQ boundary. Keep PC at
+	 * the next instruction and charge both instructions individually. */
+cmp_branch:
+	cmp	0, ERG_LEFT
+	ble	cmp_done
+	andi	PFLG_I, ERG_P, r0
+	bne	1f
+	ld.b	17[ERG_CPU], r10
+	cmp	0, r10
+	bne	cmp_done
+1:	add	2, ERG_PC
+	add	r9, ERG_PC
+	mov	-4, r11
+	jal	timer_charge
+	cmp	0, ERG_LEFT
+	ble	cmp_done
+	andi	PFLG_I, ERG_P, r0
+	bne	1f
+	ld.b	17[ERG_CPU], r10
+	cmp	0, r10
+	bne	cmp_done
+1:	sub	r9, ERG_PC
+	add	-2, ERG_PC
+	mov	r9, r11
+	jal	timer_charge
+	br	cmp_branch
+
+cmp_bus:
+	ARD_PFX
+	OP_CMP
+cmp_done:
 	jr	opcode_end
 
 /**** cpx ****/
@@ -447,7 +512,20 @@ cpuop_lda_zpind: /* 0xB2 */
 	ARD_ZPIND(OP_LDA)
 	jr	opcode_end
 cpuop_lda_zp: /* 0xA5 */
-	ARD_ZP(OP_LDA)
+	/* Zero page always uses MPR1, which can still select I/O. */
+	FETCH8_PP
+	movhi	hi(_g_mprmap+4), r0, r11
+	ld.w	lo(_g_mprmap+4)[r11], r11
+	andi	0xFF, r10, r6
+	cmp	0, r11
+	be	1f
+	add	r6, r11
+	ld.b	0[r11], r10
+	br	2f
+1:	ori	ZP_BASE, r6, r6
+	jal	_mem_r8
+2:	andi	0xFF, r10, ERG_A
+	PRIM_ZN_MASK(ERG_A)
 	jr	opcode_end
 
 /**** ldx ****/
@@ -784,7 +862,19 @@ cpuop_sta_abx: /* 0x9D */
 	AWR_ABX(OP_STA)
 	jr	opcode_end
 cpuop_sta_zp: /* 0x85 */
-	AWR_ZP(OP_STA)
+	/* Use the write map so read-only banks still go to the sink. */
+	FETCH8_PP
+	movhi	hi(_g_mpr_write+4), r0, r11
+	ld.w	lo(_g_mpr_write+4)[r11], r11
+	andi	0xFF, r10, r6
+	cmp	0, r11
+	be	1f
+	add	r6, r11
+	st.b	ERG_A, 0[r11]
+	jr	opcode_end
+1:	ori	ZP_BASE, r6, r6
+	mov	ERG_A, r7
+	jal	_mem_w8
 	jr	opcode_end
 cpuop_sta_aby: /* 0x99 */
 	AWR_ABY(OP_STA)

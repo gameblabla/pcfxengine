@@ -71,6 +71,44 @@ CHECKS = """
   g_cpu.timer_enabled = 1;
   g_cpu.timer_left = 2;
   CHECK(13, cpu_run(12) == 0 && g_cpu.pc == 0xe101 && ram[0x1fe] == 1);
+
+  /* CMP abs / BEQ polling mapped RAM. Stop on either instruction. */
+  ram[0] = 0xcd; ram[1] = 0x80; ram[2] = 0x20;
+  ram[3] = 0xf0; ram[4] = 0xfb;
+  ram[0x80] = g_cpu.a = 0x83;
+  g_cpu.pc = 0x2000;
+  g_cpu.p = 32;
+  g_cpu.irq_pend = 0;
+  g_cpu.timer_left = 100;
+  g_cpu.frame_left = 50;
+  CHECK(14, cpu_run(23) == 0 && g_cpu.pc == 0x2003 && g_cpu.p == 3
+            && g_cpu.timer_left == 77 && g_cpu.frame_left == 27);
+  CHECK(15, cpu_run(12) == -1 && g_cpu.pc == 0x2000 && g_cpu.timer_left == 64);
+  ram[0x80]++;
+  CHECK(16, cpu_run(8) == 0 && g_cpu.pc == 0x2005 && g_cpu.p == 128);
+
+  /* Change to CMP zp / BNE, then expire the timer on the second CMP. */
+  ram[0] = 0xc5; ram[2] = 0xd0; ram[3] = 0xfc;
+  g_cpu.pc = 0x2000;
+  g_cpu.s = 255;
+  g_cpu.timer_left = 12;
+  CHECK(17, cpu_run(22) == 0 && g_cpu.pc == 0xe101 && ram[0x1fe] == 2);
+  g_cpu.pc = 0x2000;
+  g_cpu.p = g_cpu.irq_pend = 0;
+  g_cpu.s = 255;
+  g_cpu.timer_left = 8;
+  CHECK(18, cpu_run(18) == 0 && g_cpu.pc == 0xe101 && ram[0x1fe] == 0);
+
+  /* Run from MPR2 while zero page points into read-only ROM. */
+  mem_setmpr(2, 0xf8);
+  mem_setmpr(1, 0);
+  ram[0] = 0x85; ram[1] = 0x80; ram[2] = 0xa5; ram[3] = 0x80;
+  g_cpu.pc = 0x4000;
+  g_cpu.a = 0xff;
+  CHECK(19, cpu_run(8) == 0 && g_cpu.a == 0x46 && ram[0x80] == 0x84);
+  mem_setmpr(1, 0xf8);
+  g_cpu.pc = 0x4000;
+  CHECK(20, cpu_run(8) == 0 && ram[0x80] == 0x46 && g_cpu.pc == 0x4004);
   for (;;) {}
 """
 
@@ -79,9 +117,10 @@ if __name__ == "__main__":
     rom = bytearray(8192)
     rom[0], rom[-1] = 0x20, 0xa9
     rom[-6:-4] = bytes.fromhex("00 e1")
+    rom[0x80] = 0x46
     rom[0x100] = 0xea
     ram = run(rom, CHECKS)
     pos = ram.index(bytes.fromhex("ba 65 02 dd")) + 4
-    results = ram[pos:pos+13]
-    assert results == bytes(range(1, 14)), results.hex()
+    results = ram[pos:pos+20]
+    assert results == bytes(range(1, 21)), results.hex()
     print("ASM slice, timer, flags and bank boundary checks passed")

@@ -196,9 +196,10 @@ opcode_end_skip_T:
 	andi	PFLG_I, ERG_P, r0
 	bne	1f
 	/* If irq_pend & ~irq_mask != 0, we have IRQs to service */
-	ld.b	0x10[ERG_CPU], r10 /* g_cpu.irq_mask */
-	ld.b	0x11[ERG_CPU], r11 /* g_cpu.irq_pend */
-	not	r10, r10
+	/* Mask and pending bits share one aligned little-endian halfword. */
+	ld.h	0x10[ERG_CPU], r11
+	not	r11, r10
+	shr	8, r11
 	and	r11, r10
 	be	1f
 
@@ -237,15 +238,13 @@ dispatch_opcode:
 	andi	0xFF, r10, r10
 	shl	2, r10
 	movhi	hi(_cpu_tbl_base), r10, r10
-	ld.w	lo(_cpu_tbl_base)[r10], r10
+	ld.w	lo(_cpu_tbl_base)[r10], lp
 	add	1, ERG_PC
 	andi	0xFFFF, ERG_PC, ERG_PC
-	mov	r10, r11
+	mov	lp, r11
 	sar	24, r11
-	shl	8, r10
-	shr	8, r10
-	/* Fall through into the same accounting used for extra costs. */
-	mov	r10, lp
+	shl	8, lp
+	shr	8, lp
 /* r11 = negative cost. lp points to the handler or a caller charging
  * extra cycles. Preserve the operand cursor and instruction temporaries. */
 timer_charge:
