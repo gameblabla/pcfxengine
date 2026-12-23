@@ -40,11 +40,24 @@ The CD interface exposes 64 KiB at banks 80–87 and 192 KiB at 68–7F
 survive a power cycle. The guest issues SCSI commands at $1800–$180F.
 READ(6) uses synchronous READ(10) chunks of up to eight sectors via
 KING KRAM word 0x8000. The drive handles CD audio, TOC and sub-Q.
-ADPCM uses a 64 KiB guest buffer and a playback snapshot at KING word
-0x10000. Playback uses the nearest available hardware rate. Live edits
-to playing samples, subchannel streams, audio metering and exact bus
-and interrupt timing are incomplete. The guest runs slower than the
-drive, so audio can finish well before an opening sequence does.
+
+ADPCM RAM is a byte-exact 64 KiB circular buffer with independent
+cursors, a delayed CPU read latch and a saturating 17-bit length
+counter. CD-to-ADPCM DMA copies aligned words when possible and splits
+at wraparound. It never interprets the bytes as audio. CPU and DMA
+transfers are synchronous, so busy bits and IRQ timing are approximate.
+
+During playback the V810 decodes high-nibble-first MSM5205 samples,
+interpolates to a supported SoundBox rate and encodes low-nibble-first
+KING words. All 16 divisors retain their relative speeds. The PC-FX
+base clock is about 2% slower and re-encoding is lossy. Channel 0 uses
+KRAM words 0x20000–0x3FFFF, separate from the SCSI scratch area.
+KING reports block boundaries and stops at the last uploaded word if
+the CPU falls behind. Blocking reads can leave gaps. Cursor and IRQ
+updates have 1024-byte granularity, and writes or rate changes cannot
+alter the two blocks already queued. Subchannel streams and audio
+metering remain incomplete. The guest runs slower than the drive, so
+audio can finish well before an opening sequence does.
 
 The default assembly interpreter services audio between CPU slices.
 The diagnostic profiles `CD_MEMORY=1 SYSCARD=` and `CD_MEMORY=2` keep
@@ -69,7 +82,19 @@ CD-only launcher and a temporary two-track test disc, selects CD,
 swaps before frame 1400 and presses RUN. Its IPL loads nine sectors
 and checks a marker from the last sector, Super RAM, the card ID,
 backup protection, ADPCM RAM, a direct CD-to-ADPCM transfer and
-playback completion. No retail game image is needed.
+playback completion. It checks pitch and duration of a generated tone
+at divisor 3 and reads the marker back after playback. No retail game
+image is needed.
+
+Run the host register and converter tests with the SDK headers installed.
+
+```sh
+cc -O2 -Wall -Isrc -idirafter "$V810DEV/include" tests/adpcm.c -o /tmp/adpcm-test
+/tmp/adpcm-test
+```
+
+These cover all rate divisors, length hold and saturation, IRQ flags,
+delayed polls and aligned and unaligned DMA spanning more than 64 KiB.
 
 ## ASM performance and timing checks
 

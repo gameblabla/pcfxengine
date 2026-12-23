@@ -1,9 +1,11 @@
 """Boot an original CD-ROM2 IPL through System Card 3 and a live CD swap."""
 from headless import EMU, ROOT
 from pathlib import Path
+import array
 import shutil
 import subprocess
 import tempfile
+import wave
 
 
 def make_disc(path):
@@ -35,19 +37,24 @@ def make_disc(path):
         a9 80 8d 0d 18 a9 03 8d 0d 18 a9 37 8d 0a 18
         a9 0c 8d 0d 18 ad 0a 18 ad 0a 18 8d 0e 30
     """)
-    # Reset ADPCM, select the drive, send READ(6) for the marker sector,
+    # Reset ADPCM, select the drive, send READ(6) for four sectors,
     # then transfer via $180B. Check the first byte and playback end.
     code += bytes.fromhex("a9 80 8d 0d 18 9c 00 18")
     ack = bytes.fromhex("a9 80 8d 02 18 9c 02 18")
-    for byte in (8, 0, 2, 0x17, 1, 0):
+    for byte in (8, 0, 2, 0x17, 4, 0):
         code += bytes([0xa9, byte, 0x8d, 1, 0x18]) + ack
     code += bytes.fromhex("a9 01 8d 0b 18") + ack * 2
     code += bytes.fromhex("""
         ad 0a 18 ad 0a 18 8d 0f 30
-        a9 0f 8d 0e 18 a9 60 8d 0d 18
-        ad 0c 18 29 08 d0 f9 ad 0c 18 8d 10 30 80 fe
+        a9 0d 8d 0e 18 a9 60 8d 0d 18
+        ad 0c 18 29 08 d0 f9 ad 0c 18 8d 10 30
+        9c 08 18 9c 09 18 a9 0c 8d 0d 18
+        ad 0a 18 ad 0a 18 8d 11 30 80 fe
     """)
     track[4096:4096+len(code)] = code
+    # A triangle wave with 64 samples per cycle at divisor 3. Verify
+    # pitch and duration across refills, then read the unmodified marker.
+    track[20480:20480+8192] = (bytes([0x33]*16 + [0xbb]*16)) * 256
     track[20480:20488] = b"CD2-BOOT"
     (path / "game.bin").write_bytes(track)
     (path / "game.cue").write_text('''FILE "audio.bin" BINARY
@@ -79,9 +86,21 @@ def check():
 """)
         subprocess.run([EMU, "boot.cue", "--auto-run", "--commands", "pad",
                         "--swap-disc", "1400", "game.cue", "--frames", "4200",
-                        "--dump", "ram", "ram"], cwd=tmp, check=True)
+                        "--wav", "out.wav", "--dump", "ram", "ram"], cwd=tmp, check=True)
         ram = (path / "ram").read_bytes()
-        assert b"CD2-BOOT\x7f\x68\xaa\x03\xffR7C\x01" in ram
+        assert b"CD2-BOOT\x7f\x68\xaa\x03\xffR7C\x01C" in ram
+        with wave.open(str(path / "out.wav")) as audio:
+            pcm = array.array("h", audio.readframes(audio.getnframes()))[::audio.getnchannels()]
+            hz = audio.getframerate()
+            # Ignore boot audio. KING runs at about 31.47 kHz before
+            # division, so expect ~164 Hz for just over 1.5 seconds.
+            windows = []
+            for i in range(len(pcm)//2, len(pcm)-hz//10, hz//10):
+                part = pcm[i:i+hz//10]
+                if max(part) - min(part) > 500:
+                    windows.append(sum(a < 0 <= b for a, b in zip(part, part[1:])))
+            assert 15 <= len(windows) <= 17, windows
+            assert all(15 <= n <= 18 for n in windows[1:-1]), windows
         print("CD boot and Super System Card RAM passed")
 
 

@@ -1,4 +1,5 @@
 #include "top.h"
+#include "adpcm.h"
 #include <eris/cd.h>
 #include <eris/scsi.h>
 #include <eris/low/soundbox.h>
@@ -155,11 +156,10 @@ static void execute(void)
   finish(0);
 }
 
-/* The PCE ADPCM RAM has independent, wrapping read and write cursors.
- * KING plays low nibble first and requires a 256-word aligned start.
- * Stage a snapshot above the SCSI scratch window when playback starts. */
-static u8 samples[65536], read_latch;
-static u16 read_addr, write_addr, remaining;
+/* ADPCM RAM doubles as a data transfer buffer. Only convert on playback. */
+static u8 samples[65536] __attribute__((aligned(4))), read_latch;
+static u16 read_addr, write_addr;
+static u32 remaining;
 
 static void king_write(u16 reg, u32 value)
 {
@@ -169,18 +169,46 @@ static void king_write(u16 reg, u32 value)
 
 static u16 sample_address(void) { return port[8] | (port[9] << 8); }
 
-static void write_sample(u8 v)
+static void sample_half(int half)
 {
-  samples[write_addr++] = v;
-  if (!(port[13] & 16) && remaining != 65535)
-    ++remaining;
+  u8 old = port[3];
+  port[3] = (old & ~4) | (half ? 4 : 0);
+  if (old != port[3])
+    update_irq();
+}
+
+static void count_writes(u32 n)
+{
+  /* HALF samples the counter before the last byte. The 17-bit length
+   * saturates independently of the wrapping 16-bit address. */
+  if (!(port[13] & 16)) {
+    remaining += n - 1;
+    sample_half(remaining < 32768);
+    remaining = remaining >= 0x1ffff ? 0x1ffff : remaining + 1;
+  } else
+    sample_half(remaining < 32768);
 }
 
 static void sample_dma(void)
 {
+  typedef u32 alias_word __attribute__((may_alias));
   while (phase == DATA && (port[11] & 3)) {
-    while (pos < length)
-      write_sample(data[pos++]);
+    while (pos < length) {
+      u32 n = length - pos;
+      if (n > 65536u - write_addr)
+        n = 65536u - write_addr;
+      u8 *dst = samples + write_addr;
+      const u8 *src = data + pos;
+      u32 i = 0;
+      if (!((write_addr | pos) & 3))
+        for (; i + 4 <= n; i += 4)
+          *(alias_word *)(dst + i) = *(const alias_word *)(src + i);
+      for (; i < n; ++i)
+        dst[i] = src[i];
+      write_addr += n;
+      pos += n;
+      count_writes(n);
+    }
     if (sectors)
       read_chunk();
     else
@@ -188,32 +216,93 @@ static void sample_dma(void)
   }
 }
 
-static void play_samples(void)
+/* Two source blocks at most. KING's intermediate flag retires the first.
+ * Extend the end address only after upload, so a slow poll or blocking
+ * disc read can cause a gap but cannot play stale KRAM. */
+enum { BASE = 0x20000, BLOCK = 1024 };
+static struct converter codec, before_tail;
+static u32 head, tail, next_word;
+static int divisor, rate;
+
+static u32 available(u32 queued)
 {
-  u32 words = (remaining + 2) / 2;
-  int divisor = 16 - (port[14] & 15);
-  int rate = divisor < 2 ? 0 : divisor < 3 ? 1 : divisor < 6 ? 2 : 3;
-  king_write(0x50, 0);
-  eris_low_adpcm_set_control(rate, 1, 0, 1, 1);
-  eris_king_set_kram_write(0x10000, 1);
-  for (u32 i = 0; i < words; ++i) {
-    u16 a = read_addr + 2 * i;
-    u16 word = samples[a] | (samples[(u16)(a + 1)] << 8);
-    eris_king_kram_write(((word & 0x0f0f) << 4) | ((word & 0xf0f0) >> 4));
-  }
+  if ((port[13] & 16) || !(port[13] & 64))
+    return BLOCK;
+  if (remaining <= queued)
+    return 0;
+  return remaining - queued > BLOCK ? BLOCK : remaining - queued;
+}
+
+static void append_samples(void)
+{
+  u32 n = available(head);
+  if (head != BLOCK || !n || next_word + BLOCK > 0x40000 ||
+      divisor != 16 - (port[14] & 15))
+    return;
+  tail = n;
+  before_tail = codec;
+  eris_king_set_kram_write(next_word, 1);
+  king_write(0x5a, next_word >> 6);
+  next_word += convert(&codec, samples, read_addr + head, tail, divisor, rate);
+  king_write(0x59, next_word - 1);
+}
+
+static void start_queue(void)
+{
+  divisor = 16 - (port[14] & 15);
+  rate = divisor >= 8 ? 3 : divisor >= 4 ? 2 : divisor >= 2 ? 1 : 0;
+  head = available(0);
+  tail = 0;
+  eris_king_set_kram_write(BASE, 1);
+  next_word = BASE + convert(&codec, samples, read_addr, head, divisor, rate);
   king_write(0x51, 0);
-  king_write(0x58, 0x100);
-  king_write(0x59, 0x10000 + words - 1);
-  king_write(0x5a, 0x400 + (words > 16384 ? (words - 16384) / 64 : 0));
+  king_write(0x58, BASE >> 8);
+  king_write(0x59, next_word - 1);
+  king_write(0x5a, 0);
   out16(0x600, 0x53);
   in16(0x604);
-  set_volume();
   eris_low_adpcm_set_control(rate, 1, 0, 0, 1);
   king_write(0x50, 1 | (rate << 2));
-  port[12] = 8;
-  port[3] &= ~12;
-  if (remaining < 32768)
-    port[3] |= 4;
+  append_samples();
+}
+
+static void retire_samples(u32 n)
+{
+  int half = remaining < 32768;
+  read_addr += n;
+  if (!(port[13] & 16)) {
+    half = remaining < n + 32767;
+    if (n > remaining || (n == remaining && (port[13] & 64))) {
+      /* Stop mode fetches one final byte without decoding it. */
+      half = !(port[12] & 1);
+      if (n == remaining)
+        ++read_addr;
+      remaining = 0;
+      port[12] |= 1;
+      port[3] |= 8;
+      if (port[13] & 64) {
+        king_write(0x50, 0);
+        port[12] &= ~8;
+      }
+    } else
+      remaining -= n;
+  }
+  sample_half(half);
+  update_irq();
+}
+
+static void play_samples(void)
+{
+  king_write(0x50, 0);
+  eris_low_adpcm_set_control(0, 1, 0, 1, 1);
+  codec = (struct converter){0};
+  set_volume();
+  port[12] |= 8;
+  sample_half(remaining < 32768);
+  if (available(0))
+    start_queue();
+  else
+    retire_samples(0);
 }
 
 static void sample_poll(void)
@@ -222,15 +311,24 @@ static void sample_poll(void)
     return;
   out16(0x600, 0x53);
   u16 status = in16(0x604);
-  if (status & 2)
-    port[3] |= 4;
-  if (status & 1) {
-    port[12] = 1;
-    port[3] |= 8;
-    read_addr += remaining + 1;
-    remaining = 0;
+  if (!(status & 3))
+    return;
+  if ((status & 2) && tail) {
+    retire_samples(head);
+    head = tail;
+    tail = 0;
+    if (!(port[12] & 8))
+      return;
   }
-  update_irq();
+  if (status & 1) {
+    /* END without INTERMEDIATE means KING stopped before the extension. */
+    if (tail)
+      codec = before_tail;
+    retire_samples(head);
+    if (port[12] & 8)
+      start_queue();
+  } else
+    append_samples();
 }
 
 void cd_poll(void)
@@ -358,8 +456,21 @@ u8 ext1_io_r(u16 adr)
   case 10:
     value = read_latch;
     read_latch = samples[read_addr++];
-    if (!(port[13] & 16) && remaining)
-      --remaining;
+    sample_half(remaining < 32768);
+    if (!(port[13] & 16)) {
+      if (remaining)
+        --remaining;
+      else {
+        port[12] |= 1;
+        port[3] |= 8;
+        sample_half(0);
+        if ((port[13] & 64) && (port[12] & 8)) {
+          king_write(0x50, 0);
+          port[12] &= ~8;
+        }
+        update_irq();
+      }
+    }
     return value;
   case 12:
     sample_poll();
@@ -389,7 +500,8 @@ void ext1_io_w(u16 adr, u8 dat)
       remaining = sample_address();
     break;
   case 10:
-    write_sample(dat);
+    samples[write_addr++] = dat;
+    count_writes(1);
     break;
   case 11:
     sample_dma();

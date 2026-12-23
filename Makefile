@@ -81,6 +81,7 @@ $(CD_OBJECTS): .FORCE lbas.h
 src/cpu/asm/core.o: src/cpu/asm/ops.inc.S src/cpu/asm/prims.inc.S
 src/rom/tmprom.o: .FORCE
 src/mem.o: src/cdmem.h .FORCE
+src/io/cdrom.o: src/io/adpcm.h
 src/cpu/c/core.o: src/cpu/c/core.c src/cpu/c/ops.inc.c src/cpu/c/prims.inc.c
 
 %.o: %.S
