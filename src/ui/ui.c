@@ -35,10 +35,12 @@ void ui_king_setup(void)
 
 static volatile int booting = 1;
 static volatile u32 boot_pad;
+volatile u32 g_fields;	/* of the PC-FX, for time that goes on without the guest */
 
 void ui_vdc_irq_handler(void)
 {
   in16(0x500);
+  ++g_fields;
   if(booting) boot_pad = contrlr_pad_read(0);
   else ui_update();
 }

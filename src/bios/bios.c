@@ -64,7 +64,7 @@ enum {
   MA_MUL8U, MA_MUL8S, MA_MUL16U, MA_DIV16S, MA_DIV16U, MA_SQRT, MA_SIN, MA_COS, MA_ATNI, PSG_BIOS, GRP_BIOS,
   EX_MEMOPEN, PSG_DRIVER, EX_COLORCMD, MA_MUL16S = 79, MA_DIV8U, RESET, CALLS,
   /* Not for games */
-  IRQ1 = CALLS, IRQ1_VSYNC, IRQ1_RCR, IRQ2, TIMER, CD_MORE, AD_MORE, AD_WAIT, BOOT_DISC, BOOT_LOADED,
+  IRQ1 = CALLS, IRQ1_VSYNC, IRQ1_RCR, IRQ2, TIMER, CD_MORE, AD_MORE, AD_WAIT, AUDIO_WAIT, BOOT_DISC, BOOT_LOADED,
   BOOT_COLORS, BOOT_MAP, BOOT_PICTURE, BOOT_GO, TRAPS,
   PRINT = TRAPS	/* in bank 1 */
 };
@@ -564,8 +564,13 @@ static void add_base(void)
   Z(DL) = lba;
 }
 
+static u8 streaming;	/* sectors of the read for ad_cplay that is under way, see stream_more */
+static void stream_cancel(void);
+
 static void send(int size)
 {
+  if (streaming)
+    stream_cancel();
   cd_command(&R(CDB), size);
   drive_time();
 }
@@ -584,6 +589,7 @@ static int transact(int size, u16 to, int n)
   int error;
   for (int i = 0; i < TRIES; ++i) {
     send(size);
+    cd_finish_command();
     const u8 *from;
     u32 k = least(cd_data(&from), n);
     if (k)
@@ -837,22 +843,24 @@ static void audio_address(int reg, u8 kind)
   cdb_args(reg, kind & 0xC0 ? 2 : 3);
 }
 
-static int play(void)
+/* Seeking for audio and starting it. Until the drive is there, the guest gets its interrupts. */
+static struct { u8 tries, kind, end, more; } audio;
+
+static void audio_send(int more)
 {
-  int error;
-  u8 start = Z(BH), end = Z(DH);
-  save_args();
-  if ((start & 0xC0) != 0xC0) {
-    clear_cdb(0xD8);
-    audio_address(0, start);
-    error = transact(10, 0, 0);
-    if (error)
-      return error;
+  audio.more = more;
+  send(10);
+  g_cpu.pc = TRAP(AUDIO_WAIT);
+}
+
+static void play_from_there(void)
+{
+  if (audio.kind & 1) {
+    finished(0);
+    return;
   }
-  if (start & 1)
-    return 0;
   clear_cdb(0xD9);
-  u8 mode = end & 7, as_before = mode == 4;
+  u8 end = audio.end, mode = end & 7, as_before = mode == 4;
   R(CDB + 1) = mode;
   if ((end & 0xC0) == 0xC0) {	/* up to the last frame of the disc */
     u32 frames = (from_bcd(R(DISC_END)) * 60 + from_bcd(R(DISC_END + 1))) * 75 + from_bcd(R(DISC_END + 2)) - 1;
@@ -867,7 +875,9 @@ static int play(void)
   if (mode != 1 && mode != 2) {
     if (as_before)
       R(END_MODE) = mode;
-    return transact(10, 0, 0);
+    audio.tries = 0;
+    audio_send(0);
+    return;
   }
   R(END_MODE) = mode;
   /* The drive keeps its status until the audio ends. An interrupt tells of it. */
@@ -876,22 +886,56 @@ static int play(void)
     R(STREAM) = 0;
     ext1_io_w(2, io_r(0x1802) | 0x20);
   }
-  return 0;
+  finished(0);
 }
 
-static int search(void)
+static void play(void)
+{
+  audio.kind = Z(BH);
+  audio.end = Z(DH);
+  audio.tries = 0;
+  save_args();
+  if ((audio.kind & 0xC0) == 0xC0) {
+    play_from_there();
+    return;
+  }
+  clear_cdb(0xD8);
+  audio_address(0, audio.kind);
+  audio_send(1);
+}
+
+static void search(void)
 {
   u8 kind = Z(BH);
   save_args();
   clear_cdb(0xD8);
   audio_address(0, kind);
   R(CDB + 1) = kind >> 1 & 1;
-  if (!(kind & 1))
-    return transact(10, 0, 0);
+  audio.tries = 0;
+  if (!(kind & 1)) {
+    audio_send(0);
+    return;
+  }
   send(10);
   R(STREAM) = 0;
   ext1_io_w(2, io_r(0x1802) | 0x20);
-  return 0;
+  finished(0);
+}
+
+static void audio_wait(void)
+{
+  if (cd_waiting()) {
+    g_cpu.pc = TRAP(AUDIO_WAIT);
+    LEFT = -1;	/* on to the next event */
+    return;
+  }
+  int error = status();
+  if (error && ++audio.tries < TRIES)
+    audio_send(audio.more);
+  else if (error || !audio.more)
+    finished(error);
+  else
+    play_from_there();
 }
 
 static int sub_q(u16 to)
@@ -971,40 +1015,71 @@ static u8 ad_status(void)
   return v ? v : ad_port(12) & 8;
 }
 
-/* n sectors from the disc, which are in the command already */
-static int disc_to_adpcm(void)
+/* Sectors from the disc, which are in the command already, by DMA. cd_poll goes on with it. */
+static void disc_to_adpcm(void)
 {
-  cd_burst = 1;
   send(6);
   ad_set(11, 2);
-  cd_burst = 0;
   drive_time();
-  ad_set(11, 0);
-  return status();
 }
 
-static int ad_trans(void)
+enum { FOR_GAME, FOR_STREAM, FOR_BOOT };
+static struct { u8 tries, use; } trans;
+
+static void trans_send(void)
 {
-  if (ad_port(11) & 3)
-    return 4;
-  int error = 0;
+  if (!Z(DH))
+    ad_write_to(W(0x20FA));
+  clear_cdb(8);
+  add_base();
+  cdb_args(CL - AL, 1);
+  R(CDB + 4) = Z(AL);
+  disc_to_adpcm();
+  g_cpu.pc = TRAP(AD_WAIT);
+}
+
+static void ad_trans(int use)
+{
+  trans.tries = 0;
+  trans.use = use;
   R(SECOND_BASE) = 0;
   save_args();
-  for (int i = 0; i < TRIES; ++i) {
-    if (!Z(DH))
-      ad_write_to(W(0x20FA));
-    clear_cdb(8);
-    add_base();
-    cdb_args(CL - AL, 1);
-    R(CDB + 4) = Z(AL);
-    error = disc_to_adpcm();
-    if (!error)
-      break;
+  trans_send();
+}
+
+static void stream_play(void);
+static void boot_sample(int error);
+
+/* Until the drive has finished */
+static void ad_wait(void)
+{
+  if (cd_busy()) {
+    g_cpu.pc = TRAP(AD_WAIT);
+    LEFT = -1;	/* on to the next event */
+    return;
+  }
+  ad_set(11, 0);
+  int error = status();
+  if (error) {
     restore_args();
     if (error >= 0x10)
       R(SECOND_BASE) = 1;
+    if (++trans.tries < TRIES) {
+      trans_send();
+      return;
+    }
   }
-  return error;
+  if (trans.use != FOR_STREAM) {
+    if (trans.use == FOR_BOOT)
+      boot_sample(error);
+    else
+      finished(error);
+    return;
+  }
+  if (!error)
+    stream_play();
+  result(error);
+  rts();
 }
 
 /* The current copy between ADPCM RAM and the guest */
@@ -1156,11 +1231,25 @@ static void stream_end(void)
   R(STREAM_LEFT) = R(STREAM_LEFT + 1) = R(STREAM_LEFT + 2) = 0;
 }
 
-static u8 ad_stream(void)
+static void stream_play(void)
+{
+  stream_advance(Z(AL));
+  ad_length(0xFFFF);
+  R(REPEAT) = 0;
+  ad_bits(2, 12, 0);
+  ad_set(13, 0x60);
+}
+
+static void ad_stream(void)
 {
   u8 busy = ad_status();
-  if (busy)
-    return busy;
+  if (busy) {
+    result(busy);
+    rts();
+    return;
+  }
+  if (streaming)
+    stream_cancel();
   u32 lba = Z(CL) << 16 | Z(CH) << 8 | Z(DL);
   lba += R(BASE) << 16 | R(BASE + 1) << 8 | R(BASE + 2);
   R(STREAM_LEFT) = Z(AL);
@@ -1170,21 +1259,22 @@ static u8 ad_stream(void)
   R(STREAM_AT + 1) = lba >> 8;
   R(STREAM_AT + 2) = lba;
   ad_reset();
-  if (Z(DH) >= 16)
-    return Z(DH);
+  if (Z(DH) >= 16) {
+    result(Z(DH));
+    rts();
+    return;
+  }
   ad_set(14, Z(DH));
   u32 n = least(32, stream_left());
   Z(AL) = n;
   Z(DH) = Z(BL) = Z(BH) = 0;
-  int error = n ? ad_trans() : 0;
-  if (error)
-    return error;
-  stream_advance(n);
-  ad_length(0xFFFF);
-  R(REPEAT) = 0;
-  ad_bits(2, 12, 0);
-  ad_set(13, 0x60);
-  return 0;
+  if (n)
+    ad_trans(FOR_STREAM);
+  else {
+    stream_play();
+    result(0);
+    rts();
+  }
 }
 
 static void stream_more(void)
@@ -1200,12 +1290,32 @@ static void stream_more(void)
   for (int i = 0; i < 3; ++i)
     R(CDB + 1 + i) = R(STREAM_AT + i);
   R(CDB + 4) = n;
-  if (disc_to_adpcm())
+  /* An interrupt tells of the end, while the sample plays on. */
+  disc_to_adpcm();
+  streaming = n;
+  ad_bits(2, 0x20, 0);
+}
+
+static void stream_loaded(void)
+{
+  u32 n = streaming;
+  streaming = 0;
+  ad_set(11, 0);
+  if (status())
     stream_end();
   else {
     stream_advance(n);
     ad_bits(2, 4, 0);
   }
+}
+
+/* The guest has a command of its own. */
+static void stream_cancel(void)
+{
+  streaming = 0;
+  ad_set(11, 0);
+  ad_bits(2, 0, 0x20);
+  stream_end();
 }
 
 /* ---- interrupts ---- */
@@ -1285,7 +1395,9 @@ static void irq2(void)
     ad_bits(2, 0, 0x40);
   if (due & 0x20) {	/* the drive has finished */
     ad_bits(2, 0, 0x20);
-    if (status()) {
+    if (streaming)
+      stream_loaded();
+    else if (status()) {
       R(STREAM) = 0;
       stream_end();
     }
@@ -1367,6 +1479,7 @@ static void boot(void)
   ad_reset();
   clear_cdb(0xDA);
   send(10);
+  cd_finish_command();
   cd_end();
 
   io_w(0x800, 0);
@@ -1528,6 +1641,8 @@ static void boot_start(void)
   g_cpu.pc = W(0x2007);
 }
 
+static void boot_load(void);
+
 static void boot_program(void)
 {
   u8 n = R(IPL + 0x17);
@@ -1536,14 +1651,27 @@ static void boot_program(void)
     Z(AL) = n;
     Z(DH) = 0;
     set_word(0x20FA, 0);
-    if (!ad_trans() && !(Z(0) & 0x40)) {
-      set_word(0x20FA, 0);
-      set_word(0x20F8, n < 0x20 ? n << 11 : 0xFFFF);
-      Z(DH) = R(IPL + 0x18);
-      Z(DL) = Z(0) & 0x80;
-      ad_play();
-    }
+    ad_trans(FOR_BOOT);
+    return;
   }
+  boot_load();
+}
+
+static void boot_sample(int error)
+{
+  u8 n = R(IPL + 0x17);
+  if (!error && !(Z(0) & 0x40)) {
+    set_word(0x20FA, 0);
+    set_word(0x20F8, n < 0x20 ? n << 11 : 0xFFFF);
+    Z(DH) = R(IPL + 0x18);
+    Z(DL) = Z(0) & 0x80;
+    ad_play();
+  }
+  boot_load();
+}
+
+static void boot_load(void)
+{
   if (!(Z(0) & 0x20) && Z(0) & 1)
     Z(CR_LOW) |= 0x80;
   for (int i = 0; i < 5; ++i)
@@ -2109,7 +2237,6 @@ static int simple(int n)
     if (!A)
       g_cpu.p &= ~PFLG_Z;	/* as on the card */
     break;
-  case AD_CPLAY: result(ad_stream()); break;
   case AD_STOP:
     ad_bits(2, 0, 12);
     ad_bits(13, 0, 0x60);
@@ -2261,8 +2388,9 @@ void bios_trap(void)
     break;
   case CD_MORE: read_more(); break;
   case CD_SEEK: finished(seek()); break;
-  case CD_PLAY: finished(play()); break;
-  case CD_SEARCH: finished(search()); break;
+  case CD_PLAY: play(); break;
+  case CD_SEARCH: search(); break;
+  case AUDIO_WAIT: audio_wait(); break;
   case CD_PAUSE:
     finished(pause_audio());
     if (R(REPLY))
@@ -2287,21 +2415,14 @@ void bios_trap(void)
     break;
   }
   case CD_CONTNTS: finished(contents()); break;
-  case AD_TRANS: {
-    int error = ad_trans();
-    if (!error && cd_early())
-      g_cpu.pc = TRAP(AD_WAIT);	/* the data is there, but too soon */
+  case AD_TRANS:
+    if (ad_port(11) & 3)
+      finished(4);
     else
-      finished(error);
+      ad_trans(FOR_GAME);
     break;
-  }
-  case AD_WAIT:
-    if (cd_early()) {
-      g_cpu.pc = TRAP(AD_WAIT);
-      LEFT = -1;
-    } else
-      finished(0);
-    break;
+  case AD_WAIT: ad_wait(); break;
+  case AD_CPLAY: ad_stream(); break;
   case AD_READ: ad_copy(0); break;
   case AD_WRITE: ad_copy(1); break;
   case AD_MORE: ad_more(); break;

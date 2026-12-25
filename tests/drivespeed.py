@@ -1,5 +1,6 @@
 """The speed of the CD drive in the menu: 40 sectors in each of the ways that games read them, with
-the data checked. At 1X they have to take the guest as long as on a PC Engine, at 2X much less."""
+the data checked. At 1X they have to take the guest as long as on a PC Engine, at 2X no longer than that (it sees
+the time that the drive of the PC-FX takes)."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import csv
@@ -183,7 +184,7 @@ def main():
     print(f"{SECTORS} sectors at the speed of a PC Engine: {expected:.0f} frames")
     for name, slow, taken, data in results:
         for way, n, ok in zip(WAYS, taken, data):
-            good = ok and (abs(n - expected) <= 4 if slow else 0 <= n < expected * 0.75)
+            good = ok and (abs(n - expected) <= 4 if slow else 0 <= n <= expected)
             bad += not good
             print(f"{name:10} {way:9} {n:3} frames, data {'good' if ok else 'BAD'}{'' if good else '  FAILED'}")
     raise SystemExit(bool(bad))

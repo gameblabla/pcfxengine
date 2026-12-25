@@ -11,6 +11,7 @@
 #define g_cd_mode 1
 /* The setting of the menu, at a fixed address on the console */
 #define FXENG_LOW_H_
+#define DET 0
 #define LOW_CD_1X 0
 static u8 low[1];
 #define LOW8(a) low[a]
@@ -62,20 +63,30 @@ static u8 mem_r8(u16 a) { return guest[a]; }
 void adpcm_set_control(adpcm_rate r, u8 a, u8 b, u8 c, u8 d) {}
 void adpcm_set_volume(u8 c, u8 l, u8 r) {}
 void cdda_set_volume(u8 l, u8 r) {}
-void eris_cd_set_attempts(int n) {}
-void eris_cd_bus_settle(void) {}
+void disc_free_bus(void) {}
 int eris_scsi_command(u8 *c, u32 n) { return 0; }
 scsi_phase eris_scsi_get_phase(void) { return SCSI_PHASE_BUS_FREE; }
 scsi_status eris_scsi_status(void) { return 0; }
 u32 eris_scsi_data_in(u8 *b, u32 n) { return 0; }
 
 static u8 pattern(u32 i) { return (i * 13) ^ (i >> 8); }
-int eris_cd_read_dma(u32 sector, u8 *buf, u32 size, u32 base, u32 words)
+/* A drive that takes some polls for each read */
+static u32 reading, at_once = 1, polls;
+void disc_start(u32 sector, u32 n)
 {
-  assert(size <= 16384 && base == 0x8000 && words == 8192);
-  for (u32 i = 0; i < size; i++)
-    buf[i] = pattern(sector * 2048 + i);
-  return 1;
+  assert(n && n <= DISC_SECTORS);
+  reading = sector;
+  polls = at_once ? 0 : 5;
+}
+int disc_poll(void) { return polls ? --polls, 0 : 1; }
+int disc_wait(void) { return 1; }
+int disc_busy(void) { return polls != 0; }
+void disc_command(const u8 *c) { polls = 0; }
+void disc_copy(u8 *to, u32 first, u32 n)
+{
+  assert(!polls && first + n <= DISC_SECTORS);
+  for (u32 i = 0; i < n * 2048; i++)
+    to[i] = pattern((reading + first) * 2048 + i);
 }
 
 static void transfer(u16 start, int skip)
@@ -99,13 +110,14 @@ static void transfer(u16 start, int skip)
   assert(ext1_io_r(10, 0, 0) == pattern(65536 + skip));
 }
 
-/* An access to the drive has to take the guest a frame (see DRIVE_CYCLES), data
- * that is there already and the polls for the end of the audio none. */
+/* A read costs the guest no time of its own, but it sees a busy drive until the data is there, and none for
+ * what was read before. The polls for the end of the audio take no time either. */
 static void read_time(void)
 {
   static const u8 read[6] = {8, 0, 0, 100, 2, 0};
+  at_once = 0;
+  ext1_reset();
   for (int again = 0; again < 2; ++again) {
-    ext1_reset();
     cd_cycles = 0;
     write_port(0, 0);
     for (int i = 0; i < 6; ++i) {
@@ -114,9 +126,16 @@ static void read_time(void)
       write_port(2, 128);
       write_port(2, 0);
     }
-    assert(phase == DATA && length == 4096);
-    assert(cd_cycles == (again ? 0 : 119665));
+    for (int i = 0; i < 5; ++i, cd_poll())
+      assert(again || (phase == WAIT && ext1_io_r(0, 0, 0) == DATA && !(port[3] & READY)));
+    assert(phase == DATA && length == 4096 && port[3] & READY);
+    assert(!cd_cycles);
+    sectors = 0;
+    finish(0);
+    if (!again)
+      ext1_io_w(4, 2);
   }
+  at_once = 1;
   ext1_reset();
   cd_cycles = 0;
   audio_irq = 1;

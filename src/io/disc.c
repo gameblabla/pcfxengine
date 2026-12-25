@@ -1,0 +1,214 @@
+/* Reads that go on while the guest runs. eris_cd_read_dma waits for the drive, which takes about half a
+ * second to start, and the picture stood still for that long.
+ *
+ * This does the same steps as cd.c of libgamefx, which work on a console: one READ(10), one DMA transfer
+ * to KRAM without a count, and a mark in each sector of KRAM that has to be gone at the end, since the
+ * status of the drive does not tell of data that got lost. Only the waits are gone: disc_poll looks where
+ * the drive is, and goes on from there. Interrupt handlers leave the KING alone, so they can stay on. */
+#include "top.h"
+#include "cdmem.h"
+#include "disc.h"
+#include <eris/cd.h>
+#include <eris/scsi.h>
+
+enum { OVER, SENT, MOVING, PAUSED, FAILED };
+static u8 state, attempt, reads, cdb[10];
+static u32 from, count, since;
+static u16 mark;
+
+#define ATTEMPTS 3
+#define PAUSE 20	/* fields between them */
+#define TOO_LONG 600	/* fields for one of them */
+
+/* Lines of the SCSI bus */
+enum { SEL = 2, IO = 4, CD = 8, MSG = 0x10, REQ = 0x20, BSY = 0x40, PHASE = MSG | CD | IO };
+static u32 lines(void) { return in16(0x602); }
+
+static int wait_for(u32 mask, u32 want)
+{
+  for (u32 n = 0x40000; n; --n)
+    if ((lines() & mask) == want)
+      return 1;
+  return 0;
+}
+
+static void king(u16 reg, u16 v)
+{
+  out16(0x600, reg);
+  out16(0x604, v);
+}
+
+static void settle(void)
+{
+  for (int i = 0; i < 8; ++i)
+    __asm__ volatile ("");
+  for (int i = 0; i < 4; ++i)
+    (void)lines();
+}
+
+/* eris_scsi_command also waits for the answer to the command. */
+static int send(void)
+{
+  if (!wait_for(BSY | SEL, 0))
+    return 0;
+  settle();
+  king(3, 0);
+  king(0, 0x84);	/* from 7 to 2, the drive */
+  king(1, 1);
+  settle();
+  king(1, 5);		/* select it */
+  int ok = wait_for(BSY, BSY);
+  king(1, 0);
+  ok = ok && wait_for(BSY | REQ | PHASE, BSY | REQ | CD);
+  if (ok)
+    king(3, 2);
+  for (int i = 0; ok && i < 10; ++i) {
+    ok = wait_for(REQ, REQ) && (lines() & (BSY | PHASE)) == (BSY | CD);
+    if (!ok)
+      break;
+    king(0, cdb[i]);
+    king(1, 1);
+    king(1, 0x11);	/* ACK */
+    ok = wait_for(REQ, 0);
+    king(1, 0);
+  }
+  king(1, 0);
+  king(3, 0);
+  return ok;
+}
+
+void disc_free_bus(void)
+{
+  eris_cd_bus_settle();
+  if (eris_scsi_get_phase() == SCSI_PHASE_BUS_FREE)
+    return;
+  /* A drive that is still at work takes no other command, and one sent anyway
+   * leaves the bus hanging for good. */
+  eris_scsi_reset();
+  for (int tries = 0; tries < 200000; ++tries)
+    if (eris_scsi_get_phase() == SCSI_PHASE_BUS_FREE)
+      break;
+}
+
+static void command(void)
+{
+  since = g_fields;
+  state = SENT;
+  if (send())
+    return;
+  disc_free_bus();
+  state = PAUSED;
+}
+
+void disc_start(u32 lba, u32 n)
+{
+  const u8 read[10] = {0x28, 0, lba >> 24, lba >> 16, lba >> 8, lba, 0, 0, n, 0};
+  for (int i = 0; i < 10; ++i)
+    cdb[i] = read[i];
+  from = lba;
+  count = n;
+  attempt = 0;
+  reads = 1;
+  command();
+}
+
+void disc_command(const u8 *c)
+{
+  for (int i = 0; i < 10; ++i)
+    cdb[i] = c[i];
+  attempt = ATTEMPTS - 1;
+  reads = 0;
+  command();
+}
+
+int disc_busy(void) { return state != OVER && state != FAILED; }
+
+static void again(void)
+{
+  disc_free_bus();
+  since = g_fields;
+  state = PAUSED;
+}
+
+/* The first word of each sector, and the last of all */
+static u32 marked(u32 i) { return ARCADE_SCRATCH + (i < count ? i * 1024 : count * 1024 - 1); }
+
+int disc_poll(void)
+{
+  u32 l;
+  switch (state) {
+  case SENT:
+    l = lines();
+    if ((l & (BSY | REQ)) == (BSY | REQ)) {
+      if (!reads) {
+        if (eris_scsi_status() == 0)
+          state = OVER;
+        else
+          again();
+        break;
+      }
+      if ((l & PHASE) != IO) {	/* a status instead of data */
+        again();
+        break;
+      }
+      mark = 0xA55A ^ from ^ attempt << 12;
+      for (u32 i = 0; i <= count; ++i) {
+        king_set_kram_write(marked(i), 1);
+        king_kram_write(mark);
+      }
+      eris_scsi_begin_dma(ARCADE_SCRATCH, 0);
+      state = MOVING;
+    } else if (!(l & BSY) || g_fields - since > TOO_LONG)
+      again();
+    break;
+  case MOVING:
+    l = lines();
+    if ((l & BSY) && (l & PHASE) == IO) {
+      if (g_fields - since > TOO_LONG) {
+        king(11, 0);
+        king(2, 0);
+        king(3, 0);
+        again();
+      }
+      break;
+    }
+    eris_scsi_finish_dma();
+    int good = wait_for(BSY | REQ | PHASE, BSY | REQ | CD | IO) && eris_scsi_status() == 0;
+    for (u32 i = 0; i <= count; ++i) {
+      king_set_kram_read(marked(i), 1);
+      good &= king_kram_read() != mark;
+    }
+    if (good)
+      state = OVER;
+    else
+      again();
+    break;
+  case PAUSED:
+    if (attempt == ATTEMPTS - 1)
+      state = FAILED;
+    else if (g_fields - since > PAUSE) {
+      ++attempt;
+      command();
+    }
+    break;
+  }
+  return state == OVER ? 1 : state == FAILED ? -1 : 0;
+}
+
+int disc_wait(void)
+{
+  int r;
+  /* Without interrupts nobody counts fields. */
+  for (u32 n = 0; !(r = disc_poll()); ++n)
+    if (n > 10000000) {
+      disc_free_bus();
+      state = FAILED;
+    }
+  return r;
+}
+
+void disc_copy(u8 *to, u32 first, u32 n)
+{
+  king_set_kram_read(ARCADE_SCRATCH + first * 1024, 1);
+  king_kram_read_bytes(to, n * 2048);
+}

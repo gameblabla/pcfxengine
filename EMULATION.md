@@ -140,11 +140,35 @@ decides when the guest gets the sectors:
 
 - 2X: as soon as they are there. Loads are as short as they can be, but a game that counts on the pace of the drive gets its data too early.
 - 1X: the first after three sectors of time, then 75 per second of guest time (`read_chunk` in `cdrom.c`). Until then the
-  bus shows no REQ. `AD_TRANS` gets all of its data at once and returns when the time is over (`AD_WAIT`).
+  bus shows no REQ. If the drive is late, the sectors come as fast as the guest takes them until it has caught up.
 
-The V810 still waits for the drive at 1X, so loads take longer than on a PC Engine: the picture stands still for each read of up to
-64 sectors (16 with the Arcade Card), and the time of the sectors comes on top. The setting is at $7C00, as the startup code of the second program
+The setting is at $7C00, as the startup code of the second program
 clears what is below. `tests/drivespeed.py` measures both speeds for all ways to read. No game that needs 1X has been tried yet.
+
+### Reads in the background
+
+The V810 used to wait for the drive, about half a second for each read or seek, and the picture stood still. Now `src/io/disc.c`
+sends the command and starts the DMA to KRAM, and `cd_poll` looks twice a frame where the drive is. The guest runs on and
+sees a drive that is busy, without REQ, like on a PC Engine (`WAIT` in `cdrom.c`). The calls of the BIOS that
+read, seek or play audio wait in traps that go on after each event, so interrupts, music and animations continue.
+
+- A read is handed out only when all of it is there and was checked, as the status of the drive does not tell of lost
+  data. Each sector of KRAM gets a mark that has to be gone. Three attempts, then the guest gets the error.
+- 8 sectors per poll go on to RAM. Once KRAM is empty, the drive goes on with the rest of the request while
+  the guest takes these.
+- The table of contents, sub-Q and other commands with a reply still hold up the guest, for 10 to 20 fields.
+- `-DCD_BLOCKING=1`, the default with `DET=1`, waits as before.
+
+Fields without progress of the guest in the first 5000 of each game, up to the first stage, with the longest stretch:
+
+| Game | Before | Now |
+| --- | ---: | ---: |
+| Valis | 713 (64) | 218 (12) |
+| Asuka 120% | 1030 (48) | 212 (4) |
+| Fray | 620 (42) | 331 (12) |
+| Sapphire | 1618 (53) | 1038 (22) |
+
+The rest is mostly the time before the game itself runs.
 
 ### The native CD BIOS
 
@@ -154,7 +178,7 @@ the call and an RTS. The interpreter passes it to `bios_trap` with the registers
 guest in `g_cpu`. The variables stay where the card has them, as games
 use them directly. Reads from the disc and copies to and from ADPCM RAM stop for each
 event and go on after it, so games still get their VBlanks. They are charged about
-a fifth of the time that the card takes, plus a frame per access to the drive.
+a fifth of the time that the card takes, plus the time of the drive.
 
 - Kanji come from the ROM of the PC-FX. Of the 16x16 characters that both have at $8140-$98FF, 76% are the same as
   on the card, the rest and most of the 12x12 ones are drawn a little differently. Codes
@@ -179,24 +203,23 @@ one was sent while it was still seeking.
 The CD interface exposes 64 KiB at banks 80–87 and 192 KiB at 68–7F
 (hex). Bank F7 holds a formatted, volatile backup area. Saves do not
 survive a power cycle. The guest issues SCSI commands at $1800–$180F.
-READ(6) uses synchronous READ(10) commands via KING KRAM word 0x8000. The
+READ(6) uses READ(10) commands via KING KRAM word 0x8000, see above. The
 drive takes about half a second to start, so a command fetches the whole
 request, up to 64 sectors, and that many ahead if it follows on from the
 last one. The BIOS copies as many bytes at once as fit before the next event, and charges some
 time for them, since games run scripts in the VBlank during a load. Two loops with which games
 read sectors on their own, to RAM or the Arcade Card, are recognized by their code and get the same treatment (`run_loop`,
 `-DNO_BULK=1` turns it off). Without it, such a loop goes back and forth between translated code and the interpreter
-for each byte. The first load of Sapphire took 1650 fields like that and takes 470 now, the one of a stage 1500 and 390. The V810 waits for the drive, so each
-access also takes the guest a frame, and it sees a VBlank like during a real
-seek. Without that Valis could hang with a black screen after START in the
-intro. The drive handles CD audio, TOC and
+for each byte. The first load of Sapphire took 1650 fields like that and takes 470 now, the one of a stage 1500 and 390. Commands for which the V810
+waits take the guest a frame. Valis hangs with a black screen after START in the
+intro if it sees no VBlank during a seek. The drive handles CD audio, TOC and
 sub-Q. Audio that ends with an interrupt keeps the drive busy until then.
 
 ADPCM RAM is a byte-exact 64 KiB circular buffer with independent
 cursors, a delayed CPU read latch and a saturating 17-bit length
 counter. CD-to-ADPCM DMA copies aligned words when possible and splits
-at wraparound. It never interprets the bytes as audio. CPU and DMA
-transfers are synchronous, so busy bits and IRQ timing are approximate.
+at wraparound. It never interprets the bytes as audio. CPU transfers
+are synchronous, so busy bits and IRQ timing are approximate.
 
 During playback the V810 decodes high-nibble-first MSM5205 samples,
 interpolates to a supported SoundBox rate and encodes low-nibble-first
@@ -206,7 +229,7 @@ the sample and the game. All 16 divisors retain their relative speeds. The PC-FX
 base clock is about 2% slower and re-encoding is lossy. Channel 0 uses
 KRAM words 0x20000–0x3FFFF, separate from the SCSI scratch area.
 KING reports block boundaries and stops at the last uploaded word if
-the CPU falls behind. Blocking reads can leave gaps. Cursor and IRQ
+the CPU falls behind. Cursor and IRQ
 updates have 1024-byte granularity, and writes or rate changes cannot
 alter the two blocks already queued. Subchannel streams and audio
 metering remain incomplete. The guest runs slower than the drive, so
