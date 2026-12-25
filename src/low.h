@@ -21,7 +21,7 @@
 #define LOW_KICK	0x1132	/* an IRQ arrived where the countdown was not live */
 #define LOW_PAD_VALID	0x1133	/* pad already read this frame */
 #define LOW_RUN		0x1134	/* inside cpu_run */
-#define LOW_RP_LATE	0x1135	/* the display is about to reach the first split */
+#define LOW_RP_LATE	0x1135	/* 1: the display is about to reach the first split, 2: so the guest was interrupted */
 #define LOW_RP_TOP	0x1136	/* lines from the VBlank to that warning, less its RCR */
 #define LOW_RP_SKEW	0x1138	/* cycles that raster interrupts are ahead of the guest frame */
 #define LOW_IRQ_STEP	0x113C	/* 2: one more instruction before an interrupt, 1: it ran */
@@ -63,6 +63,10 @@
 /* An access sees the request of the timer if it ends this many cycles after the
  * counter ran out. */
 #define TIMER_LATE 3
+
+/* The timer of the PC-FX, which gives that warning */
+#define TIMER_CONTROL	0xF00
+#define TIMER_PERIOD	0xF80
 
 /* Lines between the warning in LOW_RP_LATE and the split */
 #ifndef RASTER_LEAD

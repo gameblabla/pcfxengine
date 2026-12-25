@@ -11,8 +11,6 @@
 #define LVL_7UPEMU 12
 #define VDC_BASE 0x400
 #define LVL_TIMER 9
-#define TIMER_CONTROL 0xF00
-#define TIMER_PERIOD 0xF80
 
 	.global	_vdc_init
 	.global	_vdc_reset
