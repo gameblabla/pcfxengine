@@ -51,6 +51,11 @@ static u32 budget_frame;
 #define RAM_FIRST 0x68
 #define RAM_BANKS 32
 static u8 code_map[RAM_BANKS][0x400];
+/* Bytes that the guest changed once and more often after they had been
+ * translated. The latter are operands of self-modifying code: blocks read
+ * them when they run, or leave the instruction to the interpreter. Otherwise
+ * each store would drop the bank. */
+static u8 hit_map[RAM_BANKS][0x400], patch_map[RAM_BANKS][0x400];
 #define IS_RAM(bank) ((u32)((bank) - RAM_FIRST) < RAM_BANKS && g_hw_write[bank] == g_hwmap[bank])
 #else
 #define IS_RAM(bank) 0
@@ -129,6 +134,8 @@ static void jit_flush(void)
   }
 #if PCE_CD_MEMORY
   memset32(code_map, 0, sizeof(code_map));
+  memset32(hit_map, 0, sizeof(hit_map));
+  memset32(patch_map, 0, sizeof(patch_map));
 #endif
   update_tables();
 }
@@ -168,6 +175,9 @@ void jit_store(u16 adr, u8 val)
 #if PCE_CD_MEMORY
   u8 *map = code_map[bank - RAM_FIRST];
   if(!(map[ofs >> 3] & (1 << (ofs & 7)))) return;
+  u8 *hit = &hit_map[bank - RAM_FIRST][ofs >> 3], bit = 1 << (ofs & 7);
+  if(*hit & bit) patch_map[bank - RAM_FIRST][ofs >> 3] |= bit;
+  *hit |= bit;
   /* Forget the whole bank. Its code stays in the cache until the next
    * flush, but no lookup or link outside the bank leads there. */
   ++jit_generation;
@@ -400,7 +410,7 @@ static int nfixes;
 
 static u16 block_pc;
 static u16 *block_host;
-static int block_page, block_ram, block_cost, ram_exists;
+static int block_page, block_bank, block_ram, block_cost, ram_exists;
 static u8 *block_code;	/* host address of the bank being translated */
 
 static void put(u32 w)
@@ -1374,6 +1384,33 @@ static int emit(const Ins *i, int n)
 
 /* ---- blocks ---- */
 
+/* Does the guest keep changing this byte of the page being translated? */
+static int patched(int ofs)
+{
+#if PCE_CD_MEMORY
+  if(block_ram) return patch_map[block_bank - RAM_FIRST][ofs >> 3] >> (ofs & 7) & 1;
+#endif
+  return 0;
+}
+
+/* Handle an instruction with bytes that change. Returns 0 if it cannot be
+ * translated. */
+static int live_operand(Ins *i, int ofs, int len)
+{
+  int n = 0;
+  for(int k = 0; k < len; ++k) n += patched(ofs + k);
+  if(!n) return 1;
+  if(i->mode != IM || patched(ofs)) return 0;
+  switch(i->kind) {
+  case ORA: case AND: case EOR: case ADC: case SBC: case LDA: case CMP:
+  case LDX: case LDY: case CPX: case CPY:
+    i->mode = AB;
+    i->arg = i->pc + 1;
+    return 1;
+  }
+  return 0;
+}
+
 enum { END_FALL, END_INTERP, END_JUMP, END_LOOP };
 
 /* Does the block go on after this TAM? It must map one page, neither that of
@@ -1415,7 +1452,7 @@ static int decode(u16 pc, int *end)
       i->target = b[3] | (b[4] << 8);
       i->imm = b[6] ? 0 : b[5];
     }
-    if(!translatable(i)) {
+    if(!live_operand(i, ofs, len) || !translatable(i)) {
       *end = END_INTERP;
       break;
     }
@@ -1667,6 +1704,7 @@ u32 jit_translate(u16 pc)
 
   block_pc = pc;
   block_page = page;
+  block_bank = bank;
   block_code = g_hwmap[bank];
   block_ram = IS_RAM(bank);
 #if PCE_CD_MEMORY
@@ -1691,7 +1729,7 @@ u32 jit_translate(u16 pc)
     int from = pc & 0x1FFF, to = (ins[n].pc & 0x1FFF) + 1;
     if(to < from) to = 0x2000;
     for(int i = from; i < to && i < 0x2000; ++i)
-      code_map[bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
+      if(!patched(i)) code_map[bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
     if(!bank_protected[bank]) {
       bank_protected[bank] = 1;
       for(int i = 0; i < 8; ++i) if(g_mprmap_val[i] == bank) update_page(i);
