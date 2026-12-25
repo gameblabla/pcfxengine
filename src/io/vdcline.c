@@ -147,7 +147,11 @@ void vdc_frame_end(void)
 void vdc_frame_start(void)
 {
   vdc_frame_end();
+  /* It calls into vce.S with r20 in use, see ext2.S. */
+  u8 run = LOW8(LOW_RUN);
+  LOW8(LOW_RUN) = 0;
   backdrop_update();
+  LOW8(LOW_RUN) = run;
   rec[0] = (Split){FIRST, CR & DISP, vdc_regbuf[7], vdc_regbuf[8] & 0x1FF};
   count = 1;
   match_live = 0;
