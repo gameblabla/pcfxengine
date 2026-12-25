@@ -31,8 +31,9 @@ static void trace(s32 pos)
   t[0] = g_cpu.pc | (g_cpu.p << 16) | (g_cpu.irq_pend << 24);
   t[1] = g_cpu.a | (g_cpu.x << 8) | (g_cpu.y << 16) | (g_cpu.s << 24);
   t[2] = pos;
-  u32 h = 0, *r = (u32*)g_cpuram;
+  u32 h = 0, *r = (u32*)g_cpuram, *v = (u32*)LOW_VDC;
   for(int i = 0; i < 0x800; ++i) h = h * 33 + r[i];
+  for(int i = 0; i < 17; ++i) h = h * 33 + v[i];
   t[3] = h;
 }
 

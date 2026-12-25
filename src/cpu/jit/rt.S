@@ -236,7 +236,7 @@ _rt_exit:
 
 /* An event falls inside the block: PC, cost. The block follows right after,
  * starting with a 4-byte ADDI and maybe a load before it tests the flags. Let the block finish
- * first, up to 90 cycles late. Raster interrupts have to be on time, so step
+ * first, up to MAXCYC cycles late. Raster interrupts have to be on time, so step
  * up to those, and to everything in the test mode. */
 	.global	_rt_bail
 _rt_bail:

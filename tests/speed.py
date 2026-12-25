@@ -1,6 +1,6 @@
 """Print guest frames completed per PC-FX frame for each HuCard.
 
-usage: speed.py [--core jit] [--from N] [--to N] [--frames N] [card ...]
+usage: speed.py [--core jit] [--defs ...] [--from N] [--to N] [--frames N] [card ...]
 
 Input is scripted by guest frame (PAD_SCRIPT=1), so every build plays the
 same scenes and the window --from/--to covers the same game content. 100%
@@ -20,7 +20,7 @@ FRAMES = 0x1000 + 40  # g_cpu.frames, see src/low.h
 def measure(rom, args):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
-        games.build(path, rom, "PAD_SCRIPT=1", f"CPU_CORE={args.core}")
+        games.build(path, rom, "PAD_SCRIPT=1", f"CPU_CORE={args.core}", defs=args.defs)
         games.run(path, args.frames, "--ram-csv", "log", "--ram-word", hex(FRAMES),
                   *(["--screenshot", str(args.shots.resolve() / f"{rom.stem}.png")] if args.shots else []))
         with (path / "log").open() as f:
@@ -42,6 +42,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("cards", nargs="*")
     p.add_argument("--core", default="jit")
+    p.add_argument("--defs", default="", help="extra defines")
     p.add_argument("--from", dest="first", type=int, default=200)
     p.add_argument("--to", dest="last", type=int, default=1700)
     p.add_argument("--frames", type=int, default=4000)

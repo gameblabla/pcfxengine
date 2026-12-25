@@ -301,8 +301,10 @@ typedef struct {
   u16 before;			/* cycles of all earlier instructions */
 } Ins;
 
-#define MAXINS 24
-#define MAXCYC 90
+#ifndef MAXINS
+#define MAXINS 32
+#define MAXCYC 120
+#endif
 static Ins ins[MAXINS + 1];
 
 static int is_branch(int k) { return (k >= BPL && k <= BEQ) || k == BBR || k == BBS; }
@@ -348,8 +350,10 @@ enum { MOV, ADD, SUB, CMPR, SHLR, SHRR, JMPR, SARR, ORR = 12, ANDR, XORR, NOTR,
   MOVEA = 40, ADDI, JR, JAL, ORI, ANDI, XORI, MOVHI, LDB, LDH, LDW = 51, STB, STH };
 enum { CC_C = 1, CC_Z = 2, CC_ALWAYS = 5, CC_LE = 7, CC_NC = 9, CC_NZ = 10 };
 
-#define A 26
-#define X 25
+#define A_REG 26
+#define X_REG 25
+#define A (fl.a)	/* SAX just renames them */
+#define X (fl.x)
 #define Y 24
 #define NZ 23
 #define CY 22
@@ -363,7 +367,7 @@ enum { MIXED, CLEAN, DIRTY };	/* see rt.S; 8 bits; needs masking */
 enum { C_REG, C_0, C_1 };
 /* junk: A has more than 8 bits. Most values are stored and then replaced, so
  * they are only masked when something needs it. */
-typedef struct { u8 nz, form, c, junk; } Flags;
+typedef struct { u8 nz, form, c, junk, a, x, pad[2]; } __attribute__((aligned(4))) Flags;
 
 static Flags fl;
 static u16 *out;
@@ -452,7 +456,20 @@ static void clean_a(void)
   }
 }
 
-/* Bring A and the flags in need into their registers. */
+/* Undo the renaming by SAX. */
+static void unswap(void)
+{
+  if(A == A_REG) return;
+  if(fl.nz == A) fl.nz = X;
+  else if(fl.nz == X) fl.nz = A;
+  mov(A_REG, 10);
+  mov(X_REG, A_REG);
+  mov(10, X_REG);
+  A = A_REG;
+  X = X_REG;
+}
+
+/* Bring A, X and the flags in need into their registers. */
 static void canon(int need)
 {
   clean_a();
@@ -467,6 +484,25 @@ static void canon(int need)
   fl.nz = NZ;
   if(fl.c != C_REG && (need & F_C)) li(fl.c == C_1, CY);
   fl.c = C_REG;
+  unswap();
+}
+
+/* The same before branch i to a label, but let the branch still test flags
+ * that nobody needs later where they are. */
+static void canon_branch(const Ins *i, int reads)
+{
+  Flags old;
+  int dead;
+  clean_a();
+  unswap();
+  old = fl;
+  dead = reads & ~i->live;
+  canon(i->live);
+  if(dead & F_NZ) {
+    fl.nz = old.nz;
+    fl.form = old.form;
+  }
+  if(dead & F_C) fl.c = old.c;
 }
 
 /* N/Z now come from the 8-bit value in reg. */
@@ -791,8 +827,8 @@ static void store(const Ins *i, int reg)
     jump(JAL, rt_st);
   } else {
     /* The block may overwrite itself and stop here. */
+    mov(reg, 7);	/* first: canon may move A and X */
     canon(F_ALL);
-    mov(reg, 7);
     address(i);
     jump(JAL, rt_stx);
     put16(i->pc + modelen[i->mode]);
@@ -1248,9 +1284,14 @@ static int emit(const Ins *i, int n)
   case CLA: spill(A, live); li(0, A); fl.junk = 0; break;
   case CLX: spill(X, live); li(0, X); break;
   case CLY: spill(Y, live); li(0, Y); break;
-  case SAX: spill(A, live); spill(X, live); swap(A, X); break;
-  case SAY: spill(A, live); spill(Y, live); swap(A, Y); break;
-  case SXY: spill(X, live); spill(Y, live); swap(X, Y); break;
+  case SAX: {
+    int a = A;
+    A = X;
+    X = a;
+    break;
+  }
+  case SAY: unswap(); spill(A, live); spill(Y, live); swap(A, Y); break;
+  case SXY: unswap(); spill(X, live); spill(Y, live); swap(X, Y); break;
   case INX: step_reg(1, X); break;
   case INY: step_reg(1, Y); break;
   case DEX: step_reg(-1, X); break;
@@ -1315,6 +1356,7 @@ static int decode(u16 pc, int *end)
   int n = 0, cyc = 0;
   *end = END_FALL;
   while(n < MAXINS) {
+    if(n && !(pc & 0x1FFF)) break;	/* the next page is another bank */
     Ins *i = &ins[n];
     int ofs = pc & 0x1FFF, op = block_code[ofs];
     int len = modelen[optab[op][1]];
@@ -1425,6 +1467,8 @@ static void emit_block(int n, int end)
   fl.form = MIXED;
   fl.c = C_REG;
   fl.junk = 0;
+  A = A_REG;
+  X = X_REG;
   z_at = c_at = NULL;
   nstubs = nfixes = hoisted = 0;
 
@@ -1451,7 +1495,7 @@ static void emit_block(int n, int end)
       if(i->local >= 0) {
         Ins *to = &ins[(int)i->local];
         /* Both ways meet with canonical flags. */
-        canon(i->live | (i->kind == BBR || i->kind == BBS ? 0 : opflags[i->kind][0]));
+        canon_branch(i, i->kind == BBR || i->kind == BBS ? 0 : opflags[i->kind][0]);
         int cc = condition(i);
         branch_stub(cc, ST_LOCAL, i->local, to->before - i[1].before - 2);
       } else {

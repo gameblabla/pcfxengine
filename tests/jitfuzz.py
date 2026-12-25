@@ -214,6 +214,12 @@ def card(seed):
         code, entries = routines(r, page << 13, ram, 0, end, nes)
         banks[bank][:len(code)] = code
         calls += entries
+    # Run from the end of page 5 into the first routine of page 6.
+    g = Gen(r, 0xBFE0, False, nes)
+    while len(g.code) < 24:
+        g.simple()
+    banks[5][0x1FE0:] = bytes(g.code) + bytes([0xEA]) * (32 - len(g.code))
+    calls += [0xBFE0] * 4
     r.shuffle(calls)
     b = bytearray()
     b += bytes([0x78, 0xD4, 0xD8, 0xA9, 0xFF, 0x53, 0x10 if nes else 0x01,
