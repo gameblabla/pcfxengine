@@ -744,10 +744,11 @@ static void emit_stubs(void)
 }
 
 /* Conditional branches reach 256 bytes. Emit waiting stubs in the middle of
- * the block before the first one gets too far away. */
-static void check_range(void)
+ * the block before the first one gets too far away. more = bytes that follow
+ * in one piece, beyond what an instruction usually takes. */
+static void check_range(int more)
 {
-  if(!nstubs || (out - stubs[0].site) * 2 + nstubs * 24 < 170) return;
+  if(!nstubs || (out - stubs[0].site) * 2 + nstubs * 24 + more < 170) return;
   u16 *over = out++;
   emit_stubs();
   bcc_to(over, CC_ALWAYS, out);
@@ -1487,10 +1488,18 @@ static int pair_add(const Ins *i, int n)
     }
   } else {
     int b = ram_operand(p);
-    if(!b || ram_operand(q) != b + 1 || d == b + 1 || (sbc && c == C_REG) || (live & F_V)) return 0;
+    if(!b || ram_operand(q) != b + 1 || d == b + 1 || (live & F_V)) return 0;
     load16(a, live & F_C, A);
     load16(b, live & F_C, 10);
-    if(sbc) {
+    if(sbc && c == C_REG) {
+      r2(SUB, 10, A);
+      r2(ADDI5, -1, A);
+      r2(ADD, CY, A);
+      if(live & F_C) {	/* it is negative if it borrows */
+        r2(NOTR, A, CY);
+        r2(SHRI, 31, CY);
+      }
+    } else if(sbc) {
       if(c == C_0) r2(ADDI5, 1, 10);
       r2(SUB, 10, A);
       if(live & F_C) r2(SETF, CC_NC, CY);
@@ -1618,7 +1627,8 @@ static int carry_link(const Ins *i, int *m)
 }
 
 /* The upper bytes of a sum rarely change. If nobody needs A and the flags
- * after the last of these groups, skip them without a carry. */
+ * after the last of these groups, except for the carry, skip them without a
+ * carry. So if all is needed at the end, only the last group remains. */
 static int carry_chain(const Ins *i, int n)
 {
   int m[MAXINS / 3 + 1], links = 0, type = 0;
@@ -1629,8 +1639,10 @@ static int carry_chain(const Ins *i, int n)
     type = t;
     ++links;
   }
-  while(links && i[links*3 - 1].live & F_LIVE) --links;
+  while(links && i[links*3 - 1].live & (F_LIVE & ~F_C)) --links;
   if(!links) return 0;
+  int carry = i[links*3 - 1].live & F_C;
+  if(links > 2) check_range((links - 2) * 24);
   u16 *site[MAXINS / 3 + 1];
   int cc;
   if(flags_kept(c_at, 1)) cc = c_cc;
@@ -1645,12 +1657,13 @@ static int carry_chain(const Ins *i, int n)
     r3(LDB, m[k], 0, 10);
     r2(ADDI5, type == 1 ? 1 : -1, 10);
     r3(STB, m[k], 0, 10);
-    if(k == links - 1) break;
+    if(k == links - 1 && !carry) break;
     if(type == 1) andi(0xFF, 10, 0);
     else {
       r3(XORI, 0xFF, 10, 10);
       andi(0xFF, 10, 0);
     }
+    if(carry) r2(SETF, type == 1 ? CC_Z : CC_NZ, CY);
     cc = CC_NZ;
   }
   for(int k = 0; k < links; ++k) bcc_to(site[k], *site[k] >> 9 & 15, out);
@@ -1999,6 +2012,12 @@ static int tam_inside(const Ins *i)
   return m && !(m & (m - 1)) && !(m & (3 | io_pages | 1 << block_page));
 }
 
+/* Overflow is rarely read, but only additions and few others overwrite it, so it
+ * takes a while to tell. */
+#ifndef LOOK_AHEAD
+#define LOOK_AHEAD 12
+#endif
+
 /* Which flags may the code at pc need, and does it need A? It is reached from
  * the block being translated. Interrupts save and restore all of them, so what
  * gets overwritten first can be wrong. */
@@ -2009,7 +2028,8 @@ static int needed_at(u16 pc)
   if(!linkable(page)) return F_LIVE;
   const u8 *code = page == block_page ? block_code : g_hwmap[fixed_bank];
   int need = 0, open = F_LIVE, ofs = pc & 0x1FFF;
-  for(int count = 0; count < 6; ++count) {
+  /* In RAM, everything looked at has to stay as it is. */
+  for(int count = in_ram ? 6 : LOOK_AHEAD; count > 0; --count) {
     if(ofs >= 0x1FF8) break;
     int op = code[ofs], cls = op_class[op], flags = ((Ins*)op_info[op])->flags;
     int kind = optab[op][0];
@@ -2328,7 +2348,7 @@ static void emit_block(int n, int end)
       fl.form = MIXED;
       z_at = c_at = NULL;
     }
-    if(nstubs) check_range();
+    if(nstubs) check_range(0);
     if(i->label) host[i - ins] = out;
     if(!(op_class[i->op] & OP_ENDS) || i->kind >= CALL || i->kind == TAM && (i != last || plain)) i += emit(i, last - i - !plain);
     else if(is_branch(i->kind) && i != last) {
@@ -2581,6 +2601,9 @@ static u32 translate(u16 pc, u32 tab)
  * event. Stores go to a log, as the stack may change on the way. */
 #define TRY_INS 80
 #define TRY_LOG 24
+#ifndef IDLE_BACKOFF
+#define IDLE_BACKOFF 16	/* a power of 2 */
+#endif
 static struct { u16 adr; u8 val; } wlog[TRY_LOG];
 static int nlog, logged_code, try_bad;
 
@@ -2776,7 +2799,7 @@ s32 jit_idle_call(s32 left, s16 *data)
 #endif
   int cost = try_loop(data[0]);
   if(!cost) {
-    if(data[2] < 256) data[2] *= 2;
+    if(data[2] < 256) data[2] *= IDLE_BACKOFF;
     else if(++data[2] == 260) {
       /* It works. Branch over the call and its data from now on. */
       data[-2] = 0x8000 | (CC_ALWAYS << 9) | 10;

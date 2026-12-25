@@ -279,11 +279,12 @@ the reasoning behind the design. What was built differs in a few points:
 - Two instruction groups that handle the low and high byte of a 16-bit value in
   work RAM (add, subtract, move, shift, clear) become one 16-bit operation.
   `-DNO_PAIRS` turns that off.
-- The translator looks up to six instructions past the end of a block. Flags and
+- The translator looks up to 12 instructions (six in CD RAM) past the end of a block. Flags and
   A are left wrong if they get overwritten there before anything reads them.
   An interrupt may save such a value, but nobody uses it. The test mode does
   without this unless `DET_LOOSE=1`.
-- Adding a carry to the upper bytes of a sum is skipped if there is none.
+- Adding a carry to the upper bytes of a sum is skipped if there is none. If the
+  flags are needed after it, that goes for all bytes but the last.
 - `SEC / LDA (p),Y / SBC (p+4),Y / STA / LDA (p+2),Y / SBC (p+6),Y`, the heart of
   multiplications with tables of squares, is one call (`_rt_diff`). Blocks that
   get too long end before such a group instead of inside it.
@@ -327,17 +328,17 @@ The cache takes 192 KiB and the block tables 256 KiB (see `jit.h`).
 ### Speed
 
 Share of full speed over guest frames 200 to 1700 with scripted input
-(`python3 tests/speed.py --core jit`), and PC-FX frames for 380 ticks of
+(`python3 tests/speed.py --core jit`, mean of four `JIT_PAD` for jit), and PC-FX frames for 380 ticks of
 the Valis opening:
 
 | | asm | jit |
 | --- | ---: | ---: |
-| Bugcatcher | 19.2% | 94.9% |
+| Bugcatcher | 19.2% | 95.2% |
 | Keith Courage | 28.8% | 97.8% |
-| Reflectron | 35.5% | 98.4% |
+| Reflectron | 35.5% | 98.6% |
 | Super Mario Bros. port | 20.0% | 99.6% |
-| Uwol | 23.7% | 89.8% |
-| Fractal Engine demo | 7.1% | 87.7% |
+| Uwol | 23.7% | 90.6% |
+| Fractal Engine demo | 7.1% | 94.1% |
 | Valis opening, frames | 523 | 379 |
 
 Keith Courage and Reflectron only fall behind at scene changes. Code in
