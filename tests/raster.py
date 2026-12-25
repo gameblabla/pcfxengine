@@ -10,7 +10,10 @@ A second card scrolls every line on its own, like the title of Valis, with
 the same kind of handler. Each line has to show its own offset. The share of
 full speed is printed, as this costs both the guest and the replay the most.
 
-A third card reads the pad all the time while interrupts arrive.
+In a third card the part above the split scrolls up and down, and the split
+sometimes only goes on counting from there. The part below may not move.
+
+A fourth card reads the pad all the time while interrupts arrive.
 """
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -80,6 +83,25 @@ def wave_rom(on):
     irq[len(irq) - 18] = 0x11
     irq += bytes.fromhex("03 06 e3 12 20 02 00 02 00 7a fa 68 40")
     return finish(c, irq)
+
+
+def bounce_rom():
+    """BYR = frame & 31 at the top and a fixed value from the split on, which is
+    the line that would come anyway in one frame of 32."""
+    c = setup()
+    c += bytes.fromhex("a9 05 8d 02 14") + reg(7, 0) + reg(8, 0) + reg(6, 0x40 + SPLIT) + reg(5, 0x8c)
+    c += bytes.fromhex("64 20 58 e6 10 c6 11 80 fa")
+    irq = bytes.fromhex("48 ad 00 00 29 20 d0 0e") + reg(8, SPLIT + 15) + reg(7, 0) + bytes.fromhex("68 40")
+    irq += bytes.fromhex("e6 20 a5 20 29 1f 03 08 8d 02 00 23 00 68 40")
+    return finish(c, irq)
+
+
+def check_bounce(core):
+    frames = record(core, bounce_rom())[0]
+    below = [f[(SPLIT + 1 - FIRST_LINE)*256:] for f in frames]
+    usual = max(set(below), key=below.count)
+    tops = len({f[:(SPLIT - 4)*256] for f in frames})
+    return core, sum(b != usual for b in below), tops
 
 
 def pad_rom():
@@ -158,6 +180,7 @@ def check_wave(core):
 def main():
     with ThreadPoolExecutor(6) as pool:
         waves = pool.map(check_wave, ("asm", "jit"))
+        bounces = pool.map(check_bounce, ("asm", "jit"))
         pads = pool.map(check_pad, ("asm", "jit"))
         results = list(pool.map(lambda a: check(*a), [(c, d) for c in ("asm", "jit") for d in (1, 200)]))
     for core, delay, moved, place in results:
@@ -166,6 +189,9 @@ def main():
     for core, wrong, rate in waves:
         print(f"{core}, every line: {wrong:.1f} of 228 lines wrong per frame, {100*rate:.0f}% speed")
         assert wrong <= 2
+    for core, moved, tops in bounces:
+        print(f"{core}, moving top: {moved} of {CHECKED} frames moved below the split, {tops} positions above")
+        assert moved <= 2 and tops > 10
     for core, bad in pads:
         print(f"{core}: {bad} wrong pad reads")
         assert not bad

@@ -41,6 +41,21 @@ The guest only sees status flags that the 7up handler passes on. Other VDC
 registers and VRAM are still written at once, so changing those in the
 middle of the picture remains approximate.
 
+Writes that change nothing are dropped early, and so are BYR writes that only
+continue the count. A game that writes a register on every line is still
+slow, see `tests/raster.py`.
+
+In Valis stage 1 the status bar is drawn 16 lines too low in about 1% of
+frames. The cause is not known.
+
+## Border color
+
+The PC Engine shows color 0 behind the picture and color 256 around it.
+TETSU shows color 0 wherever the 7up draws nothing. If the two differ
+and the picture is smaller than the screen, `src/io/backdrop.c` puts the
+border color in entry 0 and fills the picture area with a KING background
+behind the 7up. `tests/border.py` checks this.
+
 ## Booting a HuCard or CD
 
 Build with the V810 toolchain, liberis and libpcfx (including
@@ -60,6 +75,11 @@ Boot `fxeng_cd.cue`. Use Up or Down and button I. At the swap prompt,
 replace the boot disc with a PC Engine game disc without resetting.
 Press I after closing the drive, or II to go back. Press RUN at the
 System Card title. The same System Card handles both disc formats.
+
+A command to the drive may take several seconds because of long seeks. If the
+SCSI bus is still busy after that, `src/io/cdrom.c` resets it. Valis
+once froze with the drive waiting for the rest of a command, probably since
+one was sent while it was still seeking.
 
 The CD interface exposes 64 KiB at banks 80–87 and 192 KiB at 68–7F
 (hex). Bank F7 holds a formatted, volatile backup area. Saves do not
@@ -196,6 +216,12 @@ change, including the HuC runtime's loop with its random seed counter, and
 skips whole iterations up to the next event. If the guest already finished
 its frame, the V810 halts until the VBlank.
 
+The translator also handles wait loops that call subroutines, like the title
+screen of Valis. It tries one iteration and logs its writes. If registers
+and memory end up as they were, whole iterations are skipped up to the next
+event. Loops that never qualify are tried less and less often, then no more.
+`tests/waitloop.py` compares such loops with the interpreter.
+
 These figures compare 004aa42 with the event scheduler using the same
 toolchain, flags and emulator:
 
@@ -247,7 +273,8 @@ the reasoning behind the design. What was built differs in a few points:
   hits translated bytes drops all code of that bank.
 - Code size matters more than instruction count: the 1 KiB instruction
   cache rarely keeps a block until its next run. Longer sequences are
-  shared routines in `rt.S`.
+  shared routines in `rt.S`. Loops that copy to VRAM are placed so that they
+  do not share cache lines with the routines they call in `vdc.S`.
 
 The cache takes 192 KiB and the block tables 256 KiB (see `jit.h`).
 
@@ -259,13 +286,13 @@ the Valis opening:
 
 | | asm | jit |
 | --- | ---: | ---: |
-| Bugcatcher | 21.7% | 91.1% |
-| Keith Courage | 33.6% | 97.0% |
-| Reflectron | 37.3% | 98.2% |
-| Super Mario Bros. port | 22.0% | 99.6% |
-| Uwol | 25.7% | 90.1% |
-| Fractal Engine demo | 6.8% | 64.4% |
-| Valis opening, frames | 523 | 381 |
+| Bugcatcher | 21.7% | 88.3% |
+| Keith Courage | 33.6% | 96.9% |
+| Reflectron | 37.3% | 97.8% |
+| Super Mario Bros. port | 22.0% | 99.5% |
+| Uwol | 25.7% | 88.9% |
+| Fractal Engine demo | 6.8% | 63.9% |
+| Valis opening, frames | 523 | 380 |
 
 Keith Courage and Reflectron only fall behind at scene changes. Code in
 work RAM and slow mode is up to 50% slower than with `asm`, since each
@@ -278,6 +305,8 @@ instruction there also looks for translated code.
 | `tests/lockstep.py` | Both cores compute the same registers, RAM and VDC state on every card in `tests/roms` |
 | `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves and cross banks. Odd seeds use the memory layout of NES ports. Try `--defs=-DJIT_FLUSH_EVERY=37` |
 | `tests/raster.py` | A split screen stays in place on both cores while the guest is busy, a picture that scrolls every line on its own is right, and interrupts do not change pad reads |
+| `tests/border.py` | The border and the area behind a small picture have their own colors |
+| `tests/waitloop.py` | Skipping wait loops with subroutine calls leaves the same state as running them |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump |
 
