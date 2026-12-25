@@ -422,15 +422,24 @@ event_frame:	/* r10 = elapsed cycles */
 1:
 event_irq:
 
-	/* If I flag is clear, we can do interrupts */
+	/* If I flag is clear, we can do interrupts. After CLI, PLP and a write to $1402
+	 * one more instruction runs first, and may even be SEI. */
+	ld.b	LOW_IRQ_STEP[r0], r12
+	st.b	r0, LOW_IRQ_STEP[r0]
+	cmp	1, r12
+	be	3f
 	andi	PFLG_I, ERG_P, r0
 	bne	1f
+3:
 	/* Mask and pending bits share one aligned little-endian halfword. */
 	ld.h	0x10[ERG_CPU], r11
 	not	r11, r10
 	shr	8, r11
 	and	r11, r10
+	andi	7, r10, r10
 	be	1f
+	cmp	2, r12
+	be	event_step
 	ori	CPUV_TIQ, r0, r6
 	andi	0x4, r10, r0
 	bne	2f
@@ -493,6 +502,20 @@ _cpu_force_event:
 /* The I flag may have been cleared. End the span if an interrupt is due. */
 	.global	_cpu_kick_check, _cpu_kick_live, _cpu_kick_live_end
 _cpu_kick_live:
+/* The same if one more instruction runs before the interrupt */
+_cpu_unmasked_step:
+	ld.h	LOW_CPU+0x10[r0], r1
+	not	r1, r10
+	shr	8, r1
+	and	r10, r1
+	andi	7, r1, r0
+	be	_cpu_kick_check
+	ld.b	LOW_IRQ_STEP[r0], r1
+	cmp	0, r1
+	bne	_cpu_force_event	/* this is the one more instruction */
+	mov	2, r1
+	st.b	r1, LOW_IRQ_STEP[r0]
+	br	_cpu_force_event
 _cpu_unmasked:
 	ld.h	LOW_CPU+0x10[r0], r1
 	not	r1, r10
@@ -576,6 +599,40 @@ _cpu_live2:
 #else
 	jr	opcode_end_skip_T
 #endif
+
+/* Nothing is granted, so the next event follows this instruction. */
+event_step:
+	mov	1, r12
+	st.b	r12, LOW_IRQ_STEP[r0]
+	st.w	r0, CPU_SPAN[ERG_CPU]
+	mov	0, ERG_LEFT
+	stsr	psw, r14
+	xori	0x1000, r14, r14
+	ldsr	r14, psw
+	jr	cpu_fetch
+
+/* A byte for a block transfer. The chips from $0800 to $17FF are only on the bus
+ * in time for normal reads, so zeros are copied. */
+_blk_r8:
+	mov	r6, r10
+	shr	13, r10
+	shl	2, r10
+	ld.w	LOW_MPRMAP[r10], r10
+	cmp	0, r10
+	be	1f
+2:	jr	_mem_r8
+1:	andi	0x1FFF, r6, r10
+	addi	-0x800, r10, r10
+	movea	0x1000, r0, r11
+	cmp	r11, r10
+	bnl	2b
+	add	-4, sp
+	st.w	lp, 0[sp]
+	jal	_mem_r8
+	ld.w	0[sp], lp
+	add	4, sp
+	mov	0, r10
+	jmp	[lp]
 
 /* End of an instruction that may have jumped */
 jump_end_T:

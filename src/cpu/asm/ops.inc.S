@@ -244,7 +244,7 @@ cpuop_cld: /* 0xD8 */
 /**** cli ****/
 cpuop_cli: /* 0x58 */
 	OP_CLI
-	jal	_cpu_unmasked
+	jal	_cpu_unmasked_step
 	jr	opcode_end
 
 /**** clv ****/
@@ -582,7 +582,7 @@ cpuop_pla: /* 0x68 */
 /**** plp ****/
 cpuop_plp: /* 0x28 */
 	OP_PLP
-	jal	_cpu_unmasked
+	jal	_cpu_unmasked_step
 	jr	opcode_end_skip_T
 
 /**** plx ****/

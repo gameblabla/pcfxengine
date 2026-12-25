@@ -24,6 +24,7 @@
 #define LOW_RP_LATE	0x1135	/* the display is about to reach the first split */
 #define LOW_RP_TOP	0x1136	/* lines from the VBlank to that warning, less its RCR */
 #define LOW_RP_SKEW	0x1138	/* cycles that raster interrupts are ahead of the guest frame */
+#define LOW_IRQ_STEP	0x113C	/* 2: one more instruction before an interrupt, 1: it ran */
 #define LOW_VDC		0x1140	/* flags, register, increment, then 32 registers */
 #define LOW_VCE_ADR	0x1190
 #define LOW_IDLE_NEG	0x1200	/* 64 branches known not to be wait loops */
@@ -53,6 +54,15 @@
 #define LOW_JIT_CLASS	0x4800	/* 256 bytes */
 #define LOW_JIT_INFO	0x4900	/* 256 * 8 bytes */
 #define LOW_JIT_INS	0x5100	/* (MAXINS + 1) * 16 bytes */
+
+/* From this period on, translated blocks do not run past its end, see rt_bail. */
+#ifndef TIMER_EXACT
+#define TIMER_EXACT 2048
+#endif
+
+/* An access sees the request of the timer if it ends this many cycles after the
+ * counter ran out. */
+#define TIMER_LATE 3
 
 /* Lines between the warning in LOW_RP_LATE and the split */
 #ifndef RASTER_LEAD

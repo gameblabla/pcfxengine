@@ -124,7 +124,8 @@ CHECKS = """
   g_cpu.timer_left = 2056;
   CHECK(21, cpu_run(13) == 0 && (g_cpu.a & 127) == 1 && g_cpu.timer_left == 2043);
 
-  /* Enabling mid-span starts a whole period; disabling freezes it. */
+  /* Enabling mid-span starts a whole period; disabling freezes it, rounded to
+   * the nearest unit. */
   ram[2] = 0x8d; ram[3] = 0x01; ram[4] = 0x0c; /* STA $0C01 */
   ram[5] = 0xea;
   g_cpu.pc = 0x2000;
@@ -133,23 +134,23 @@ CHECKS = """
   CHECK(22, cpu_run(11) == 0 && g_cpu.timer_enabled == 1 && g_cpu.timer_left == 4094);
   g_cpu.pc = 0x2000;
   g_cpu.a = 0;
-  CHECK(23, cpu_run(11) == 0 && !g_cpu.timer_enabled && g_cpu.timer_left == 4085);
+  CHECK(23, cpu_run(11) == 0 && !g_cpu.timer_enabled && g_cpu.timer_left == 4085 - 512);
 
-  /* Unmasking a pending IRQ takes it before the next instruction. */
+  /* Unmasking a pending IRQ takes it after one more instruction. */
   ram[3] = 0x02; ram[4] = 0x14; /* STA $1402 */
   g_cpu.pc = 0x2000;
   g_cpu.p = 0;
   g_cpu.s = 255;
   g_cpu.irq_mask = 7;
   g_cpu.irq_pend = 4;
-  CHECK(24, cpu_run(19) == 0 && g_cpu.pc == 0xe101 && ram[0x1fe] == 5);
+  CHECK(24, cpu_run(21) == 0 && g_cpu.pc == 0xe101 && ram[0x1fe] == 6);
 
   /* So does CLI. */
   ram[0] = 0x58;
   g_cpu.pc = 0x2000;
   g_cpu.p = 4;
   g_cpu.s = 255;
-  CHECK(25, cpu_run(12) == 0 && g_cpu.pc == 0xe101 && ram[0x1fe] == 1);
+  CHECK(25, cpu_run(14) == 0 && g_cpu.pc == 0xe101 && ram[0x1fe] == 2);
 
   /* A VBlank latched mid-frame is delivered at the frame deadline and
    * the next frame keeps its phase. */

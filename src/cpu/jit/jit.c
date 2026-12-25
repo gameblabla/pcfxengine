@@ -835,7 +835,7 @@ static void address(const Ins *i)
 
 static void io_read(u16 a)
 {
-  static u8 (*const handler[])(u16) = {vdc_io_r, vce_io_r, psg_io_r, tmr_io_r, ioprt_io_r, intctrl_io_r};
+  static u8 (*const handler[])(u16) = {vdc_io_r, vce_io_r, psg_io_r, tmr_io_r, ioprt_io_r, intctrl_io_r_jit};
   li(a & 0x3FF, 6);
   jump(JAL, handler[(a & 0x1FFF) >> 10]);
 }
@@ -997,7 +997,7 @@ static void store(const Ins *i, int reg)
       } else {
         mov(reg, 7);
         li(a & 0x3FF, 6);
-        jump(JAL, a < 0xC00 ? psg_io_w : a < 0x1400 ? ioprt_io_w : intctrl_io_w);
+        jump(JAL, a < 0xC00 ? psg_io_w : a < 0x1400 ? ioprt_io_w : intctrl_io_w_jit);
       }
       return;
     }

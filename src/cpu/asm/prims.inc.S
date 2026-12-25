@@ -907,7 +907,7 @@
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	add	ERG_PARAM, r6 ;\
 	andi	0xFFFF, r6, r6 ;\
-	jal	_mem_r8 ;\
+	jal	_blk_r8 ;\
 	andi	0xFF, r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	addi	1, r6, r10 ;\
@@ -924,7 +924,7 @@
 	addi	-1, r6, r10 ;\
 	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKSRC[sp] ;\
-	jal	_mem_r8 ;\
+	jal	_blk_r8 ;\
 	andi	0xFF, r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	addi	-1, r6, r10 ;\
@@ -947,7 +947,7 @@
 	addi	1, r6, r10 ;\
 	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKSRC[sp] ;\
-	jal	_mem_r8 ;\
+	jal	_blk_r8 ;\
 	andi	0xFF, r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	add	ERG_PARAM, r6 ;\
@@ -970,7 +970,7 @@
 	addi	1, r6, r10 ;\
 	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKSRC[sp] ;\
-	jal	_mem_r8 ;\
+	jal	_blk_r8 ;\
 	andi	0xFF, r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	addi	1, r6, r10 ;\
@@ -987,7 +987,7 @@
 	addi	1, r6, r10 ;\
 	andi	0xFFFF, r10, r10 ;\
 	st.h	r10, ESTK_BLKSRC[sp] ;\
-	jal	_mem_r8 ;\
+	jal	_blk_r8 ;\
 	andi	0xFF, r10, r7 ;\
 	ld.w	ESTK_BLKDST[sp], r6 ;\
 	jal	_mem_w8 ;\
@@ -997,6 +997,7 @@
 	bne	1b
 
 #define OP_BRK \
+	st.b	r0, LOW_IRQ_STEP[r0]	/* it sets I at once */ ;\
 	andi	~PFLG_T, ERG_P, ERG_P ;\
 	addi	1, ERG_PC, ERG_PC ;\
 	mov	ERG_PC, r6 ;\

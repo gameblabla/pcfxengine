@@ -441,7 +441,9 @@ _rt_exit:
 /* An event falls inside the block: PC, cost. The block follows right after,
  * starting with a 4-byte ADDI and maybe a load before it tests the flags. Let the block finish
  * first, up to MAXCYC cycles late. Raster interrupts have to be on time, so step
- * up to those, and to everything in the test mode. */
+ * up to those, and to everything in the test mode. The timer is on time
+ * if its period is long: the turbo-tests count cycles with it. With a short one Uwol
+ * would lose a fifth of its speed. */
 	.global	_rt_bail
 	.balign	4
 _rt_bail:
@@ -456,7 +458,17 @@ _rt_bail:
 	sub	r12, r13		/* left to the raster interrupt */
 	cmp	r10, r13
 	ble	_rt_interp
-	sub	r10, ERG_LEFT
+	ld.b	LOW_CPU+18[r0], r11
+	cmp	0, r11
+	be	1f
+	ld.w	LOW_CPU+24[r0], r11
+	addi	-TIMER_EXACT, r11, r0
+	blt	1f
+	ld.w	LOW_CPU+20[r0], r13
+	sub	r12, r13		/* left to the timer */
+	cmp	r10, r13
+	ble	_rt_interp
+1:	sub	r10, ERG_LEFT
 	add	8, lp
 	cmp	0, r10			/* pass the test this time */
 	jmp	[lp]
@@ -480,7 +492,7 @@ jit_leave:
 _rt_cli:
 	ld.h	0[lp], r29
 	andi	0xFFFF, r29, r29
-	jal	_cpu_unmasked
+	jal	_cpu_unmasked_step
 	jr	_rt_dispatch
 
 /* TAM of one page from 2 to 7, not the one it is in: next PC, page as in
@@ -630,7 +642,11 @@ _rt_rti:
 	shl	8, r11
 	or	r11, r29
 	andi	0xFFFF, r29, r29
-	br	1f
+	andi	0xFF, ERG_P, ERG_P
+	mov	0, ERG_SHIFT
+	st.b	ERG_S, 0x08[ERG_CPU]
+	jal	_cpu_unmasked
+	br	2f
 	.balign	4
 _rt_plp:
 	ld.h	0[lp], r29
@@ -639,11 +655,11 @@ _rt_plp:
 	ori	0x100, ERG_S, ERG_S
 	ld.b	0[ERG_S], ERG_P
 	andi	0xFFFF, r29, r29
-1:	andi	0xFF, ERG_P, ERG_P
+	andi	0xFF, ERG_P, ERG_P
 	mov	0, ERG_SHIFT
 	st.b	ERG_S, 0x08[ERG_CPU]
-	jal	_cpu_unmasked
-	cmp	0, ERG_LEFT
+	jal	_cpu_unmasked_step
+2:	cmp	0, ERG_LEFT
 	ble	1f
 	jr	jit_jump
 1:	jr	cpu_event

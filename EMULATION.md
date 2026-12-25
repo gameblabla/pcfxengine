@@ -6,7 +6,11 @@ directly when TIA starts at port 2, reads a single direct-mapped bank
 and writes complete pairs. Other transfers use byte accesses.
 
 The HuC6280 timer counts guest cycles. The interpreter charges block
-transfers as a group and takes interrupts between instructions.
+transfers as a group and takes interrupts between instructions. Starting the timer ends the
+time granted so far, or its first interrupts would come late or get lost. An access sees an
+expiry 3 cycles after the counter ran out (`TIMER_LATE`), and a stop rounds to half a unit.
+After CLI, PLP and a write to $1402 one more instruction runs before a pending interrupt
+(`LOW_IRQ_STEP`), even if it is SEI. Block transfers read zeros from $0800-$17FF.
 7up still generates DMA and VBlank events on the PC-FX clock. Raster
 interrupts follow guest time, see below.
 The bridge coalesces VBlank IRQs within 119665 fast CPU clocks, assuming
@@ -312,7 +316,8 @@ the reasoning behind the design. What was built differs in a few points:
 - A block subtracts its cycles first. If a raster interrupt falls inside, it
   leaves to the interpreter, which takes it at the exact instruction. A block
   or wait loop finishes before any other event, so a timer interrupt can come
-  up to 120 cycles late. The test mode (`DET=1`) is exact for all of them.
+  up to 120 cycles late. With a timer period of `TIMER_EXACT` (2048) cycles or more it is exact too,
+  since the turbo-tests count cycles that way. Uwol has a faster one and would lose a fifth of its speed. The test mode (`DET=1`) is exact for all of them.
 - Translated code runs in fast mode with work RAM in page 1. It is specialized
   for the pages that hold I/O. If a guest settles on another layout, as NES
   ports with work RAM in page 0 do, all code is dropped and translated again
@@ -405,6 +410,7 @@ instruction there also looks for translated code.
 
 | Command | Checks |
 | --- | --- |
+| `tests/turbo.py` | Results of the turbo-tests in `rom_tests`, which compare with a real console, against the list of known failures |
 | `tests/lockstep.py` | Both cores compute the same registers, RAM and VDC state on every card in `tests/roms` |
 | `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves and cross banks. Odd seeds use the memory layout of NES ports. Try `--defs=-DJIT_FLUSH_EVERY=37` |
 | `tests/raster.py` | A split screen stays in place on both cores while the guest is busy, a picture that scrolls every line on its own is right, and interrupts do not change pad reads |

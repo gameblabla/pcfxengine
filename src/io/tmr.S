@@ -1,3 +1,4 @@
+#include "low.h"
 	.section .text
 	.balign	16
 	.global	_tmr_init
@@ -32,12 +33,13 @@ _tmr_io_r:
 	ld.w	32[r1], r12
 	sub	r20, r12
 	sub	r12, r11
+	cmp	-TIMER_LATE, r11	/* $7F for one cycle before */
 	bgt	1f
 	ld.w	24[r1], r12
 	add	r12, r11
 1:	movhi	hi(_g_io_buf), r0, r1
 	ld.b	lo(_g_io_buf)[r1], r10
-	add	-1, r11
+	add	1, r11
 	shr	10, r11
 	andi	0x7F, r11, r11
 	andi	0x80, r10, r10
@@ -52,7 +54,27 @@ _tmr_io_w:
 	movea	lo(_g_cpu), r1, r1
 	andi	1, r6, r0
 	bne	1f
-	andi	0x7F, r7, r7
+	/* Too late for a period that began during this instruction */
+	ld.b	18[r1], r10
+	cmp	0, r10
+	be	5f
+	ld.w	32[r1], r12
+	sub	r20, r12
+	ld.w	20[r1], r10
+	sub	r10, r12
+	cmp	TIMER_LATE, r12
+	blt	5f
+	ld.w	24[r1], r12
+	add	r12, r10
+	st.w	r10, 20[r1]
+	stsr	psw, r13
+	ori	0x1000, r13, r12
+	ldsr	r12, psw
+	ld.b	17[r1], r11
+	ori	4, r11, r11
+	st.b	r11, 17[r1]
+	ldsr	r13, psw
+5:	andi	0x7F, r7, r7
 	add	1, r7
 	shl	10, r7
 	st.w	r7, 24[r1]
@@ -71,11 +93,12 @@ _tmr_io_w:
 	ld.w	24[r1], r10
 	add	r12, r10
 	st.w	r10, 20[r1]
-	jr	_cpu_kick_check
+	jr	_cpu_force_event	/* it may expire before the time granted so far */
 3:	ld.w	20[r1], r10
 	sub	r12, r10
+	/* The unit counts if its second half began, and may be the last one. */
+	addi	-512, r10, r10
 	bgt	4f
-	/* It expired during the instruction that stopped it. */
 	ld.w	24[r1], r11
 	add	r11, r10
 	stsr	psw, r13
