@@ -37,7 +37,11 @@
 #define JIT_SPARSE 0
 #endif
 #ifndef JIT_TABLES
+#if PCE_CD_MEMORY && !CD_OR_HUCARD
+#define JIT_TABLES 24
+#else
 #define JIT_TABLES 16
+#endif
 #endif
 /* Blocks start at multiples of 1 << JIT_SHIFT bytes, since their tables have 15 bits for that. */
 #if JIT_CACHE_SIZE > 0x80000

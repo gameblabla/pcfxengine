@@ -150,9 +150,10 @@ READ(6) uses synchronous READ(10) commands via KING KRAM word 0x8000. The
 drive takes about half a second to start, so a command fetches the whole
 request, up to 64 sectors, and that many ahead if it follows on from the
 last one. The BIOS copies as many bytes at once as fit before the next event, and charges some
-time for them, since games run scripts in the VBlank during a load. The loop with which games
-fill the Arcade Card is recognized by its code and gets the same treatment (`copy_to_arcade`,
-`-DNO_BULK=1` turns it off). The V810 waits for the drive, so each
+time for them, since games run scripts in the VBlank during a load. Two loops with which games
+read sectors on their own, to RAM or the Arcade Card, are recognized by their code and get the same treatment (`run_loop`,
+`-DNO_BULK=1` turns it off). Without it, such a loop goes back and forth between translated code and the interpreter
+for each byte. The first load of Sapphire took 1650 fields like that and takes 470 now, the one of a stage 1500 and 390. The V810 waits for the drive, so each
 access also takes the guest a frame, and it sees a VBlank like during a real
 seek. Without that Valis could hang with a black screen after START in the
 intro. The drive handles CD audio, TOC and
@@ -211,8 +212,9 @@ translating the same code again, so:
   depend on it (`drop_blocks`). It used to be the bank. This also applies to the Super CD build.
 - The cache is a ring. When it is full, only the oldest 16 KiB are dropped (`make_room`). Jumps from a
   block to an older one are written down, and undone when that is dropped (`unlink_old`).
-- Code in work RAM is translated too. Stores there are not checked, so each of these blocks first compares its code
-  with what it was (`rt_same`).
+- Code in work RAM is translated too, in all CD builds. Stores there are not checked, so each of these blocks first
+  compares its code with what it was (`rt_same`). Asuka 120% unpacks pictures with such code: what took 636 fields
+  before its title takes 134 now. Part of that is `TII $0002,$0002,2`, which copies a word within VRAM (`vdc_copy`).
 - Loads from fixed addresses do not check for the ports of the card in $40-$43. While a game has one of these banks in
   pages 2 to 7, tables with such loads are hidden and the interpreter runs their code (`find_ports`). If the bank
   stays there for 8 frames, that page gets the check from then on.
@@ -439,11 +441,11 @@ The most used runtime routines are next to each other and end where those of
 in the cache. The Fractal Engine demo is 2% slower if the latter moves by half
 the cache.
 
-The block tables take 256 KiB (see `jit.h`). The cache takes 512 KiB in builds without HuCards and 192 KiB with them.
+The block tables take 256 KiB, or 384 KiB in builds without HuCards (see `jit.h`). The cache takes 512 KiB in builds without HuCards and 192 KiB with them.
 The Arcade Card leaves less for both. The tables have 15 bits for the place of a block, so blocks start at
 multiples of 16 bytes if the cache is larger than 256 KiB. Asuka 120% Maxima needs this: with 192 KiB, all of its code was
 dropped 8 to 10 times in 9500 frames, and the guest ran at 71% on average, loads included. It is 86% now, and 96 to
-100% in the fights. More tables made no difference, and Valis and Fray fit in 192 KiB as far as they were played.
+100% in the fights. With 16 tables they ran out once, as work RAM needs one too. Valis and Fray fit in 192 KiB as far as they were played.
 
 ### Speed
 

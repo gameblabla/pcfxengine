@@ -1263,7 +1263,7 @@ _rt_lines:
 	add	4, sp
 	jr	kernel_not
 
-#if PCE_CD_MEMORY == 2
+#if PCE_CD_MEMORY
 /* A block of code in work RAM starts here. Is the code still the same? See emit_same. */
 	.global	_rt_same
 	.balign	4

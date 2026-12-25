@@ -547,6 +547,21 @@ _vdc_w_hi:
 	jmp	[lp]
 _vdc_hot_end:
 
+/* _vdc_w_pair after reading both bytes of the data port, which is a word of VRAM if VWR is
+ * selected. Clobbers r11 too. */
+	.global	_vdc_copy
+	.balign	4
+_vdc_copy:
+	in.h	VDC_BASE+4[r0], r7
+	ld.b	REG[r0], r11
+	cmp	2, r11
+	bne	1f
+	ld.h	REGBUF+2[r0], r11
+	ld.h	STEP[r0], r10
+	add	r10, r11
+	st.h	r11, REGBUF+2[r0]
+1:	jr	_vdc_w_pair
+
 #if !DET
 /* CR, RCR, BXR or BYR, r10 = register * 2. Nothing that callers need lives
  * in r6-r19: stores to the CD ports go through C as well. */

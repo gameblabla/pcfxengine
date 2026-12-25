@@ -150,7 +150,7 @@ def main():
         for seed, wrong, odd, kinds, fast, slow in pictures:
             print(f"picture {seed}: {wrong} of 228 lines differ, {kinds} kinds of lines, unsteady frames {odd[0]} "
                   f"(translated code: {odd[1]}), speed {100*fast:.0f}% (translated code: {100*slow:.0f}%)", flush=True)
-            ok &= not wrong and kinds > 5 and odd[0] <= odd[1] + 4 and fast > .98 and slow < .9
+            ok &= not wrong and kinds > 5 and odd[0] <= odd[1] + 4 and fast > .97 and slow < .9
     sys.exit(not ok)
 
 

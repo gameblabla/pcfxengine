@@ -3,7 +3,8 @@
 usage: cdcopy.py [--frames N] [--defs ...]
 
 A test disc reads sectors to RAM and VRAM and moves data to and from ADPCM RAM with
-calls to the BIOS, over translated code, across banks and with odd lengths.
+calls to the BIOS, over translated code, across banks and with odd lengths. It also takes
+sectors from the drive on its own with the loops of Sapphire, see run_loop in src/io/cdrom.c.
 """
 import argparse
 import csv
@@ -21,6 +22,7 @@ STEP, SAVED, BACK = 0x3F00, 0x3E00, 0x3000
 TICKS, TIMES, HANDLER = 0x3F02, 0x3F20, 0x3F80
 CD_READ, AD_RESET, AD_READ, AD_WRITE = 0xE009, 0xE030, 0xE036, 0xE039
 DATA_SECTOR = 20	# of the track
+TRACK_LBA, OWN_SECTOR, OWN_BANK = 525, 12, 0x79
 R = random.Random(1)
 DATA = bytearray(R.randbytes(2048 * 40))
 RAM_LEN, VRAM_LEN, BIG_LEN = 5001, 6002, 9000
@@ -94,6 +96,24 @@ def program():
     emit(0xA2, 0x18, 0xC2)
     emit(0xAD, 0x02, 0x00, 0x91, 0x10, 0xC8, 0xAD, 0x03, 0x00, 0x91, 0x10, 0xC8, 0xD0, 0xF2, 0xE6, 0x11, 0xCA, 0xD0, 0xED)
     step()
+    # READ(6) of three sectors without the BIOS, to $C001
+    ack = bytes((0xAD, 2, 0x18, 9, 0x80, 0x8D, 2, 0x18, 0x29, 0x7F, 0x8D, 2, 0x18))
+    lba = TRACK_LBA + DATA_SECTOR + OWN_SECTOR
+    emit(0xA9, OWN_BANK, 0x53, 0x40)
+    put(0x201E, 1)
+    put(0x201F, 0xC0)
+    put(0x1800, 0x81)
+    for x in 8, lba >> 16, lba >> 8 & 255, lba & 255, 3, 0:
+        put(0x1801, x)
+        emit(*ack)
+    emit(0xAD, 0, 0x18, 0x29, 0xF8, 0xC9, 0xC8, 0xD0, 0xF7)	# until the data comes
+    take = lambda nops, *end: (0xAD, 8, 0x18, 0x91, 0x1E, *[0xEA] * nops, 0xC8, *end, 0xD0, (-8 - nops - len(end)) & 255)
+    emit(0xA0, 0, 0xA2, 7, *take(3), 0xE6, 0x1F, 0xCA, 0xD0, 0xF0)
+    emit(*take(2, 0xC0, 0xF6), *take(3), 0xE6, 0x1F)
+    emit(0xA2, 8, *take(0), 0xE6, 0x1F, 0xCA, 0xD0, 0xF3)
+    emit(0xA2, 8, *take(5), 0xE6, 0x1F, 0xCA, 0xD0, 0xEE)
+    emit(*ack, *ack)	# status and message
+    step()
     emit(0x80, 0xFE)
     assert len(b) < 0x1800
     return b, steps
@@ -161,6 +181,8 @@ def main():
     pages = b"".join(bank(ram[0x1120 + i]) for i in range(8))
     assert pages[0x6000:0x6000+VRAM_LEN] == DATA[4*2048:4*2048+VRAM_LEN], "disc to VRAM"
     assert pages[0x8000:0x8000+BIG_LEN] == big, "disc to RAM"
+    own = DATA[OWN_SECTOR*2048:][:3 * 2048]
+    assert bank(OWN_BANK)[1:1+len(own)] == own, "disc to RAM without the BIOS"
     print("CD BIOS copies passed")
 
 
