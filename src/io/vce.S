@@ -146,7 +146,8 @@ _vce_io_r:
 	ld.b	lo(_vce_palcache+1)[r10], r10
 	andi	0x01, r10, r10
 	ori	0xFE, r10, r10
-1:
+	jmp	[lp]
+1:	movea	0xFF, r0, r10	/* no other port can be read */
 	jmp	[lp]
 
 	.balign	16
