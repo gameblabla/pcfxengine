@@ -4,7 +4,8 @@ usage: jitfuzz.py [--seeds N] [--first N] [--guest N] [--defs ...]
 
 Each seed makes a card whose routines run from ROM and from Super CD RAM. They
 mix all translated instructions with interpreted ones, change MPRs and patch
-their own operands. See lockstep.py for the comparison.
+their own operands. Odd seeds map work RAM to page 0 and I/O to page 4, as ports
+of NES games do. See lockstep.py for the comparison.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -31,12 +32,14 @@ RMW = [(0x06, 0x16, 0x0E, 0x1E), (0x26, 0x36, 0x2E, 0x3E), (0x46, 0x56, 0x4E, 0x
        (0x66, 0x76, 0x6E, 0x7E), (0xC6, 0xD6, 0xCE, 0xDE), (0xE6, 0xF6, 0xEE, 0xFE)]
 BRANCH = [0x10, 0x30, 0x50, 0x70, 0x90, 0xB0, 0xD0, 0xF0]
 # Zero page: 00-7F data, 80-8F pointers, 90 up counters and scratch.
+POINTERS_NES = [0x0300, 0x23F1, 0x0A80, 0x6100, 0x61FF, 0x7010, 0x7E33, 0x2481]
 POINTERS = [0x2300, 0x23F1, 0x2A80, 0x6100, 0x61FF, 0x7010, 0x7E33, 0x2481]
 W16 = lambda a: [a & 255, a >> 8]
 
 
 class Gen:
-    def __init__(self, r, base, ram):
+    def __init__(self, r, base, ram, nes):
+        self.nes = nes
         self.r, self.base, self.ram, self.code = r, base, ram, bytearray()
         self.loop = 0
 
@@ -48,11 +51,11 @@ class Gen:
 
     def data(self):
         """Writable address with 256 bytes after it"""
-        return self.r.choice((0x2300, 0x2900, 0x6000, 0x6EC0, 0x7D00)) + self.r.randrange(256)
+        return self.r.choice((0x0300, 0x0900) * self.nes + (0x2300, 0x2900, 0x6000, 0x6EC0, 0x7D00)) + self.r.randrange(256)
 
     def source(self):
         """Readable: also ROM, and the page this code is in"""
-        return self.r.choice((self.data(), 0x8000 + self.r.randrange(0x5D00), self.base & 0xE000 | self.r.randrange(0x1E00)))
+        return self.r.choice((self.data(), (0xA000 if self.nes else 0x8000) + self.r.randrange(0x3D00 if self.nes else 0x5D00), self.base & 0xE000 | self.r.randrange(0x1E00)))
 
     def alu(self):
         r = self.r
@@ -104,6 +107,7 @@ class Gen:
         elif k == 5: self.emit(r.choice((0x83, 0xA3)), r.randrange(256), zp)
         elif k == 6: self.emit(r.choice((0x93, 0xB3)), r.randrange(256), *W16(self.source()))
         elif k == 7: self.emit(0x43, 1 << r.randrange(8))
+        elif k == 8 and self.nes: self.emit(0xA9, 0xFF, 0x53, 1, 0x9C, 0x03, 0x14, 0xA9, 0xF8, 0x53, 1)
         elif k == 8: self.emit(0xA9, r.randrange(1, 4), 0x53, 0x10)
         elif k == 9:
             p = r.choice((0x48, 0xDA, 0x5A, 0x08))
@@ -117,7 +121,7 @@ class Gen:
         elif k == 11: self.emit(0xF8, 0x69, r.randrange(256), 0xE5, zp, 0xD8)
         elif k == 12: self.emit(0xA2, r.randrange(0x60), 0xF4, r.choice((0x09, 0x29, 0x49, 0x69)), r.randrange(256))
         elif k == 13: self.emit(0x03, r.choice((2, 0)), 0x13, r.randrange(256), 0x23, r.randrange(0x20))
-        elif k == 14: self.emit(r.choice((0x8D, 0x8E, 0x8C, 0x9C)), *W16(r.choice((0x0002, 0x0003, 0x0404, 0x0405))))
+        elif k == 14: self.emit(r.choice((0x8D, 0x8E, 0x8C, 0x9C)), *W16(0x8000 * self.nes + r.choice((0x0002, 0x0003, 0x0404, 0x0405))))
         elif k == 15: self.emit(0x73, *W16(self.source()), *W16(r.choice((0x2300, 0x6100, 0x7000))), r.randrange(1, 40), 0)
         elif k == 16 and self.ram: self.patch()
         elif k == 17: self.emit(0xBA)
@@ -185,11 +189,11 @@ class Gen:
             elif depth < 2: self.counted(depth)
 
 
-def routines(r, base, ram, start, limit):
+def routines(r, base, ram, start, limit, nes):
     """Subroutines from start to limit in the bank mapped at base"""
     out, entries = bytearray(), []
     while True:
-        g = Gen(r, base + start + len(out), ram)
+        g = Gen(r, base + start + len(out), ram, nes)
         g.body(r.randrange(4, 30))
         g.emit(0x60)
         if start + len(out) + len(g.code) > limit:
@@ -200,26 +204,30 @@ def routines(r, base, ram, start, limit):
 
 def card(seed):
     r = random.Random(seed)
+    nes = seed & 1
     banks = [bytearray(r.randbytes(0x2000)) for _ in range(16)]
     calls = []
     # Page 2 is RAM bank 80 with code copied from bank 4, page 3 is RAM bank
     # 81 with data, page 4 switches between banks 1 to 3, page 5 is bank 5.
-    # Page 6 is bank 6.
+    # Page 6 is bank 6. With nes, page 4 is I/O and page 0 work RAM.
     for page, bank, ram, end in ((2, 4, True, 0x1800), (5, 5, False, 0x1000), (6, 6, False, 0x1000)):
-        code, entries = routines(r, page << 13, ram, 0, end)
+        code, entries = routines(r, page << 13, ram, 0, end, nes)
         banks[bank][:len(code)] = code
         calls += entries
     r.shuffle(calls)
     b = bytearray()
-    b += bytes([0x78, 0xD4, 0xD8, 0xA9, 0xFF, 0x53, 0x01, 0xA9, 0xF8, 0x53, 0x02, 0xA2, 0xFF, 0x9A])
-    for page, bank in ((2, 0x80), (3, 0x81), (4, 1), (5, 5), (6, 4)):
+    b += bytes([0x78, 0xD4, 0xD8, 0xA9, 0xFF, 0x53, 0x10 if nes else 0x01,
+                0xA9, 0xF8, 0x53, 0x03 if nes else 0x02, 0xA2, 0xFF, 0x9A])
+    for page, bank in ((2, 0x80), (3, 0x81), (4, 0xFF if nes else 1), (5, 5), (6, 4)):
         b += bytes([0xA9, bank, 0x53, 1 << page])
     b += bytes([0x73, 0x00, 0xC0, 0x00, 0x40, 0x00, 0x20])	# bank 4 to RAM 80
     b += bytes([0x73, 0x00, 0xA0, 0x00, 0x60, 0x00, 0x20])	# data to RAM 81
     b += bytes([0xA9, 6, 0x53, 0x40])
-    b += bytes([0x73, 0x00, 0x80, 0x00, 0x20, 0x00, 0x01])	# zero page
-    b += bytes([0x73, 0x00, 0x81, 0x00, 0x22, 0x00, 0x0E])
-    b += bytes([0xA9, 0x40, 0x8D, 0x00, 0x0C, 0xA9, 1, 0x8D, 0x01, 0x0C, 0x9C, 0x02, 0x14])
+    page = 0xC0 if nes else 0x80
+    b += bytes([0x73, 0x00, page, 0x00, 0x20, 0x00, 0x01])	# zero page
+    b += bytes([0x73, 0x00, page + 1, 0x00, 0x22, 0x00, 0x0E])
+    io = 0x80 * nes
+    b += bytes([0xA9, 0x40, 0x8D, 0x00, io + 0x0C, 0xA9, 1, 0x8D, 0x01, io + 0x0C, 0x9C, 0x02, io + 0x14])
     b += bytes([0x03, 5, 0x13, 0x08, 0x23, 0, 0x58])
     loop = 0xE000 + len(b)
     for i, c in enumerate(calls):
@@ -231,13 +239,13 @@ def card(seed):
     b += bytes([0x4C, *W16(loop)])
     banks[0][:len(b)] = b
     # Interrupts: acknowledge, count
-    irq = bytes([0x48, 0xAD, 0x00, 0x00, 0x8D, 0x03, 0x14, 0xEE, 0xFE, 0x2F, 0x68, 0x40])
+    irq = bytes([0x48, 0xAD, 0x00, io, 0x8D, 0x03, io + 0x14, 0xEE, 0xFE, 0x2F, 0x68, 0x40])
     banks[0][0x1E00:0x1E00+len(irq)] = irq
     # Keep the registers' values in play
     fix = bytes([0x08, 0x48, 0xDA, 0xA2, 0x0F, 0xBD, 0x80, 0xFF, 0x95, 0x80, 0xCA, 0x10, 0xF8,
-                 0xA9, 1, 0x53, 0x10, 0xFA, 0x68, 0x28, 0x60])
+                 *((0xA9, 0xF8, 0x53, 0x01) if nes else (0xA9, 1, 0x53, 0x10)), 0xFA, 0x68, 0x28, 0x60])
     banks[0][0x1F00:0x1F00+len(fix)] = fix
-    banks[0][0x1F80:0x1F90] = b"".join(bytes(W16(p)) for p in POINTERS)
+    banks[0][0x1F80:0x1F90] = b"".join(bytes(W16(p)) for p in (POINTERS_NES if nes else POINTERS))
     # Vectors: IRQ2, IRQ1, timer, NMI, reset
     banks[0][0x1FF6:0x2000] = bytes(W16(0xFE00) * 4 + W16(0xE000))
     return b"".join(banks)

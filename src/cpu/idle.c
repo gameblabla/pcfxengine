@@ -28,6 +28,10 @@ int idle_classify(u16 pc, u16 *counter)
   *counter = 0;
   if(!end || (pc & 0x1FFF) == 0x1FFF) return 0;
   int len = -((s8)end[1] + 2);
+  if(*end == 0x4C) {	/* JMP */
+    if((pc & 0x1FFF) > 0x1FFD) return 0;
+    len = pc - (end[1] | (end[2] << 8));
+  }
   if(len < 0 || len > 22 || (pc & 0x1FFF) < len) return 0;
   u8 *p = end - len;
   int cost = 0, wrote = 0, early = 0, flags = 0;
@@ -101,7 +105,7 @@ int idle_classify(u16 pc, u16 *counter)
   if(p != end || (early & wrote)) return 0;
 
   switch(*end) {
-  case 0x80: cost += 4; break;
+  case 0x80: case 0x4C: cost += 4; break;
   case 0x90: case 0xB0: cost += 4; break;
   case 0xD0: case 0xF0: case 0x10: case 0x30: case 0x50: case 0x70:
     cost += 4; break;

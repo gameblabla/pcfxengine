@@ -11,9 +11,11 @@
  * inside. Side exits refund what they did not run. So interrupts and timer
  * expiry hit the same guest instruction in both cores.
  *
- * Translated code only runs in fast mode with I/O in page 0, work RAM in
- * page 1 and no I/O elsewhere. Otherwise the page tables are hidden from the
- * lookup (jit_update). Work RAM is never translated.
+ * Translated code is specialized for the pages that hold I/O (io_pages) and
+ * for work RAM in page 1, plus page 0 if that is not I/O. It only runs in fast
+ * mode with that layout. Otherwise the page tables are hidden from the lookup
+ * (jit_update). If the guest settles on another layout, jit_poll starts over
+ * with that one. Work RAM is never translated.
  */
 #include "top.h"
 #include "low.h"
@@ -78,6 +80,17 @@ static void update_page(int page)
 }
 
 static u8 mode_ok;
+static u8 io_pages = 1;	/* one bit per page, as assumed by translated code */
+
+/* The I/O pages now, or -1 if translated code cannot run at all. */
+static int layout(void)
+{
+  if(!g_cpu.speed || g_mprmap_val[1] != 0xF8) return -1;
+  if(g_mprmap_val[0] != 0xFF && g_mprmap_val[0] != 0xF8) return -1;
+  int io = 0;
+  for(int i = 0; i < 8; ++i) io |= (g_mprmap_val[i] == 0xFF) << i;
+  return io;
+}
 
 static void update_table(int i)
 {
@@ -89,9 +102,7 @@ static void update_table(int i)
 /* Point the lookup at the tables of the mapped banks, if code may run. */
 static void update_tables(void)
 {
-  int ok = g_cpu.speed && g_mprmap_val[0] == 0xFF && g_mprmap_val[1] == 0xF8;
-  for(int i = 2; i < 8; ++i) ok &= g_mprmap_val[i] != 0xFF;
-  mode_ok = ok;
+  mode_ok = layout() == io_pages;
   for(int i = 0; i < 8; ++i) update_table(i);
 }
 
@@ -99,7 +110,7 @@ static void update_tables(void)
 void jit_update(int page)
 {
   if(page >= 0) update_page(page);
-  if(page >= 2 && mode_ok && g_mprmap_val[page] != 0xFF) update_table(page);
+  if(page >= 2 && mode_ok && (g_mprmap_val[page] == 0xFF) == (io_pages >> page & 1)) update_table(page);
   else update_tables();
 }
 
@@ -127,8 +138,23 @@ void jit_init(void)
   jit_flush();
 }
 
+/* Called between runs of the core, about twice per frame. Interrupt handlers
+ * may map I/O for a moment, so wait until a new layout has lasted. */
+void jit_poll(void)
+{
+  static int last;
+  static int seen;
+  int now = layout();
+  if(now < 0 || now == io_pages || now != last) seen = 0;
+  last = now;
+  if(now < 0 || now == io_pages || ++seen < 8) return;
+  io_pages = now;
+  jit_flush();
+}
+
 void jit_reset(void)
 {
+  io_pages = 1;
   jit_flush();
   for(int i = 0; i < 8; ++i) update_page(i);
   update_tables();
@@ -281,11 +307,19 @@ static Ins ins[MAXINS + 1];
 
 static int is_branch(int k) { return (k >= BPL && k <= BEQ) || k == BBR || k == BBS; }
 
+static int is_io(u16 a) { return io_pages >> (a >> 13) & 1; }
+
+/* Host address of a guest address in work RAM, or 0 if it is elsewhere */
+static int work_ram(u16 a)
+{
+  return a >> 13 == 1 || (a < 0x2000 && !is_io(a)) ? 0x2000 | a : 0;
+}
+
 /* Can the translator reach this absolute I/O address? The rest depends on
  * the exact time, may change what an event would do, or is C code. */
 static int io_ok(const Ins *i)
 {
-  u16 a = i->arg;
+  u16 a = i->arg & 0x1FFF;
   if(i->kind == TSB || i->kind == TRB || (i->kind >= ASL && i->kind <= INC)) return 0;
   if(a < 0xC00) return 1;
   if(a >= 0x1000 && a < 0x1400) return 1;
@@ -298,12 +332,12 @@ static int io_ok(const Ins *i)
 static int translatable(const Ins *i)
 {
   if(i->kind == BAD) return 0;
-  if(i->mode == AB && i->arg < 0x2000 && i->kind != JSR && i->kind != JMP && i->kind != JMI)
+  if(i->mode == AB && is_io(i->arg) && i->kind != JSR && i->kind != JMP && i->kind != JMI)
     return io_ok(i);
-  if(i->mode == IMAB && i->arg < 0x2000) return 0;
-  if(i->kind == JMI && i->mode == AB && i->arg < 0x2000) return 0;
+  if(i->mode == IMAB && is_io(i->arg)) return 0;
+  if(i->kind == JMI && i->mode == AB && is_io(i->arg)) return 0;
   if(i->mode == ABX && i->kind >= ASL && i->kind <= INC)
-    return i->arg >= 0x2000 && (i->arg & 0x1FFF) <= 0x1F00;
+    return !is_io(i->arg) && (i->arg & 0x1FFF) <= 0x1F00;
   return 1;
 }
 
@@ -576,7 +610,7 @@ static void io_read(u16 a)
 {
   static u8 (*const handler[])(u16) = {vdc_io_r, vce_io_r, psg_io_r, tmr_io_r, ioprt_io_r, intctrl_io_r};
   li(a & 0x3FF, 6);
-  jump(JAL, handler[a >> 10]);
+  jump(JAL, handler[(a & 0x1FFF) >> 10]);
 }
 
 /* Operand -> r10 with junk above bit 7: the sign for memory. If ext8 is set
@@ -586,7 +620,7 @@ static int hoistable(const Ins *i)
 {
   if(i->kind == STA || i->kind == STX || i->kind == STY || i->kind == STZ
      || i->kind == JSR || i->kind == JMP || i->kind == JMI) return 0;
-  return i->mode == ZP || i->mode == ZPREL || i->mode == IMZP || (i->mode == AB && i->arg >> 13 == 1);
+  return i->mode == ZP || i->mode == ZPREL || i->mode == IMZP || (i->mode == AB && work_ram(i->arg));
 }
 
 static void load(const Ins *i)
@@ -609,8 +643,8 @@ static void load(const Ins *i)
     r3(LDB, 0x2000, idx, 10);
     return;
   case AB: case IMAB:
-    if(a < 0x2000) io_read(a);
-    else if(a < 0x4000) r3(LDB, a, 0, 10);
+    if(is_io(a)) io_read(a);
+    else if(work_ram(a)) r3(LDB, work_ram(a), 0, 10);
     else if(a >> 13 == block_page) {
       u32 h = (u32)block_code + (a & 0x1FFF);
       r3(MOVHI, (h + 0x8000) >> 16, 0, 11);
@@ -622,8 +656,8 @@ static void load(const Ins *i)
     return;
   case ABY: idx = Y;
   case ABX: case IMABX:
-    if(a < 0x2000 || !PAGE_OK(a)) break;
-    if(a < 0x4000) r3(LDB, a, idx, 10);
+    if(is_io(a) || !PAGE_OK(a)) break;
+    if(work_ram(a)) r3(LDB, work_ram(a), idx, 10);
     else if(a >> 13 == block_page) {
       u32 h = (u32)block_code + (a & 0x1FFF);
       r3(MOVHI, (h + 0x8000) >> 16, idx, 11);
@@ -679,7 +713,8 @@ static void store(const Ins *i, int reg)
     r3(STB, 0x2000, idx, reg);
     return;
   case AB:
-    if(a < 0x2000) {
+    if(is_io(a)) {
+      a &= 0x1FFF;
       if(a < 0x400) {
         static void (*const vdc[])(void) = {vdc_w_sel, NULL, vdc_w_lo, vdc_w_hi};
         if(!vdc[a & 3]) return;
@@ -698,7 +733,7 @@ static void store(const Ins *i, int reg)
       }
       return;
     }
-    if(a < 0x4000) r3(STB, a, 0, reg);
+    if(work_ram(a)) r3(STB, work_ram(a), 0, reg);
     else if(!ram_exists) {
       r3(LDW, jslot(JWR, a), 0, 11);
       r3(STB, a, 11, reg);
@@ -706,8 +741,8 @@ static void store(const Ins *i, int reg)
     return;
   case ABY: idx = Y;
   case ABX:
-    if(a < 0x2000 || !PAGE_OK(a)) break;
-    if(a < 0x4000) r3(STB, a, idx, reg);
+    if(is_io(a) || !PAGE_OK(a)) break;
+    if(work_ram(a)) r3(STB, work_ram(a), idx, reg);
     else if(!ram_exists) {
       r3(LDW, jslot(JWR, a), 0, 11);
       r2(ADD, idx, 11);
@@ -756,8 +791,8 @@ static int far_store(const Ins *i)
 {
   switch(i->mode) {
   case ZP: case ZPX: case ZPY: return 0;
-  case AB: return i->arg >= 0x4000;
-  case ABX: case ABY: return !(i->arg >= 0x2000 && i->arg < 0x4000 && PAGE_OK(i->arg));
+  case AB: return !is_io(i->arg) && !work_ram(i->arg);
+  case ABX: case ABY: return !(work_ram(i->arg) && PAGE_OK(i->arg));
   }
   return 1;
 }
@@ -1175,6 +1210,7 @@ static int decode(u16 pc, int *end)
     if(i->mode == IMZP || i->mode == IMZPX) i->arg = block_code[ofs + 2];
     if(i->mode == IMAB || i->mode == IMABX) i->arg = block_code[ofs + 2] | (block_code[ofs + 3] << 8);
     if(i->mode == REL || i->mode == ZPREL) i->target = pc + len + (s8)block_code[ofs + len - 1];
+    if(i->kind == JMP) i->target = i->arg;
     if(!translatable(i)) {
       *end = END_INTERP;
       break;
@@ -1254,7 +1290,7 @@ static void emit_block(int n, int end)
   if(end == END_LOOP) {
     block_cost += 2;	/* expect to loop */
     idle = idle_loop(last);
-  } else if(last->kind == BRA) idle = idle_loop(last);
+  } else if(last->kind == BRA || (last->kind == JMP && last->arg <= last->pc)) idle = idle_loop(last);
 
   fl.nz = NZ;
   fl.form = MIXED;
@@ -1265,7 +1301,7 @@ static void emit_block(int n, int end)
   addi(-block_cost, LEFT);
   /* A load fits between the subtraction and its test for free. */
   if(hoistable(ins)) {
-    r3(LDB, ins->mode == AB ? ins->arg : 0x2000 + ins->arg, 0, 10);
+    r3(LDB, ins->mode == AB ? work_ram(ins->arg) : 0x2000 + ins->arg, 0, 10);
     hoisted = 1;
   }
   branch_stub(CC_LE, ST_BAIL, block_pc, block_cost);
@@ -1313,7 +1349,10 @@ static void emit_block(int n, int end)
         jump(JAL, rt_push16);
         leave(i->kind == BSR ? i->target : i->arg, 0);
         break;
-      case JMP: leave(i->arg, 0); break;
+      case JMP:
+        if(idle) emit_idle(i->pc, i->target);
+        else leave(i->arg, 0);
+        break;
       case JMI: address(i); jump(JAL, rt_jmpi); break;
       case RTS: jump(JR, rt_rts); break;
       case RTI: jump(JR, rt_rti); break;
@@ -1327,7 +1366,7 @@ static void emit_block(int n, int end)
         put16(next);
         break;
       case TAM:
-        if(!(i->arg & 3) && i->arg && !(i->arg & (i->arg - 1))) {
+        if(!(i->arg & (3 | io_pages)) && i->arg && !(i->arg & (i->arg - 1))) {
           int page = 2;
           while(!(i->arg >> page & 1)) ++page;
           jump(JAL, rt_tam1);

@@ -79,6 +79,7 @@ s32 idle_skip(s32 left, u32 pc, u32 p);
 void jit_init(void);
 void jit_reset(void);
 void jit_update(int page);
+void jit_poll(void);
 /* Push a byte */
 void cpu_push(u8 v);
 /* Pop a byte */

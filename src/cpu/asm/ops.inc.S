@@ -414,8 +414,13 @@ cpuop_jmp_abind: /* 0x6C */
 	ARD_ABIND(OP_JMP)
 	jr	jump_end_T
 cpuop_jmp_abadr: /* 0x4C */
-	ARD_ABADR(OP_JMP)
-	jr	jump_end_T
+	ADDR_AB
+	mov	ERG_PC, r12
+	sub	ERG_ADR, r12
+	addi	-3, ERG_PC, r11		/* address of the jump */
+	mov	ERG_ADR, ERG_PC
+	add	-1, r12			/* as if it had two bytes */
+	jr	jump_back
 
 /**** jsr ****/
 cpuop_jsr_abadr: /* 0x20 */
@@ -974,6 +979,7 @@ branch_to:
 	andi	0xFFFF, ERG_PARAM, ERG_PARAM
 	addi	-2, ERG_PC, r11		/* address of the branch */
 	mov	ERG_PARAM, ERG_PC
+jump_back:
 	/* Short backward branches may close a wait loop. */
 	cmp	2, r12
 	blt	9f
