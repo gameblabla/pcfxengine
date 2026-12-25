@@ -174,6 +174,9 @@ s32 idle_spend(s32 left, s32 cost, u32 counter, u32 p)
   if(g_cpu.frame_left <= 0) return left;
 #endif
 
+  /* An event is due already. Rounding would turn 1 - cost into 1 again, and with that
+   * the loop would never end. */
+  if(left <= 0) return left;
   if(!counter) return left - (left - 1) / cost * cost;
   return idle_count(left, cost, counter, 0);
 }
