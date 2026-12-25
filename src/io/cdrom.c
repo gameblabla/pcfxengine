@@ -316,9 +316,47 @@ static u32 available(u32 queued)
   return remaining - queued > BLOCK ? BLOCK : remaining - queued;
 }
 
-/* Convert the second block a slice per poll. In one go it would hold up the
- * guest for most of a frame. */
-static u32 slice_done, slice_end;
+/* Blocks are converted a slice per poll, and playback starts after the first
+ * slice. A whole block takes most of a frame, which held up both the sample and
+ * the guest. A slice lasts two frames, and there are about two polls in each. */
+static u32 slice_done, slice_end;	/* in the block that is being converted, or 0 */
+static int filling_head;
+
+/* Reading the flags of KING clears them. */
+static u16 king_status;
+static void read_status(void)
+{
+  out16(0x600, 0x53);
+  king_status |= in16(0x604);
+}
+
+/* Multiples of 32 bytes end on a whole KING word at any rate. */
+static u32 slice_size(void) { return (512 / divisor + 31) & ~31; }
+
+static void append_slice(void)
+{
+  u32 n = slice_end - slice_done, size = slice_size();
+  if (n > size)
+    n = size;
+  struct converter before = codec;
+  king_set_kram_write(next_word, 1);
+  u32 words = convert(&codec, samples, read_addr + (filling_head ? 0 : head) + slice_done, n,
+                      divisor, rate);
+  read_status();
+  if (king_status & 1) {	/* too late, it has stopped. sample_poll starts over. */
+    codec = before;
+    return;
+  }
+  next_word += words;
+  slice_done += n;
+  king_write(0x59, next_word - 1);
+  if (slice_done == slice_end) {
+    if (!filling_head)
+      tail = slice_end;
+    slice_end = 0;
+    filling_head = 0;
+  }
+}
 
 static void append_samples(void)
 {
@@ -332,18 +370,7 @@ static void append_samples(void)
     before_tail = codec;
     king_write(0x5a, next_word >> 6);
   }
-  u32 n = slice_end - slice_done;
-  if (n > 256)
-    n = 256;
-  king_set_kram_write(next_word, 1);
-  next_word += convert(&codec, samples, read_addr + head + slice_done, n,
-                       divisor, rate);
-  slice_done += n;
-  if (slice_done == slice_end) {
-    tail = slice_end;
-    slice_end = 0;
-    king_write(0x59, next_word - 1);
-  }
+  append_slice();
 }
 
 static void start_queue(void)
@@ -351,18 +378,18 @@ static void start_queue(void)
   divisor = 16 - (port[14] & 15);
   rate = divisor >= 8 ? 3 : divisor >= 4 ? 2 : divisor >= 2 ? 1 : 0;
   head = available(0);
-  tail = slice_end = 0;
-  king_set_kram_write(BASE, 1);
-  next_word = BASE + convert(&codec, samples, read_addr, head, divisor, rate);
+  tail = slice_done = 0;
+  slice_end = head;
+  filling_head = 1;
+  next_word = BASE;
   king_write(0x51, 0);
   king_write(0x58, BASE >> 8);
-  king_write(0x59, next_word - 1);
   king_write(0x5a, 0);
-  out16(0x600, 0x53);
-  in16(0x604);
+  read_status();
+  king_status = 0;
+  append_slice();
   adpcm_set_control(rate, 1, 0, 0, 1);
   king_write(0x50, 1 | (rate << 2));
-  append_samples();
 }
 
 static void retire_samples(u32 n)
@@ -409,28 +436,29 @@ static void sample_poll(void)
 {
   if (!(port[12] & 8))
     return;
-  out16(0x600, 0x53);
-  u16 status = in16(0x604);
-  if (!(status & 3)) {
-    if (slice_end)
-      append_samples();
-    return;
-  }
-  /* KING got to the second block already. */
-  if (status & 2)
-    while (slice_end)
-      append_samples();
-  if ((status & 2) && tail) {
+  read_status();
+  u16 status = king_status;
+  king_status = 0;
+  if ((status & 2) && !filling_head && (tail || slice_end)) {
+    /* KING got to the second block. If that is not complete, it becomes the
+     * first one and goes on filling. */
     retire_samples(head);
-    head = tail;
-    tail = 0;
+    if (tail) {
+      head = tail;
+      tail = 0;
+    } else {
+      head = slice_end;
+      filling_head = 1;
+    }
     if (!(port[12] & 8))
       return;
   }
   if (status & 1) {
-    /* END without INTERMEDIATE means KING stopped before the extension. */
-    if (tail || slice_end)
-      codec = before_tail;
+    if (tail || (slice_end && !filling_head))
+      codec = before_tail;	/* END without INTERMEDIATE: it stopped before the second block */
+    else if (slice_end)
+      head = slice_done;	/* KING was faster than the conversion */
+    slice_end = 0;
     retire_samples(head);
     if (port[12] & 8)
       start_queue();

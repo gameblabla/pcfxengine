@@ -123,7 +123,7 @@ static void event(int flags)
   regs[0x53] = flags;
   cd_poll();
   /* Let it convert the rest of the next block. */
-  for (int i = 0; i < 4; ++i)
+  for (int i = 0; i < 70; ++i)
     cd_poll();
 }
 
@@ -303,6 +303,15 @@ int main(void)
     remaining = 3073;
     read_addr = 65535;
     write_port(13, 0x60);
+    /* It starts to play after a slice of two frames at most, and the end
+     * address never passes what has been converted. */
+    assert(cursor - BASE == (slice_done * d / 2 >> rate) && slice_done <= 512);
+    assert((regs[0x50] & 1) && regs[0x59] == cursor - 1 && slice_done * d >= 512);
+    while (filling_head) {
+      cd_poll();
+      assert(regs[0x59] == cursor - 1);
+    }
+    assert(cursor - BASE == (512u * d >> rate));
     event(0);
     assert(cursor - BASE == (1024u * d >> rate));
     if (d == 1)

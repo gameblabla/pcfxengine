@@ -21,6 +21,9 @@
 #define LOW_KICK	0x1132	/* an IRQ arrived where the countdown was not live */
 #define LOW_PAD_VALID	0x1133	/* pad already read this frame */
 #define LOW_RUN		0x1134	/* inside cpu_run */
+#define LOW_RP_LATE	0x1135	/* the display is about to reach the first split */
+#define LOW_RP_TOP	0x1136	/* lines from the VBlank to that warning, less its RCR */
+#define LOW_RP_SKEW	0x1138	/* cycles that raster interrupts are ahead of the guest frame */
 #define LOW_VDC		0x1140	/* flags, register, increment, then 32 registers */
 #define LOW_VCE_ADR	0x1190
 #define LOW_IDLE_NEG	0x1200	/* 64 branches known not to be wait loops */
@@ -50,6 +53,11 @@
 #define LOW_JIT_CLASS	0x4800	/* 256 bytes */
 #define LOW_JIT_INFO	0x4900	/* 256 * 8 bytes */
 #define LOW_JIT_INS	0x5100	/* (MAXINS + 1) * 16 bytes */
+
+/* Lines between the warning in LOW_RP_LATE and the split */
+#ifndef RASTER_LEAD
+#define RASTER_LEAD 32
+#endif
 
 #ifndef __ASSEMBLER__
 #define LOW8(a) (*(volatile u8*)(a))

@@ -48,8 +48,13 @@ handler has a native version, `jit_lines` in `jit.c`. If the guest was in a wait
 the interrupts of all lines up to the next event of another kind at once, and
 `vdc_line_run` records their splits. This takes the title from 22% to full speed.
 
-In Valis stage 1 the status bar is drawn 16 lines too low in about 1% of
-frames. The cause is not known.
+A guest that is late changes VRAM long before it gets to its raster interrupts, so the
+old splits were shown over the new VRAM. In Valis stage 1 the status bar jumped by 16 lines or dots
+for a frame, in about 1% of them. So the timer of the PC-FX warns `RASTER_LEAD` lines before the display
+gets to the first split. If the guest is further away than that, it gets its raster
+interrupt right then, as on a PC Engine. `LOW_RP_SKEW` holds how far its raster clock is ahead of its frame
+from then on. A late frame that would start just before the split waits until the display
+has passed it. Six random fights of 1500 frames went from about 75 broken frames to 5.
 
 ## Border color
 
@@ -145,7 +150,9 @@ transfers are synchronous, so busy bits and IRQ timing are approximate.
 
 During playback the V810 decodes high-nibble-first MSM5205 samples,
 interpolates to a supported SoundBox rate and encodes low-nibble-first
-KING words. All 16 divisors retain their relative speeds. The PC-FX
+KING words. Playback starts after the first slice, which lasts two frames, and the rest follows
+in slices while it plays. Converting a block of 1 KiB first took up to 0.8 frames, which delayed
+the sample and the game. All 16 divisors retain their relative speeds. The PC-FX
 base clock is about 2% slower and re-encoding is lossy. Channel 0 uses
 KRAM words 0x20000–0x3FFFF, separate from the SCSI scratch area.
 KING reports block boundaries and stops at the last uploaded word if
@@ -357,7 +364,10 @@ the reasoning behind the design. What was built differs in a few points:
   the routines they call in `vdc.S`.
 
 Translating is a large part of the time at scene changes, so its cost matters
-too. The tables and state of the translator are in low RAM (see `low.h`), and
+too. A block takes about 1 ms, and a game that did something for the first time could stand still for two
+frames. `jit_ahead` translates where existing blocks lead while the guest waits for its
+VBlank, which halves the time lost. Translating fewer blocks per frame instead makes it worse, since
+the interpreter then runs the loops among them. The tables and state of the translator are in low RAM (see `low.h`), and
 only the instruction cache entry at the start of a new block is cleared.
 
 Where a block lands in the instruction cache changes the speed by a percent or

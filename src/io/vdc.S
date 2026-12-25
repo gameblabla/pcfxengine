@@ -10,6 +10,9 @@
 
 #define LVL_7UPEMU 12
 #define VDC_BASE 0x400
+#define LVL_TIMER 9
+#define TIMER_CONTROL 0xF00
+#define TIMER_PERIOD 0xF80
 
 	.global	_vdc_init
 	.global	_vdc_reset
@@ -44,6 +47,18 @@ _kick_ranges:
 	.long	_jit_cache, _jit_cache_end
 #endif
 	.long	0
+
+/* The PC-FX timer: the display is RASTER_LEAD lines before the first split. */
+_vdc_late_handler:
+	addi	-16, sp, sp
+	st.w	r10, 0[sp]
+	st.w	r11, 4[sp]
+	st.w	r12, 8[sp]
+	st.w	r13, 12[sp]
+	out.h	r0, TIMER_CONTROL[r0]
+	mov	1, r10
+	st.b	r10, LOW_RP_LATE[r0]
+	jr	irq_kick
 
 _vdc_irq_handler:
 	addi	-16, sp, sp
@@ -153,7 +168,26 @@ _vdc_irq_handler:
 	st.b	r0, LOW_RP_READY[r0]
 2:	st.w	r11, LOW_RP_NEXT[r0]
 	st.b	r0, LOW_RP_STARTED[r0]
-	ld.h	2[r11], r12
+	/* Have the timer warn a guest that is late for the first split. Its
+	 * ticks are 15 clocks, 91 to a line, so it comes a little early. */
+	st.b	r0, LOW_RP_LATE[r0]
+	out.h	r0, TIMER_CONTROL[r0]
+	ld.h	8[r11], r12
+	ld.h	LOW_RP_TOP[r0], r13
+	addi	-0x3FF, r12, r0
+	be	2f
+	add	r13, r12
+	ble	2f
+	shl	3, r12		/* times 88. MUL would change r30. */
+	mov	r12, r13
+	shl	1, r13
+	add	r13, r12
+	shl	2, r13
+	add	r13, r12
+	out.h	r12, TIMER_PERIOD[r0]
+	mov	3, r12
+	out.h	r12, TIMER_CONTROL[r0]
+2:	ld.h	2[r11], r12
 	st.h	r12, LOW_RP_DISP[r0]
 	ld.h	REGBUF+10[r0], r13
 	andi	0xFF33, r13, r13
@@ -197,6 +231,7 @@ _vdc_irq_handler:
 	ld.b	FLAGS[r0], r12
 	or	r12, r10
 	st.b	r10, FLAGS[r0]
+irq_kick:
 5:
 	/* Make the guest notice at its next instruction or block. If the
 	 * countdown is live in r20, end the span here: SPAN - r20, the time
@@ -254,6 +289,12 @@ _vdc_init:
 	movea	lo(_vdc_irq_handler), r7, r7
 	jal	_irq_set_raw_handler
 	mov	LVL_7UPEMU, r6
+	jal	_irq_level_enable
+	movhi	hi(_vdc_late_handler), r0, r7
+	mov	LVL_TIMER, r6
+	movea	lo(_vdc_late_handler), r7, r7
+	jal	_irq_set_raw_handler
+	mov	LVL_TIMER, r6
 	jal	_irq_level_enable
 #endif
 

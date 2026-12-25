@@ -22,6 +22,10 @@
 #define LATCH 92
 #define NEVER 0x40000000
 
+/* The guest frame counts cycles, but its raster clock may be ahead: see LOW_RP_LATE */
+#define SKEW (*(volatile s32*)LOW_RP_SKEW)
+#define POS (FRAME - g_cpu.frame_left + SKEW)
+
 #define DISP 0x00C0
 #define NO_BYR 0x8000
 #define END 0x3FF	/* never matches the line counter */
@@ -113,6 +117,9 @@ void vdc_line_reset(void)
   RP_DISP = 0;
   rec = splits[2];
   count = 1;
+  SKEW = 0;
+  *(volatile s16*)LOW_RP_TOP = 0;
+  LOW8(LOW_RP_LATE) = 0;
   g_cpu.raster_left = NEVER;
   write_cr();
   out16(VDC_PORT, 6);
@@ -159,7 +166,9 @@ void vdc_frame_start(void)
   if(RP_LIVE[1].rcr == END) RP_LIVE[0] = rec[0];
   /* VSW + VDS, both of which count from zero, after the start of VSYNC. */
   *(volatile s16*)LOW_RP_BASE = (vdc_regbuf[12] & 0x1F) + 1 + (vdc_regbuf[12] >> 8) + 2 - 0x40;
-  schedule(FRAME - g_cpu.frame_left);
+  *(volatile s16*)LOW_RP_TOP = top() - RCR_OF(0) - RASTER_LEAD;
+  SKEW = 0;
+  schedule(POS);
 }
 
 /* The guest wrote register reg (5 to 8) with left cycles on its countdown,
@@ -178,7 +187,7 @@ int vdc_line_write(int reg, s32 left, s32 late)
     rcr_now = vdc_regbuf[6];
   } else if(over || !count || (reg == 7 && rec[count-1].bxr == vdc_regbuf[7])) return 0;
   s32 elapsed = g_cpu.span - left;
-  s32 pos = FRAME - g_cpu.frame_left + elapsed - late;
+  s32 pos = POS + elapsed - late;
   s32 cut = 0;
 
   if(reg == 6 || reg == 5) {
@@ -267,7 +276,7 @@ int vdc_line_write(int reg, s32 left, s32 late)
 int vdc_line_run(s32 elapsed, int rcr, int want, const u8 *table, volatile u8 *index, int size, int base)
 {
   typedef u32 __attribute__((may_alias)) Word;
-  s32 n = FRAME - g_cpu.frame_left + elapsed - ((top() - 1) * LINE + RASTER_PHASE + LATCH);
+  s32 n = POS + elapsed - ((top() - 1) * LINE + RASTER_PHASE + LATCH);
   if(g_cpu.frame_left <= 0 || !count || n < 0 || rcr < 0x40) return 0;
   n = n / LINE + 1;
   Split *s = &rec[count-1];

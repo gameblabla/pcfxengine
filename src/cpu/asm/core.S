@@ -306,6 +306,31 @@ cpu_event:
 	movhi	0x4000, r0, r13		/* once per frame */
 1:	st.w	r13, CPU_RASTER[ERG_CPU]
 event_frame:	/* r10 = elapsed cycles */
+	/* The display gets to the next split before the guest does. Interrupt the guest
+	 * now, as a PC Engine would. Its frame goes on where it was. */
+	ld.b	LOW_RP_LATE[r0], r12
+	cmp	0, r12
+	be	1f
+	st.b	r0, LOW_RP_LATE[r0]
+	ld.w	CPU_RASTER[ERG_CPU], r13
+	movea	RASTER_LEAD*455, r0, r12
+	cmp	r12, r13
+	ble	1f		/* on time */
+	movhi	2, r0, r12
+	cmp	r12, r13
+	bge	1f		/* none to come */
+	ld.w	LOW_RP_SKEW[r0], r12
+	add	r13, r12
+	st.w	r12, LOW_RP_SKEW[r0]
+	movhi	0x4000, r0, r13
+	st.w	r13, CPU_RASTER[ERG_CPU]
+	ld.b	LOW_VDC[r0], r12
+	ori	4, r12, r12
+	st.b	r12, LOW_VDC[r0]
+	ld.b	17[ERG_CPU], r12
+	ori	2, r12, r12
+	st.b	r12, 17[ERG_CPU]
+1:
 	mov	0, r15		/* 1 = a frame starts, -1 = it ends */
 	/* Guest frame pacing. The 7up handler restarts the frame when it
 	 * delivers a VBlank to a guest that already ran a whole frame. */
@@ -331,6 +356,22 @@ event_frame:	/* r10 = elapsed cycles */
 	ld.b	CPU_VBLANK_LATCHED[ERG_CPU], r12
 	cmp	0, r12
 	be	2f
+	/* A late frame would change VRAM right above the first split and only
+	 * get to the split when it is too late. Let the display pass it first. */
+	ld.w	LOW_RP_LIVE[r0], r12
+	in.h	0x300[r0], r11
+	ld.h	8[r12], r12
+	shl	18, r11
+	shr	23, r11
+	sub	r11, r12
+	ld.h	LOW_RP_BASE[r0], r11
+	add	r11, r12		/* lines up to it */
+	ble	6f
+	addi	-(RASTER_LEAD+16), r12, r0
+	bge	6f
+	movea	4*455, r0, r13
+	br	3f
+6:
 	st.b	r0, CPU_VBLANK_LATCHED[ERG_CPU]
 	ld.w	CPU_FRAMES[ERG_CPU], r12
 	add	1, r12

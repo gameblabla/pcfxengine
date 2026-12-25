@@ -664,6 +664,28 @@ static int entry_of(u16 pc)
   return linkable(page) && JTAB[page] > 2 ? *(s16*)(JTAB[page] + pc * 2) : 0;
 }
 
+/* New code comes in bursts, for example the first time a game shows an enemy, and a
+ * block takes about 16 lines of the display to translate. So note where blocks
+ * lead that do not exist yet, for jit_ahead. */
+#ifndef JIT_AHEAD
+#define JIT_AHEAD (DET || PCE_CD_MEMORY == 2 ? 0 : 256)	/* a power of 2 */
+#endif
+#if JIT_AHEAD
+static struct { u16 pc, bank; } coming[JIT_AHEAD];
+static u32 coming_in, coming_out;
+
+static void comes(u16 pc)
+{
+  int page = pc >> 13;
+  if(!linkable(page) || entry_of(pc)) return;
+  coming[coming_in % JIT_AHEAD].pc = pc;
+  coming[coming_in % JIT_AHEAD].bank = g_mprmap_val[page];
+  if(++coming_in - coming_out > JIT_AHEAD) ++coming_out;	/* forget the oldest */
+}
+#else
+#define comes(pc)
+#endif
+
 /* Leave to guest address pc with canonical flags. */
 static void leave(u16 pc, int refund)
 {
@@ -678,6 +700,7 @@ static void leave(u16 pc, int refund)
   else {
     jump(JAL, rt_exit);
     put16(pc);
+    comes(pc);
   }
 }
 
@@ -2662,6 +2685,7 @@ static void emit_block(int n, int end)
         li(next - 1, 10);
         jump(JAL, rt_push16);
         leave(i->kind == BSR ? i->target : i->arg, 0);
+        comes(next);
         break;
       case JMP:
         if(idle) emit_idle(i->pc, i->target);
@@ -2871,6 +2895,36 @@ static u32 translate(u16 pc, u32 tab)
   clear_icache_at(start);
   return (u32)(jit_cache + *e * 4);
 }
+
+#if JIT_AHEAD
+/* The guest waits for its VBlank: translate what it may need next, as long as no
+ * block can take past it. */
+void jit_ahead(void)
+{
+  extern u16 vdc_regbuf[];
+  int end = *(volatile s16*)LOW_RP_BASE + 0x40 + (vdc_regbuf[13] & 0x1FF);
+  if(!mode_ok) return;
+  for(u32 n = coming_in - coming_out; n && g_cpu.frame_ready; --n) {
+    int left = end - (in16(0x300) >> 5 & 0x1FF);
+    if(left < 0) left += 263;
+    if(left < 48 || (u32)cache_pos > (u32)jit_cache + JIT_CACHE_SIZE - 0x4000) return;
+    u32 i = coming_out++ % JIT_AHEAD;
+    u16 pc = coming[i].pc;
+    u32 tab = JTAB[pc >> 13];
+    if(g_mprmap_val[pc >> 13] != coming[i].bank) {	/* later */
+      coming[coming_in % JIT_AHEAD] = coming[i];
+      ++coming_in;
+      continue;
+    }
+    if(tab <= 2 || *(s16*)(tab + pc * 2) > 0 || *(s16*)(tab + pc * 2) == -9) continue;
+    budget_frame = g_cpu.frames;
+    budget = 1;
+    translate(pc, tab);
+  }
+}
+#else
+void jit_ahead(void) {}
+#endif
 
 /* ---- wait loops with calls ---- */
 

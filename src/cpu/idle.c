@@ -158,6 +158,9 @@ s32 idle_spend(s32 left, s32 cost, u32 counter, u32 p)
    * catches up, so its timer keeps time with the picture. */
   if(g_cpu.frame_left <= 0 && g_cpu.frame_ready && !(p & PFLG_I) && !(g_cpu.irq_mask & 2)
      && vdc_vblank_enabled()) {
+#if JIT
+    jit_ahead();
+#endif
     cpu_wait_irq();
     g_cpu.span -= left;
     return 0;
