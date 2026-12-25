@@ -358,7 +358,12 @@ _vdc_hot:
  * _rt_ld takes the guest address in r10, sign-extended to 32 bits (up to 255
  * past $7FFF is fine). All return the byte in r10, zero-extended, with the
  * host Z flag, and clobber r11 (I/O: r1, r6-r19). */
-	.global	_rt_ldiy, _rt_ldind, _rt_ld, _rt_ldy
+	.global	_rt_ldiy, _rt_ldind, _rt_ld, _rt_ldy, _rt_ldwy
+/* (zp),Y with the pointer in the middle of the word in r10 */
+_rt_ldwy:
+	shl	8, r10
+	sar	16, r10
+	br	_rt_ldy
 _rt_ldind:
 	ld.b	1[r12], r10
 	ld.b	0[r12], r11

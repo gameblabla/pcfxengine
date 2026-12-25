@@ -141,6 +141,58 @@ class Gen:
             self.emit(0xE3, *W16((0x0300 if self.nes else 0x2300) + r.randrange(0x80)), *W16(0x8000 * self.nes + 2), r.choice((2, 2, 4)), 0)
         else: self.emit(r.choice((0xB4, 0xB6, 0x34)), r.randrange(256))
 
+    def pair(self):
+        """16-bit arithmetic a byte at a time, which the translator fuses. Now
+        and then the bytes are not next to each other or overlap."""
+        r = self.r
+        work = 0x0000 if self.nes else 0x2000
+
+        def at(op, a):  # zero page or absolute, $0D is the absolute $05
+            if a < 0x100 and r.random() < .7:
+                self.emit(op & 0xF7 if op & 15 != 0x0C else 0x64, a)
+            else:
+                self.emit(op, *W16(work | a))
+
+        def place():
+            a = r.choice((r.randrange(0x7E), 0x300 + r.randrange(0x7E)))
+            return a, a + (1 if r.random() < .95 else 2)
+
+        a, b, d = place(), place(), place()
+        if r.random() < .4: d = a
+        elif r.random() < .1: d = a[1], a[1] + 1
+        k = r.randrange(8)
+        if k < 4:
+            op, imm = r.choice(((0x6D, 0x69), (0xED, 0xE9)))
+            carry = r.choice((0x18, 0x38, 0x18 if op == 0x6D else 0x38))
+            order = r.randrange(5)
+            if order < 2: self.emit(carry)
+            use = r.random() < .6
+            for n in range(2):
+                at(0xAD, a[n])
+                if order in (2, 3) and not n: self.emit(carry)
+                if use: self.emit(imm, r.choice((0, 1, 2, 0x7F, 0x80, 0xFE, 0xFF, r.randrange(256))))
+                else: at(op, b[n])
+                at(0x8D, d[n])
+        elif k == 4:
+            for n in range(2):
+                at(0xAD, a[n])
+                at(0x8D, d[n])
+        elif k == 5:
+            for n in range(2):
+                self.emit(0xA9, r.randrange(256))
+                at(0x8D, d[n])
+        elif k == 6:
+            for n in r.choice(((0, 1), (1, 0))):
+                if d[n] < 0x100: self.emit(0x64, d[n])
+                else: self.emit(0x9C, *W16(work | d[n]))
+        else:
+            left = r.random() < .5
+            for first in r.choice(((1,), (0,), (1, 1), (1, 1, 1), (1, 0, 0))):
+                op = (0x0E if first else 0x2E) if left else (0x4E if first else 0x6E)
+                at(op, a[not left])
+                at(0x2E if left else 0x6E, a[left])
+        self.emit(*r.choice(((), (), (0x90, 0), (0xF0, 0), (0x30, 0), (0x50, 0), (0x85, 0x7F), (0x08, 0x68))))
+
     def patch(self):
         """Overwrite an operand a little further on, or some way back."""
         r = self.r
@@ -192,7 +244,8 @@ class Gen:
             if k < .35: self.alu()
             elif k < .5: self.emit(self.r.choice(IMPLIED))
             elif k < .6: self.rmw()
-            elif k < .8: self.misc()
+            elif k < .74: self.misc()
+            elif k < .82: self.pair()
             elif k < .92: self.forward(depth)
             elif depth < 2: self.counted(depth)
 

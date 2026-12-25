@@ -32,12 +32,16 @@ extern u8 *g_hw_write[256];
 
 extern u16 jit_cache[]; /* in rt.S */
 
-/* Entries: > 0 block at jit_cache + 8 * n, 0 to -3 times seen, -8 translate
- * when reached in any way, -9 leave to the interpreter. */
+/* Entries: > 0 block at jit_cache + 8 * n, 0 not seen, -9 - n seen n times, -8
+ * translate when reached in any way, -9 leave to the interpreter. */
 s16 jit_tables[JIT_TABLES][0x2000];
 static u16 table_key[JIT_TABLES]; /* bank * 8 + page */
 static int tables_used;
 static u16 *cache_pos;
+static int cache_old;	/* the instruction cache may hold code from before a flush */
+#ifndef JIT_PAD
+#define JIT_PAD 0	/* bytes, a multiple of 8. Benchmarks vary it, since it decides what shares cache lines. */
+#endif
 u32 jit_generation; /* counts flushes and invalidations */
 static s32 budget;
 static u32 budget_frame;
@@ -67,6 +71,13 @@ static void clear_icache(void)
   __asm__ volatile("ldsr %0, chcw" : : "r"(0x8003));
 }
 
+/* Only the start of a new block can be in the cache already, fetched ahead at
+ * the end of the last one. */
+static void clear_icache_at(u32 host)
+{
+  __asm__ volatile("ldsr %0, chcw" : : "r"((host >> 3 & 0x7F) << 20 | 6 << 8 | 3));
+}
+
 /* ---- memory map ---- */
 
 static void update_page(int page)
@@ -83,6 +94,10 @@ static void update_page(int page)
     JWR[4] = wr ? wr - 0x8000 : 1;
   }
 }
+
+/* Nearly all cards leave the bank with the vectors in page 7. While that is
+ * so, other banks link to it directly. -1 = not known, -2 = it changes. */
+static int fixed_bank = -1;
 
 static u8 mode_ok;
 static u8 io_pages = 1;	/* one bit per page, as assumed by translated code */
@@ -111,9 +126,15 @@ static void update_tables(void)
   for(int i = 0; i < 8; ++i) update_table(i);
 }
 
+static void jit_flush(void);
+
 /* After an MPR or the CPU speed changed (page < 0). */
 void jit_update(int page)
 {
+  if(page == 7 && fixed_bank >= 0 && g_mprmap_val[7] != fixed_bank) {
+    fixed_bank = -2;
+    jit_flush();
+  }
   if(page >= 0) update_page(page);
   if(page >= 2 && mode_ok && (g_mprmap_val[page] == 0xFF) == (io_pages >> page & 1)) update_table(page);
   else update_tables();
@@ -123,7 +144,8 @@ static void jit_flush(void)
 {
   memset32((void*)LOW_JIT_IDX, 0, LOW_JIT_IDX_SIZE);
   tables_used = 0;
-  cache_pos = jit_cache;
+  cache_pos = jit_cache + JIT_PAD / 2;
+  cache_old = 1;
   ++jit_generation;
   for(int b = 0; b < 256; ++b) if(bank_protected[b]) {
     bank_protected[b] = 0;
@@ -140,8 +162,11 @@ static void jit_flush(void)
   update_tables();
 }
 
+static void init_tables(void);
+
 void jit_init(void)
 {
+  init_tables();
   jit_flush();
 }
 
@@ -162,6 +187,7 @@ void jit_poll(void)
 void jit_reset(void)
 {
   io_pages = 1;
+  fixed_bank = -1;
   jit_flush();
   for(int i = 0; i < 8; ++i) update_page(i);
   update_tables();
@@ -301,21 +327,37 @@ static const u8 opflags[][2] = {
 
 static const u8 modelen[] = {1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 7};
 
+/* The first two words come from a table, see init_tables. */
 typedef struct {
-  u8 kind, mode, op, imm;	/* imm: first operand byte, or block length */
+  union {
+    u32 info[2];
+    struct {
+      u8 kind, mode, op, cyc;
+      u8 flags;			/* read, and written << 4 */
+      u8 live;			/* flags needed after this instruction */
+      u8 label;			/* some branch in the block jumps here */
+      s8 local;			/* branch target inside the block, or -1 */
+    };
+  };
   u16 pc, arg;			/* arg: address, zero page address or immediate */
   u16 target;			/* branches, block transfer destination */
-  u8 cyc, live;			/* flags needed after this instruction */
-  s8 local;			/* branch target inside the block, or -1 */
-  u8 label;			/* some branch in the block jumps here */
-  u16 before;			/* cycles of all earlier instructions */
+  u8 before;			/* cycles of all earlier instructions */
+  u8 imm;			/* first operand byte, or block length */
 } Ins;
+
+/* Per opcode: length, and what decode has to look at */
+#define OP_LEN 7
+#define OP_CHECK 8		/* maybe not translatable */
+#define OP_ODD 16		/* more than an address as operand */
+#define OP_ENDS 32		/* maybe the last of the block */
+#define op_class ((u8*)LOW_JIT_CLASS)
+#define op_info ((u32 (*)[2])LOW_JIT_INFO)
 
 #ifndef MAXINS
 #define MAXINS 32
 #define MAXCYC 120
 #endif
-static Ins ins[MAXINS + 1];
+#define ins ((Ins*)LOW_JIT_INS)
 
 static int is_branch(int k) { return (k >= BPL && k <= BEQ) || k == BBR || k == BBS; }
 
@@ -390,14 +432,21 @@ enum { C_REG, C_0, C_1 };
  * they are only masked when something needs it. */
 typedef struct { u8 nz, form, c, junk, a, x, pad[2]; } __attribute__((aligned(4))) Flags;
 
-static Flags fl;
-static u16 *out;
-static u16 *z_at, *c_at;	/* host Z = guest Z, host CY = guest C (or inverse) here */
-static u8 c_inv;
+/* In low RAM, where one instruction reaches it: nearly every line below uses it. */
+static struct {
+  u16 *out, *z_at, *c_at;
+  Flags fl;
+  int c_cc;
+} *const em = (void*)LOW_JIT_EMIT;
+#define fl em->fl
+#define out em->out
+#define z_at em->z_at	/* host Z = guest Z, host CY = guest C (or inverse) here */
+#define c_at em->c_at
+#define c_cc em->c_cc	/* the host condition at c_at that means guest C is set */
 
 typedef struct {
   u16 *site;
-  Flags fl;
+  Flags flags;
   u8 kind;
   u16 pc;
   s16 n;
@@ -413,23 +462,42 @@ static u16 *block_host;
 static int block_page, block_bank, block_ram, block_cost, ram_exists;
 static u8 *block_code;	/* host address of the bank being translated */
 
-static void put(u32 w)
+/* Do the host flags still hold what they did at from? Only looks at the code
+ * emitted since when somebody asks. */
+static int flags_kept(const u16 *from, int carry)
 {
-  int op = w >> 10, keep = op == MOV || op == MOVI || op == SETF || op == MOVEA
-    || op == MOVHI || (op >= LDB && op <= STH);
-  if(z_at == out && keep) z_at = out + 1;
-  if(c_at == out && keep) c_at = out + 1;
-  *out++ = w;
+  const u16 *to = out;
+  if(from == to) return 1;
+  if((u32)to - (u32)from > 16) return 0;
+  /* MOV, NOP, SETF, MOVEA, MOVHI, loads, stores and branches keep all. */
+  static const u32 keep[2] = {1u << MOV | 1u << MOVI | 1u << SETF, 0xFF | 1u << (MOVEA - 32) | 1u << (MOVHI - 32) | 0xFF0000};
+  /* Logic operations keep the carry. */
+  static const u32 logic[2] = {1u << ORR | 1u << ANDR | 1u << XORR | 1u << NOTR,
+    1u << (ORI - 32) | 1u << (ANDI - 32) | 1u << (XORI - 32)};
+  while(from < to) {
+    int op = *from >> 10, w = op >> 5;
+    u32 ok = keep[w];
+    if(carry && c_cc != CC_NZ) ok |= logic[w];
+    if(!(ok >> (op & 31) & 1)) return 0;
+    from += op >= 40 ? 2 : 1;
+  }
+  return 1;
 }
-static void put16(u16 w) { *out++ = w; }
-static void r2(int op, int src, int dst) { put((op << 10) | (dst << 5) | (src & 31)); }
+
+static void put16(u16 w)
+{
+  u16 *o = out;
+  *o = w;
+  out = o + 1;
+}
+static void r2(int op, int src, int dst) { put16((op << 10) | (dst << 5) | (src & 31)); }
 /* Immediate, memory or displacement form */
 static void r3(int op, int imm, int src, int dst)
 {
-  put((op << 10) | (dst << 5) | src);
-  if(z_at == out) ++z_at;
-  if(c_at == out) ++c_at;
-  put16(imm);
+  u16 *o = out;
+  o[0] = (op << 10) | (dst << 5) | src;
+  o[1] = imm;
+  out = o + 2;
 }
 static void mov(int src, int dst) { if(src != dst) r2(MOV, src, dst); }
 static void li(int v, int dst)
@@ -462,7 +530,7 @@ extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt
   rt_stx(void), rt_jmpi(void), rt_idle(void), rt_idle_n(void), rt_idle_c(void), rt_idle_call(void),
   rt_rti(void), rt_plp(void), rt_ldiy(void),
   rt_ldind(void), rt_stiy(void), rt_stind(void), rt_tam1(void),
-  rt_ldy(void), rt_sty(void), rt_jmpw(void);
+  rt_pull(void), rt_ldy(void), rt_ldwy(void), rt_sty(void), rt_jmpw(void);
 extern void vdc_w_sel(void), vdc_w_lo(void), vdc_w_hi(void), vdc_w_pair(void);
 extern void vce_w_ctrl(void), vce_w_alo(void), vce_w_ahi(void), vce_w_dlo(void), vce_w_dhi(void);
 
@@ -555,16 +623,23 @@ static void spill(int reg, int live)
   }
 }
 
+/* May blocks jump straight to this page? */
+static int linkable(int page)
+{
+  return page == block_page || (page == 7 && fixed_bank >= 0 && fixed_bank == g_mprmap_val[7]);
+}
+
 static int entry_of(u16 pc)
 {
-  return pc >> 13 == block_page && JTAB[block_page] > 2 ? *(s16*)(JTAB[block_page] + pc * 2) : 0;
+  int page = pc >> 13;
+  return linkable(page) && JTAB[page] > 2 ? *(s16*)(JTAB[page] + pc * 2) : 0;
 }
 
 /* Leave to guest address pc with canonical flags. */
 static void leave(u16 pc, int refund)
 {
   addi(refund, LEFT);
-  if(pc >> 13 != block_page) {
+  if(!linkable(pc >> 13)) {
     r3(ORI, pc, 0, 29);
     jump(JR, rt_dispatch);
     return;
@@ -602,13 +677,11 @@ static void branch_stub(int cc, int kind, u16 pc, int n)
 {
   Stub *s = &stubs[nstubs++];
   s->site = out;
-  s->fl = fl;
+  s->flags = fl;
   s->kind = kind;
   s->pc = pc;
   s->n = n;
   put16(0x8000 | (cc << 9));
-  if(z_at == out - 1) z_at = out;
-  if(c_at == out - 1) c_at = out;
 }
 
 static void emit_stubs(void)
@@ -617,7 +690,7 @@ static void emit_stubs(void)
   for(int i = 0; i < nstubs; ++i) {
     Stub *s = &stubs[i];
     bcc_to(s->site, (*s->site >> 9) & 15, out);
-    fl = s->fl;
+    fl = s->flags;
     switch(s->kind) {
     case ST_EXIT:
       canon(F_ALL);
@@ -661,7 +734,11 @@ static int jslot(u32 *table, u16 a) { return (u32)&table[(s16)a >> 13]; }
 static void zp_pointer(int z)
 {
   if(!(z & 1)) r3(LDH, 0x2000 + z, 0, 10);
-  else {
+  else if((z & 3) == 1) {
+    r3(LDW, 0x2000 + z - 1, 0, 10);
+    r2(SHLI, 8, 10);
+    r2(SARI, 16, 10);
+  } else {
     r3(LDB, 0x2000 + ((z + 1) & 0xFF), 0, 10);
     r3(LDB, 0x2000 + z, 0, 11);
     r2(SHLI, 8, 10);
@@ -764,6 +841,9 @@ static void load(const Ins *i)
   if((i->mode == IY || i->mode == IND) && !(i->arg & 1)) {
     zp_pointer(i->arg);
     jump(JAL, i->mode == IY ? rt_ldy : rt_ld);
+  } else if(i->mode == IY && (i->arg & 3) == 1) {
+    r3(LDW, 0x2000 + i->arg - 1, 0, 10);
+    jump(JAL, rt_ldwy);
   } else if((i->mode == IY || i->mode == IND) && i->arg < 0xFF) {
     li(0x2000 + i->arg, 12);
     jump(JAL, i->mode == IY ? rt_ldiy : rt_ldind);
@@ -906,13 +986,16 @@ static int far_store(const Ins *i)
   return 1;
 }
 
-/* Does store() come down to a single st.b, which ignores the upper bits? */
+/* Does store() ignore the upper bits? */
 static int direct_store(const Ins *i)
 {
   switch(i->mode) {
   case ZP: case ZPX: case ZPY: return 1;
-  case AB: return !is_io(i->arg) && (work_ram(i->arg) || !ram_exists);
-  case ABX: case ABY: return !is_io(i->arg) && PAGE_OK(i->arg) && (work_ram(i->arg) || !ram_exists);
+  case AB:
+    if(is_io(i->arg)) return (i->arg & 0x1FFF) < 0x800;	/* vdc.S and vce.S mask it */
+    return work_ram(i->arg) || !block_ram;
+  case ABX: case ABY: return work_ram(i->arg) && PAGE_OK(i->arg) ? 1 : !block_ram;
+  case IND: case IY: case IX: return !block_ram;	/* rt_st */
   }
   return 0;
 }
@@ -977,8 +1060,18 @@ static void do_adc(const Ins *i)
     }
   }
   if(live & F_C) {
+    int branch = i[1].kind == BCC || i[1].kind == BCS;
     mov(A, CY);
+    if(branch) andi(0xFF, A, A);	/* it is about to be masked anyway */
     r2(SHRI, 8, CY);
+    fl.c = C_REG;
+    set_a(!branch);
+    if(branch) {
+      z_at = NULL;
+      c_at = out;
+      c_cc = CC_NZ;
+    }
+    return;
   }
   fl.c = C_REG;
   set_a(1);
@@ -1017,17 +1110,17 @@ static void do_compare(const Ins *i, int reg)
       return;
     }
     if(live) r3(ADDI, -i->arg, reg, NZ);
-    c_inv = 0;
+    c_cc = CC_C;
   } else {
     if(live) load8(i, 10);
     else load(i);
     if(!live) return;
     mov(reg, NZ);
     r2(SUB, 10, NZ);
-    c_inv = 1;
+    c_cc = CC_NC;
   }
   z_at = c_at = out;
-  if(live & F_C) r2(SETF, c_inv ? CC_NC : CC_C, CY);
+  if(live & F_C) r2(SETF, c_cc, CY);
   fl.c = C_REG;
   fl.nz = NZ;
   fl.form = DIRTY;
@@ -1038,38 +1131,45 @@ static void do_compare(const Ins *i, int reg)
 static int do_shift(const Ins *i, int reg)
 {
   int live = i->live, right = i->kind == LSR || i->kind == ROR;
+  int c = live & F_C;
   if(reg == A && right) clean_a();
   switch(i->kind) {
-  case ASL:
-    if(live & F_C) andi(0x80, reg, CY);
-    if(live & F_C) r2(SHRI, 7, CY);
-    r2(SHLI, 1, reg);
-    fl.c = C_REG;
-    break;
-  case ROL:
-    carry_to_reg();
-    r2(SHLI, 1, reg);
-    r2(ORR, CY, reg);
-    if(live & F_C) {
+  case ASL: case ROL:
+    if(i->kind == ROL) carry_to_reg();
+    if(c && reg == A && !fl.junk) {
+      r2(SHLI, 1, reg);
+      if(i->kind == ROL) r2(ORR, CY, reg);
+      mov(reg, CY);
+      r2(SHRI, 8, CY);
+    } else if(c && reg == A) {
+      r2(SHLI, 1, reg);
+      if(i->kind == ROL) r2(ORR, CY, reg);
       mov(reg, CY);
       r2(SHLI, 23, CY);
       r2(SHRI, 31, CY);
+    } else {
+      /* Memory bytes are sign-extended: bit 7 comes out at the top. */
+      r2(SHLI, 1, reg);
+      c_cc = CC_C;
+      if(reg != A) c_at = out;
+      if(i->kind == ROL) r2(ORR, CY, reg);
+      if(c) r2(SETF, CC_C, CY);
     }
-    break;
-  case LSR:
-    if(live & F_C) andi(1, reg, CY);
-    if(reg != A) andi(0xFF, reg, reg);
-    r2(SHRI, 1, reg);
     fl.c = C_REG;
     break;
-  case ROR:
-    carry_to_reg();
-    mov(CY, 11);
-    r2(SHLI, 7, 11);
-    if(live & F_C) andi(1, reg, CY);
+  case LSR: case ROR:
+    if(i->kind == ROR) {
+      carry_to_reg();
+      mov(CY, 11);
+      r2(SHLI, 7, 11);
+    }
     if(reg != A) andi(0xFF, reg, reg);
     r2(SHRI, 1, reg);
-    r2(ORR, 11, reg);
+    c_cc = CC_C;
+    c_at = out;		/* bit 0 */
+    if(c) r2(SETF, CC_C, CY);
+    if(i->kind == ROR) r2(ORR, 11, reg);
+    fl.c = C_REG;
     break;
   case INC: r2(ADDI5, 1, reg); break;
   case DEC: r2(ADDI5, -1, reg); break;
@@ -1152,7 +1252,7 @@ static int condition(const Ins *i)
   case BEQ: set = 1;
   case BNE:
     if(fl.nz == A) clean_a();
-    if(z_at != out) {
+    if(!flags_kept(z_at, 0)) {
       if(fl.form == CLEAN) r2(CMPI, 0, fl.nz);
       else andi(0xFF, fl.nz, 0);
     }
@@ -1163,7 +1263,7 @@ static int condition(const Ins *i)
     return set ? CC_NZ : CC_Z;
   case BCS: set = 1;
   case BCC:
-    if(c_at == out) return set ^ c_inv ? CC_C : CC_NC;
+    if(flags_kept(c_at, 1)) return set ? c_cc : c_cc ^ 8;
     if(fl.c != C_REG) return (fl.c == C_1) == set ? CC_ALWAYS : 13;
     r2(CMPI, 0, CY);
     return set ? CC_NZ : CC_Z;
@@ -1196,11 +1296,8 @@ static void push(int reg)
 
 static void pull(int reg)
 {
-  r2(ADDI5, 1, S);
-  andi(0x21FF, S, S);
-  r3(ORI, 0x100, S, S);
-  r3(LDB, 0, S, 10);
-  andi(0xFF, 10, reg);
+  jump(JAL, rt_pull);
+  mov(10, reg);
   set_nz_flags(reg);
 }
 
@@ -1222,10 +1319,247 @@ static int junk_ok(const Ins *i)
   return 1;
 }
 
+/* ---- pairs of bytes ---- */
+
+/* Programs work on 16-bit values a byte at a time. Where both bytes are next
+ * to each other in work RAM, one 16-bit operation does it. */
+
+static int ram_operand(const Ins *i)
+{
+  return i->mode == ZP ? 0x2000 + i->arg : i->mode == AB ? work_ram(i->arg) : 0;
+}
+
+/* Are i[1] to i[n-1] in the block and only reached through i? */
+static int unbroken(const Ins *i, int n)
+{
+  while(--n > 0) if((++i)->label) return 0;
+  return 1;
+}
+
+/* Load two bytes at host address h: zero-extended if zext, else with a sign */
+static void load16(int h, int zext, int reg)
+{
+  if(!(h & 1)) {
+    r3(LDH, h, 0, reg);
+    if(zext) andi(0xFFFF, reg, reg);
+  } else if((h & 3) == 1) {
+    r3(LDW, h - 1, 0, reg);
+    r2(SHLI, 8, reg);
+    r2(zext ? SHRI : SARI, 16, reg);
+  } else {
+    r3(LDB, h + 1, 0, reg);
+    r3(LDB, h, 0, 12);
+    if(zext) andi(0xFF, reg, reg);
+    r2(SHLI, 8, reg);
+    andi(0xFF, 12, 12);
+    r2(ORR, 12, reg);
+  }
+}
+
+/* Store the low 16 bits of reg and move it down by 8. */
+static void store16(int h, int reg)
+{
+  if(!(h & 1)) {
+    r3(STH, h, 0, reg);
+    r2(SHRI, 8, reg);
+  } else {
+    r3(STB, h, 0, reg);
+    r2(SHRI, 8, reg);
+    r3(STB, h + 1, 0, reg);
+  }
+}
+
+/* LDA a / ADC b / STA d / LDA a+1 / ADC b+1 / STA d+1, also with SBC and
+ * constants, and with CLC or SEC before the first ADC */
+static int pair_add(const Ins *i, int n)
+{
+  int c = fl.c, len = 6, a = ram_operand(i);
+  const Ins *p = i + 1;
+  if(n >= 6 && (p->kind == CLC || p->kind == SEC)) {
+    c = p->kind == SEC ? C_1 : C_0;
+    ++p;
+    ++len;
+  }
+  if(n < len - 1 || !a || (p->kind != ADC && p->kind != SBC)) return 0;
+  const Ins *q = p + 3;
+  int sbc = p->kind == SBC, d = ram_operand(p + 1), live = q->live;
+  if(p[1].kind != STA || p[2].kind != LDA || q->kind != p->kind || q[1].kind != STA || !d
+     || ram_operand(p + 2) != a + 1 || ram_operand(q + 1) != d + 1 || d == a + 1 || q->mode != p->mode
+     || !unbroken(i, len)) return 0;
+  if(p->mode == IM) {
+    int k = p->arg | q->arg << 8;
+    if(sbc) k ^= 0xFFFF;
+    if(c != C_REG) k += c == C_1;
+    else if(k >= 0x8000) return 0;
+    if(k > 0xFFFF) return 0;
+    load16(a, live & F_C, A);
+    if(live & F_V) mov(A, OV);
+    addi((s16)k, A);
+    if(c == C_REG) r2(ADD, CY, A);
+    if(live & F_C) {
+      /* A negative constant leaves the carry in the host's. */
+      if(k >= 0x8000) r2(SETF, CC_C, CY);
+      else {
+        mov(A, CY);
+        r2(SHRI, 16, CY);
+      }
+    }
+    if(live & F_V) {
+      if(k - (c == C_1) >= 0x8000) {
+        r2(NOTR, A, 11);
+        r2(ANDR, 11, OV);
+      } else {
+        r2(XORR, A, OV);
+        r2(ANDR, A, OV);
+      }
+      r2(SHRI, 8, OV);
+    }
+  } else {
+    int b = ram_operand(p);
+    if(!b || ram_operand(q) != b + 1 || d == b + 1 || (sbc && c == C_REG) || (live & F_V)) return 0;
+    load16(a, live & F_C, A);
+    load16(b, live & F_C, 10);
+    if(sbc) {
+      if(c == C_0) r2(ADDI5, 1, 10);
+      r2(SUB, 10, A);
+      if(live & F_C) r2(SETF, CC_NC, CY);
+    } else {
+      r2(ADD, 10, A);
+      if(c == C_REG) r2(ADD, CY, A);
+      else if(c == C_1) addi(1, A);
+      if(live & F_C) {
+        mov(A, CY);
+        r2(SHRI, 16, CY);
+      }
+    }
+  }
+  fl.c = C_REG;
+  store16(d, A);
+  set_a(1);
+  z_at = c_at = NULL;
+  return len - 1;
+}
+
+/* LDA a / STA d / LDA a+1 / STA d+1, or with constants */
+static int pair_move(const Ins *i, int n)
+{
+  int d = ram_operand(i + 1);
+  if(n < 3 || i[1].kind != STA || i[2].kind != LDA || i[3].kind != STA || !d || (d & 1)
+     || ram_operand(i + 3) != d + 1 || i[2].mode != i->mode || !unbroken(i, 4)) return 0;
+  if(i->mode == IM) {
+    li(i->arg | i[2].arg << 8, 10);
+    r3(STH, d, 0, 10);
+    li(i[2].arg, A);
+    set_nz(A);
+    fl.junk = 0;
+  } else {
+    int a = ram_operand(i);
+    if(!a || (a & 1) || ram_operand(i + 2) != a + 1) return 0;
+    r3(LDH, a, 0, A);
+    store16(d, A);
+    set_a(1);
+  }
+  return 3;
+}
+
+/* ASL lo / ROL hi or LSR hi / ROR lo, starting with any carry, repeated */
+static int pair_shift(const Ins *i, int n)
+{
+  int left = i->kind == ASL || i->kind == ROL, in = i->kind == ROL || i->kind == ROR;
+  int a = ram_operand(i), b = ram_operand(i + 1), lo = left ? a : b, times = 1;
+  if(n < 1 || !a || !b || i[1].kind != (left ? ROL : ROR) || (lo & 1) || (left ? b : a) != lo + 1
+     || !unbroken(i, 2)) return 0;
+  if(!in)
+    while(times < 7 && n >= 2*times + 1 && i[2*times].kind == i->kind && i[2*times+1].kind == i[1].kind
+          && ram_operand(&i[2*times]) == a && ram_operand(&i[2*times+1]) == b
+          && unbroken(i, 2*times + 2)) ++times;
+  int c = i[2*times-1].live & F_C;
+  if(in) carry_to_reg();
+  r3(LDH, lo, 0, NZ);
+  if(left) {
+    r2(SHLI, times, NZ);
+    if(in) r2(ORR, CY, NZ);
+    if(c && times == 1) r2(SETF, CC_C, CY);
+    else if(c) {
+      mov(NZ, CY);
+      r2(SHLI, 15, CY);
+      r2(SHRI, 31, CY);
+    }
+    store16(lo, NZ);
+  } else {
+    if(in) {
+      mov(CY, 11);
+      r2(SHLI, 15, 11);
+    }
+    andi(0xFFFF, NZ, NZ);
+    r2(SHRI, times, NZ);
+    if(c) r2(SETF, CC_C, CY);
+    if(in) r2(ORR, 11, NZ);
+    r3(STH, lo, 0, NZ);
+  }
+  fl.c = C_REG;
+  fl.nz = NZ;
+  fl.form = DIRTY;
+  z_at = c_at = NULL;
+  return 2*times - 1;
+}
+
+/* Emit a pair that starts here. Returns how many more instructions it took. */
+static int emit_pair(const Ins *i, int n)
+{
+  int k;
+#if NO_PAIRS
+  return 0;
+#endif
+  if(hoisted) return 0;
+  switch(i->kind) {
+  case LDA:
+    if((k = pair_add(i, n))) return k;
+    return pair_move(i, n);
+  case ASL: case ROL: case LSR: case ROR: return pair_shift(i, n);
+  case STZ: {
+    int a = ram_operand(i), b = ram_operand(i + 1);
+    if(n < 1 || i[1].kind != STZ || i[1].label || !a || !b || (a ^ b) != 1) return 0;
+    r3(STH, a & ~1, 0, 0);
+    return 1;
+  }
+  }
+  return 0;
+}
+
+static inline int may_pair(const Ins *i)
+{
+  int k = i[1].kind;
+  switch(i->kind) {
+  case LDA: return k == STA || k == ADC || k == SBC || k == CLC || k == SEC;
+  case ASL: case ROL: return k == ROL;
+  case LSR: case ROR: return k == ROR;
+  case STZ: return k == STZ;
+  }
+  return 0;
+}
+
+/* Does the block start with a pair? Then its first load has to wait. */
+static int pair_ahead(int n)
+{
+  if(!may_pair(ins)) return 0;
+  Flags keep = fl;
+  u16 *at = out;
+  int k = emit_pair(ins, n - 2);
+  fl = keep;
+  out = at;
+  z_at = c_at = NULL;
+  return k;
+}
+
 /* One instruction that does not end the block. n is how many follow. */
 static int emit(const Ins *i, int n)
 {
   int live = i->live;
+  if(may_pair(i)) {
+    int pair = emit_pair(i, n);
+    if(pair) return pair;
+  }
   if(!junk_ok(i)) clean_a();
   if((i->kind == CLA || (i->kind == LDA && i->mode == IM && !i->arg)) && n
      && i[1].kind == ADC && !i[1].label && i[1].mode != IM) {
@@ -1425,6 +1759,30 @@ static int live_operand(Ins *i, int ofs, int len)
   return 0;
 }
 
+/* Translating a block costs as much as running it many times, so prepare all
+ * that depends on the opcode alone. */
+static void init_tables(void)
+{
+  for(int op = 0; op < 256; ++op) {
+    static Ins i;
+    i.flags = 0;
+    int kind = optab[op][0], mode = optab[op][1], cls = modelen[mode];
+    i.kind = kind;
+    i.mode = mode;
+    i.op = op;
+    i.cyc = -(cpu_tbl_base[op] >> 24);
+    i.local = -1;
+    if(kind < sizeof(opflags) / 2) i.flags = opflags[kind][0] | opflags[kind][1] << 4;
+    if(kind == BAD || mode == BLK || mode == AB || mode == IMAB
+       || (mode == ABX && kind >= ASL && kind <= INC)) cls |= OP_CHECK;
+    if(mode == REL || mode == ZPREL || (mode >= IMZP && mode <= BLK) || kind == JMP) cls |= OP_ODD;
+    if(is_branch(kind) || (kind >= BRA && kind <= PLP) || kind == CLI || kind == TAM) cls |= OP_ENDS;
+    op_class[op] = cls;
+    op_info[op][0] = i.info[0];
+    op_info[op][1] = i.info[1];
+  }
+}
+
 enum { END_FALL, END_INTERP, END_JUMP, END_LOOP };
 
 /* Does the block go on after this TAM? It must map one page, neither that of
@@ -1437,84 +1795,87 @@ static int tam_inside(const Ins *i)
 
 static int decode(u16 pc, int *end)
 {
-  int n = 0, cyc = 0;
+  Ins *i = ins, *const stop = ins + MAXINS;
+  const u8 *const code = block_code;
+  const int in_ram = block_ram;
+  int cyc = 0, ofs = pc & 0x1FFF;
   *end = END_FALL;
-  while(n < MAXINS) {
-    if(n && !(pc & 0x1FFF)) break;	/* the next page is another bank */
-    Ins *i = &ins[n];
-    int ofs = pc & 0x1FFF, op = block_code[ofs];
-    int len = modelen[optab[op][1]];
+  for(; i < stop; ++i) {
+    if(ofs >= 0x2000) break;	/* the next page is another bank */
+    const u8 *b = code + ofs;
+    int op = *b, cls = op_class[op], len = cls & OP_LEN;
     if(ofs + len > 0x2000) {
       *end = END_INTERP;
       break;
     }
+    i->info[0] = op_info[op][0];
+    i->info[1] = op_info[op][1];
     i->pc = pc;
-    i->op = op;
-    i->kind = optab[op][0];
-    i->mode = optab[op][1];
-    i->imm = i->arg = len > 1 ? block_code[ofs + 1] : 0;
-    i->local = -1;
-    i->label = 0;
-    if(i->mode >= AB && i->mode <= ABY) i->arg |= block_code[ofs + 2] << 8;
-    if(i->mode == IMZP || i->mode == IMZPX) i->arg = block_code[ofs + 2];
-    if(i->mode == IMAB || i->mode == IMABX) i->arg = block_code[ofs + 2] | (block_code[ofs + 3] << 8);
-    if(i->mode == REL || i->mode == ZPREL) i->target = pc + len + (s8)block_code[ofs + len - 1];
-    if(i->kind == JMP) i->target = i->arg;
-    if(i->mode == BLK) {
-      const u8 *b = &block_code[ofs];
+    int arg = b[1];
+    i->imm = arg;
+    if(len == 1) i->imm = arg = 0;
+    else if(len == 3) arg |= b[2] << 8;
+    i->arg = arg;
+    if(cls & OP_ODD) switch(i->mode) {
+    case ZPREL: i->arg = b[1];
+    case REL: i->target = pc + len + (s8)b[len - 1]; break;
+    case IMZP: case IMZPX: i->arg = b[2]; break;
+    case IMAB: case IMABX: i->arg = b[2] | (b[3] << 8); break;
+    case BLK:
       i->arg = b[1] | (b[2] << 8);
       i->target = b[3] | (b[4] << 8);
       i->imm = b[6] ? 0 : b[5];
+      i->cyc += 6 * i->imm;
+      break;
+    default: i->target = arg;	/* JMP */
     }
-    if(!live_operand(i, ofs, len) || !translatable(i)) {
+    if((in_ram && !live_operand(i, ofs, len)) || ((cls & OP_CHECK) && !translatable(i))) {
       *end = END_INTERP;
       break;
     }
-    i->cyc = -(cpu_tbl_base[op] >> 24);
-    if(i->mode == BLK) i->cyc += 6 * i->imm;
-    if(n && cyc + i->cyc > MAXCYC) break;
+    if(i != ins && cyc + i->cyc > MAXCYC) break;
     i->before = cyc;
     cyc += i->cyc;
-    ++n;
     pc += len;
-    if(is_branch(i->kind)) {
-      if((u16)(i->target - pc) >= 0x8000 || i->target == i->pc) {
-        *end = END_LOOP;
+    ofs += len;
+    if(cls & OP_ENDS) {
+      if(is_branch(i->kind)) {
+        if((u16)(i->target - pc) >= 0x8000 || i->target == i->pc) {
+          *end = END_LOOP;
+          ++i;
+          break;
+        }
+      } else if(i->kind != TAM || !tam_inside(i)) {
+        *end = END_JUMP;
+        ++i;
         break;
       }
-    } else if(i->kind >= BRA && i->kind <= PLP) {
-      *end = END_JUMP;
-      break;
-    } else if(i->kind == CLI || (i->kind == TAM && !tam_inside(i))) {
-      *end = END_JUMP;
-      break;
     }
   }
-  ins[n].pc = pc;
-  ins[n].before = cyc;
-  for(int i = 0; i < n; ++i) if(is_branch(ins[i].kind))
-    for(int j = i + 1; j < n; ++j) if(ins[j].pc == ins[i].target) {
-      ins[i].local = j;
-      ins[j].label = 1;
-    }
+  i->pc = pc;
+  i->before = cyc;
+  i->kind = BAD;
+  i->label = 0;
+  /* Go back once for the flags that are needed later and local branches. */
+  int live = F_ALL, n = i - ins;
+  for(Ins *k = i; k-- > ins;) {
+    if(is_branch(k->kind)) {
+      int in = F_ALL;
+      for(Ins *j = k + 1; j < i; ++j) if(j->pc == k->target) {
+        k->local = j - ins;
+        j->label = 1;
+        in = (j->live & ~(j->flags >> 4)) | (j->flags & F_ALL);
+        break;
+      }
+      live |= in;
+    } else if(k->kind == TAM) live = F_ALL;
+    else if(in_ram && (k->kind == STA || k->kind == STX || k->kind == STY || k->kind == STZ
+            || (k->kind >= ASL && k->kind <= INC && k->mode != IMP) || k->kind == TSB || k->kind == TRB)
+            && far_store(k)) live = F_ALL;
+    k->live = live;
+    live = (live & ~(k->flags >> 4)) | (k->flags & F_ALL);
+  }
   return n;
-}
-
-static void liveness(int n)
-{
-  u8 in[MAXINS + 1];
-  in[n] = F_ALL;
-  for(int k = n - 1; k >= 0; --k) {
-    Ins *i = &ins[k];
-    int live = in[k + 1];
-    if(is_branch(i->kind)) live |= i->local >= 0 ? in[(int)i->local] : F_ALL;
-    else if(block_ram && (i->kind == STA || i->kind == STX || i->kind == STY || i->kind == STZ
-            || (i->kind >= ASL && i->kind <= INC && i->mode != IMP) || i->kind == TSB || i->kind == TRB)
-            && far_store(i)) live = F_ALL;
-    else if(i->kind == TAM) live = F_ALL;
-    i->live = live;
-    in[k] = i->kind < sizeof(opflags)/2 ? (live & ~opflags[i->kind][1]) | opflags[i->kind][0] : live;
-  }
 }
 
 /* Is the backward branch at the end a wait loop inside this block? */
@@ -1581,7 +1942,7 @@ static void emit_block(int n, int end)
 
   r3(ADDI, -block_cost, LEFT, LEFT);	/* always 4 bytes, see rt_bail */
   /* A load fits between the subtraction and its test for free. */
-  if(hoistable(ins)) {
+  if(hoistable(ins) && !pair_ahead(n)) {
     r3(LDB, ins->mode == AB ? work_ram(ins->arg) : 0x2000 + ins->arg, 0, 10);
     hoisted = 1;
   }
@@ -1589,20 +1950,21 @@ static void emit_block(int n, int end)
   bcc_to(out - 1, CC_LE, block_host - 4);
   z_at = c_at = NULL;
 
-  for(int k = 0; k < n; ++k) {
-    Ins *i = &ins[k];
+  const int plain = end == END_FALL || end == END_INTERP;
+  for(Ins *i = ins; i <= last; ++i) {
     if(i->label) {
-      canon(k ? ins[k-1].live : F_ALL);
+      canon(i != ins ? i[-1].live : F_ALL);
       fl.form = MIXED;
       z_at = c_at = NULL;
     }
-    check_range();
-    host[k] = out;
-    if(is_branch(i->kind) && i != last) {
+    if(nstubs) check_range();
+    if(i->label) host[i - ins] = out;
+    if(!(op_class[i->op] & OP_ENDS) || i->kind == TAM && (i != last || plain)) i += emit(i, last - i - !plain);
+    else if(is_branch(i->kind) && i != last) {
       if(i->local >= 0) {
         Ins *to = &ins[(int)i->local];
         /* Both ways meet with canonical flags. */
-        canon_branch(i, i->kind == BBR || i->kind == BBS ? 0 : opflags[i->kind][0]);
+        canon_branch(i, i->kind == BBR || i->kind == BBS ? 0 : i->flags & F_ALL);
         int cc = condition(i);
         branch_stub(cc, ST_LOCAL, i->local, to->before - i[1].before - 2);
       } else {
@@ -1665,7 +2027,7 @@ static void emit_block(int n, int end)
     } else if(i == last && is_branch(i->kind)) {
       int cc = condition(i);
       branch_stub(cc, ST_EXIT, i->target, -2);
-    } else if(emit(i, n - 1 - k)) host[++k] = out;
+    }
   }
   if(end != END_JUMP) {
     canon(F_ALL);
@@ -1716,14 +2078,25 @@ static void mark_next(u16 pc)
     : op == 0x73 ? 7 : modelen[optab[op][1]];
   if((pc & 0x1FFF) + len >= 0x2000) return;
   s16 *e = (s16*)(JTAB[block_page] + (pc + len) * 2);
-  if(*e <= 0 && *e > -8) *e = -8;
+  if(*e <= 0 && *e != -9) *e = -8;
 }
+
+static u32 __attribute__((noinline)) translate(u16 pc, u32 tab);
 
 /* Translate the block at pc. Returns its host address, or 0 to interpret. */
 u32 jit_translate(u16 pc)
 {
+  u32 tab = JTAB[pc >> 13];
+  if(!budget && budget_frame == g_cpu.frames && tab > 2) {
+    int e = *(s16*)(tab + pc * 2);
+    return e > 0 ? (u32)(jit_cache + e * 4) : 0;
+  }
+  return translate(pc, tab);
+}
+
+static u32 translate(u16 pc, u32 tab)
+{
   int page = pc >> 13, bank = g_mprmap_val[page], end;
-  u32 tab = JTAB[page];
   if(!tab) return 0;
   if(tab == 2) {
     /* First visit to this bank: only count. */
@@ -1733,7 +2106,7 @@ u32 jit_translate(u16 pc)
     table_key[t] = bank * 8 + page;
     JIDX[bank * 8 + page] = t + 1;
     JTAB[page] = (u32)jit_tables[t] - page * 0x4000;
-    jit_tables[t][pc & 0x1FFF] = -1;
+    jit_tables[t][pc & 0x1FFF] = -10;
     return 0;
   }
   s16 *e = (s16*)(tab + pc * 2);
@@ -1767,14 +2140,15 @@ u32 jit_translate(u16 pc)
 #if PCE_CD_MEMORY
   ram_exists = IS_RAM(RAM_FIRST);
 #endif
+  u32 start = (u32)cache_pos;
   int n = decode(pc, &end);
   if(!n) {
     *e = -9;
     mark_next(pc);
     return 0;
   }
-  liveness(n);
   out = cache_pos;
+  if(fixed_bank == -1 && !IS_RAM(g_mprmap_val[7])) fixed_bank = g_mprmap_val[7];
   *e = (out + 4 - jit_cache) / 4;	/* after the call to rt_bail */
   emit_block(n, end);
   if(copies_to_vdc(n)) {
@@ -1782,6 +2156,7 @@ u32 jit_translate(u16 pc)
     u32 at = clear_of_hot((u32)cache_pos, size);
     if(at != (u32)cache_pos && at + size < (u32)jit_cache + JIT_CACHE_SIZE) {
       out = cache_pos = (u16*)at;
+      start = at;
       *e = (out + 4 - jit_cache) / 4;
       emit_block(n, end);
     }
@@ -1802,7 +2177,11 @@ u32 jit_translate(u16 pc)
     }
   }
 #endif
-  clear_icache();
+  if(cache_old) {
+    clear_icache();	/* what was here before the last flush */
+    cache_old = 0;
+  }
+  clear_icache_at(start);
   return (u32)block_host;
 }
 

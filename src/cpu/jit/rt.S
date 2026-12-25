@@ -179,10 +179,15 @@ jit_miss:
 	bnh	1f
 	cmp	-9, r13
 	be	8f
-	cmp	-3, r13
+	bgt	3f
+	addi	JIT_VISITS+8, r13, r0
 	ble	1f
 	add	-1, r13
-	st.h	r13, 0[r11]
+	br	4f
+3:	cmp	0, r13
+	bne	1f
+	mov	-10, r13
+4:	st.h	r13, 0[r11]
 8:	mov	0, r13
 	jr	_cpu_kick_check
 1:	cmp	0, r11
@@ -228,7 +233,7 @@ _rt_dispatch:
 	be	jit_leave
 	jmp	[r13]
 
-/* Unlinked exit to a block in the same bank: target PC. Once the target
+/* Unlinked exit to a block in the same bank or the fixed one: target PC. Once the target
  * exists, replace the JAL by a jump. */
 	.global	_rt_exit
 _rt_exit:
@@ -441,6 +446,16 @@ _rt_push16:
 	ori	0x100, ERG_S, ERG_S
 	jmp	[lp]
 
+/* Pull a byte into r10, zero-extended, with the host Z flag. */
+	.global	_rt_pull
+_rt_pull:
+	add	1, ERG_S
+	andi	0x21FF, ERG_S, ERG_S
+	ori	0x100, ERG_S, ERG_S
+	ld.b	0[ERG_S], r10
+	andi	0xFF, r10, r10
+	jmp	[lp]
+
 	.global	_rt_rts
 _rt_rts:
 	addi	-0x21FE, ERG_S, r0
@@ -549,6 +564,7 @@ _rt_st:
 	st.b	r7, 0[r10]
 	jmp	[lp]
 1:	andi	0xFFFF, r12, r6
+	andi	0xFF, r7, r7		/* may have junk above */
 	jr	_mem_w8
 
 /* The same from a block that is itself in RAM: next PC, cycles to refund.

@@ -15,5 +15,9 @@
 #ifndef JIT_TABLES
 #define JIT_TABLES 16
 #endif
+/* A block is translated when it is reached this many times. */
+#ifndef JIT_VISITS
+#define JIT_VISITS 2
+#endif
 
 #endif

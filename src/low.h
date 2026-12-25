@@ -34,6 +34,7 @@
 #define LOW_RP_BASE	0x1292	/* TETSU line of a raster interrupt, less RCR */
 #define LOW_BACKDROP	0x1294	/* the border has its own color, see io/backdrop.c */
 #define LOW_JIT_LATE	0x1290	/* cycles charged ahead by translated code */
+#define LOW_JIT_EMIT	0x12A0	/* state of the emitter, see jit.c */
 #define LOW_DET		0x1300	/* deterministic test mode state */
 
 /* Bank F8 sits at its usual logical address, so a guest address in
@@ -42,6 +43,10 @@
 
 #define LOW_JIT_IDX	0x4000	/* (bank, page) -> block table number */
 #define LOW_JIT_IDX_SIZE 0x800
+/* Tables of the translator, reached without loading an address first */
+#define LOW_JIT_CLASS	0x4800	/* 256 bytes */
+#define LOW_JIT_INFO	0x4900	/* 256 * 8 bytes */
+#define LOW_JIT_INS	0x5100	/* (MAXINS + 1) * 16 bytes */
 
 #ifndef __ASSEMBLER__
 #define LOW8(a) (*(volatile u8*)(a))
