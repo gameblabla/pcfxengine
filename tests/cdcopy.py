@@ -15,6 +15,7 @@ import struct
 import subprocess
 import tempfile
 
+import cdboot
 from headless import EMU, NM, ROOT
 
 W16 = lambda a: [a & 255, a >> 8]
@@ -147,11 +148,11 @@ def run(path, defs, frames, program=program, options=()):
     shutil.copy(ROOT / "Makefile", path)
     (path / "cdlink.txt").write_text((ROOT / "cdlink.txt").read_text().replace("./out.bin", "./fxeng.bin"))
     steps = make_disc(path, program)
-    (path / "pad").write_text("1300 0x01\n1330 NONE\n1450 0x01\n1480 NONE\n")
+    (path / "pad").write_text(cdboot.menu_pad())
     with (path / "log.txt").open("w") as log:
         subprocess.run(["make", "-sj4", "HUCARD=", f"TEST_DEFS={defs}", *options], cwd=path, check=True, stdout=log, stderr=log)
         subprocess.run(["pcfx-cdlink", "cdlink.txt", "boot"], cwd=path, check=True, stdout=log, stderr=log)
-        subprocess.run([EMU, "boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
+        subprocess.run([EMU, "--save-dir", ".", "boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
                         "--frames", str(frames), "--ram-csv", "csv", "--ram-word", "0x1028", "--ram-word", hex(STEP),
                         "--dump", "ram", "ram", "--state-out", "state"], cwd=path, check=True, stdout=log, stderr=log)
     out = subprocess.check_output([NM, "fxeng.elf"], cwd=path, text=True)

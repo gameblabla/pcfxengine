@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import cdboot
 from headless import EMU, NM, ROOT
 
 PROF = Path(os.environ.get("PCFX_HEADLESS_PROF", str(EMU) + "-prof"))
@@ -67,7 +68,7 @@ def main():
     p.add_argument("cue", type=Path)
     p.add_argument("--frames", type=int, default=7000)
     p.add_argument("--out", type=Path, default=ROOT / "build-prof")
-    p.add_argument("--pad", default="1300 0x01\n1330 NONE\n1450 0x01\n1480 NONE\n3000 START\n3030 NONE\n")
+    p.add_argument("--pad", default=cdboot.menu_pad() + "3000 START\n3030 NONE\n")
     p.add_argument("--top", type=int, default=40)
     p.add_argument("--no-build", action="store_true")
     a = p.parse_args()
@@ -76,7 +77,7 @@ def main():
         build(out)
     (out / "pad").write_text(a.pad.replace("\\n", "\n"))
     env = dict(os.environ, V810_PROF_OUT=str(out / "prof.csv"))
-    subprocess.run([PROF, "boot.cue", "--auto-run", "--commands", "pad",
+    subprocess.run([PROF, "--save-dir", ".", "boot.cue", "--auto-run", "--commands", "pad",
                     "--swap-disc", "1400", a.cue.resolve(strict=True), "--frames", str(a.frames),
                     "--screenshot", "shot.png"], cwd=out, check=True, env=env,
                    stderr=subprocess.DEVNULL)

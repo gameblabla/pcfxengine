@@ -263,8 +263,8 @@ def check(seed, boot):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
         make_disc(path, code)
-        (path / "pad").write_text("1300 0x01\n1330 NONE\n1450 0x01\n1480 NONE\n")
-        subprocess.run([EMU, boot / "boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
+        (path / "pad").write_text(cdboot.menu_pad())
+        subprocess.run([EMU, "--save-dir", ".", boot / "boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
                         "--frames", "2300", "--dump", "ram", "ram"], cwd=path, check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         ram = (path / "ram").read_bytes()

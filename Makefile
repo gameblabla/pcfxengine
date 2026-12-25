@@ -47,16 +47,18 @@ endif
 # PAD_SCRIPT=1 replaces the pad with input scripted by guest frame.
 DET           ?= 0
 PAD_SCRIPT    ?= 0
-DEFS           = -DDET=$(DET) -DPAD_SCRIPT=$(PAD_SCRIPT) $(TEST_DEFS)
+# The MODE switches show the registers of the guest and stop it, instead of going back to the menu
+DEBUGGER      ?= 0
+DEFS           = -DDEBUGGER=$(DEBUGGER) -DDET=$(DET) -DPAD_SCRIPT=$(PAD_SCRIPT) $(TEST_DEFS)
 CFLAGS        += $(DEFS)
 ASFLAGS       += $(DEFS)
 
 CD_OBJECTS     =
-OBJECTS        = src/main.o src/emu.o src/det.o \
+OBJECTS        = src/main.o src/emu.o src/save.o src/det.o \
 		src/mem.o src/memintf.o \
 		src/rom/hes.o src/rom/rom.o src/rom/tmprom.o \
 		src/cpu/cpu.o src/cpu/idle.o \
-		src/bios/bios.o src/bios/psg.o src/bios/trap.o \
+		src/bios/bios.o src/bios/psg.o src/bios/trap.o src/bios/fsys.o \
 		src/io/cdrom.o src/io/disc.o src/io/arcade.o src/io/ext2.o \
 			src/io/intctrl.o src/io/ioprt.o \
 			src/io/psg.o src/io/tmr.o \
@@ -165,6 +167,9 @@ $(O)src/cpu/jit/jit.o: CFLAGS += -O2
 $(O)src/cpu/jit/jit.o: src/cpu/jit/jit.h
 $(O)src/rom/tmprom.o: .FORCE
 $(O)src/mem.o $(O)src/io/arcade.o: src/cdmem.h .FORCE
+$(O)src/save.o: src/save.h src/low.h
+# Nothing here has to be fast.
+$(O)src/save.o $(O)src/ui/ui.o $(O)src/main.o: CFLAGS += -Os
 $(O)src/io/disc.o: src/io/disc.h src/cdmem.h
 $(O)src/io/cdrom.o: src/io/disc.h src/io/adpcm.h src/bios/bios.h
 $(O)src/bios/bios.o $(O)src/bios/psg.o: src/bios/bios.h src/bios/psgdata.h src/low.h .FORCE

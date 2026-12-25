@@ -58,7 +58,14 @@ static inline int encode(struct converter *c, int target, int rate)
  * the upper 12 bits, where a sum wraps as it should, and the next index in the lower 16.
  * encode_table is indexed by output step * 8 + n - 1 and holds the size of the next
  * step in the upper half and its first index in the lower. */
-static u32 decode_table[49 * 16], encode_table[49 * 8];
+#ifdef __v810__
+/* In the first 4 KiB of the RAM, which nothing else uses. The Arcade build is short of it. */
+#define FREE_LOW __attribute__((section(".zbss")))
+#else
+#define FREE_LOW
+#endif
+static FREE_LOW u32 decode_table[49 * 16];
+static u32 encode_table[49 * 8];
 static int tables_built;
 
 static void build_tables(void)

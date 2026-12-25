@@ -8,6 +8,15 @@ import tempfile
 import wave
 
 
+def menu_pad(*keys):
+    """Pad script: what to answer when the console asks where to save, then the keys in the menu, then start. The
+    disc has to be swapped at frame 1400."""
+    lines = ["900 NONE", "1130 0x01", "1140 NONE"]
+    for i, key in enumerate(keys):
+        lines += [f"{1160 + i * 20} {key}", f"{1170 + i * 20} NONE"]
+    return "\n".join([*lines, "1330 0x01", "1345 NONE", "1450 0x01", "1480 NONE"]) + "\n"
+
+
 def make_disc(path):
     (path / "audio.bin").write_bytes(bytes(2352 * 300))
     track = bytearray(2048 * 300)
@@ -72,17 +81,13 @@ def check():
         make_disc(path)
         subprocess.run(["make", "-sj4"], cwd=tmp, check=True)
         subprocess.run(["pcfx-cdlink", "cdlink.txt", "boot"], cwd=tmp, check=True)
-        (path / "pad").write_text("""1300 0x01
-1330 NONE
-1450 0x01
-1480 NONE
-""")
-        subprocess.run([EMU, "boot.cue", "--auto-run", "--commands", "pad",
+        (path / "pad").write_text(menu_pad())
+        subprocess.run([EMU, "--save-dir", ".", "boot.cue", "--auto-run", "--commands", "pad",
                         "--swap-disc", "1400", "game.cue", "--frames", "2700",
                         "--wav", "out.wav", "--dump", "ram", "ram"], cwd=tmp, check=True)
         ram = (path / "ram").read_bytes()
         # A guest that starts anywhere else may still get here by luck.
-        subprocess.run([EMU, "boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
+        subprocess.run([EMU, "--save-dir", ".", "boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
                         "--frames", "1485", "--dump", "ram", "start"], cwd=tmp, check=True)
         assert (path / "start").read_bytes()[0x1004:0x1006] == b"\xf3\xe0", "wrong reset address"
         assert b"CD2-BOOT\x7f\x68\xaa\x03\xffR7C\x01C" in ram

@@ -1,5 +1,7 @@
 #include "top.h"
 #include "low.h"
+#include "cdmem.h"
+#include "save.h"
 
 void ui_king_setup(void)
 {
@@ -116,6 +118,7 @@ void printstr(char* str, int x, int y, int tall)
 		printch(str[i], kram + i, tall);
 	}
 }
+#if DEBUGGER
 void printhex(u32 v, int bytes, int x, int y, int tall)
 {
 	int i;
@@ -132,6 +135,8 @@ void printhex(u32 v, int bytes, int x, int y, int tall)
 	}
 }
 
+#endif
+
 void ui_setup(void);
 /* Setup KING and stuff so we can overlay things.
  * Also setup a 7up vsync interrupt so that we can update consistently without
@@ -139,6 +144,8 @@ void ui_setup(void);
  */
 void ui_init(void)
 {
+  booting = 1;	/* initialized data is not loaded again after a game */
+  ink = 1;
   contrlr_pad_init(0);
   /* Setup KING */
   ui_king_setup();
@@ -151,17 +158,25 @@ void ui_init(void)
 }
 
 static u32 ui_oldpad;
+volatile u8 g_menu;
+#if DEBUGGER
 static u32 ui_dbgdisp;
 
 int ui_debugging(void) { return ui_dbgdisp != 0; }
 
+#endif
+
 void ui_setup(void)
 {
+#if DEBUGGER
   printstr("DEM DEBUGGINZ", 9,0x10, 1);
-  ui_oldpad = 0;
   ui_dbgdisp = 0;
+#endif
+  ui_oldpad = 0;
   g_running = 1;
 }
+
+#if DEBUGGER
 
 /* Debugger controls:
  *
@@ -294,6 +309,24 @@ void ui_update(void)
   ui_dbgdisp = dbgdisp;
   ui_oldpad = pad;
 }
+#else
+/* Moving one of the two MODE switches of the pad leads back to the menu. Where they are does not matter, and
+ * a contact that bounces does not count. */
+#define MODE_SWITCHES (1 << 12 | 1 << 14)
+void ui_update(void)
+{
+#if CD_GAMES
+  static u8 fields;
+  u32 now = contrlr_pad_read(0) & MODE_SWITCHES;
+  if(!ui_oldpad) ui_oldpad = now | 1;
+  if((ui_oldpad ^ 1) == now) fields = 0;
+  else if(++fields == 4) {
+    g_menu = 1;
+    g_running = 0;
+  }
+#endif
+}
+#endif
 
 static void clear_menu(void)
 {
@@ -302,7 +335,7 @@ static void clear_menu(void)
     king_kram_write(0);
 }
 
-#if CD_GAMES && DISC_PART != 2
+#if CD_GAMES
 #if DISC_PART == 1
 #define SET_CARD(card) g_card = card
 #else
@@ -318,70 +351,149 @@ static const struct { char *name; u8 cd, card; } items[] = {
   {PCE_CD_MEMORY == 2 ? "Arcade CD-ROM2" : "CD-ROM2 / Super CD", 1, 0},
 #endif
 };
-#define ITEMS (int)(sizeof(items) / sizeof(items[0]))	/* and below them the speed of the drive */
+/* Below the games */
+enum { SPEED = sizeof(items) / sizeof(items[0]), SAVE_TO, BOOT_DISC, ENTRIES = BOOT_DISC + (DISC_PART == 2) };
+/* The Arcade Card took the memory of the HuCard. */
+#define FIRST(again) (CD_OR_HUCARD && PCE_CD_MEMORY == 2 && (again))
+
+enum { BUTTON_I = 1, BUTTON_II = 2, UP = 0x100, RIGHT = 0x200, DOWN = 0x400, LEFT = 0x800 };
+static u32 buttons(void)
+{
+  static u32 old = ~0u;
+  u32 pad = boot_pad, down = pad & ~old;
+  old = pad;
+  return down;
+}
+
+static u32 wait_button(u32 which)
+{
+  u32 down;
+  while(!((down = buttons()) & which)) {}
+  return down;
+}
+
+static void title(void)
+{
+  clear_menu();
+  ink = 2;
+  printstr("P C   E N G I N E", 7, 36, 1);
+  ink = 3;
+  printstr("------------------------", 4, 59, 0);
+}
+
+#define ROW(i) (72 + (i) * 20)
+static void entry(int i, int at, char *text)
+{
+  if(i == at) {
+    ink = 2;
+    printstr(">", 5, ROW(i), 1);
+  }
+  ink = i == at ? 1 : 3;
+  printstr(text, 7, ROW(i), 1);
+}
+
+static void help(char *text)
+{
+  ink = 1;
+  printstr(text, 4, 204, 0);
+}
+
+static void print_free(int bytes, int x, int y)
+{
+  static char text[] = "    K free";
+  int k = bytes >> 10, i = 4;
+  text[0] = text[1] = text[2] = ' ';
+  do text[--i] = '0' + k % 10; while((k /= 10) && i);
+  printstr(text, x, y, 1);
+}
+
+/* Where to save. This is asked when the console starts, and by the menu later on. */
+static void ask_place(int first)
+{
+  static char *const names[] = {"Internal", "FX-BMP", "Nowhere"};
+  int state[2], free[2], at = LOW8(LOW_SAVE_TO) - 1;
+  for(int i = 0; i < 2; ++i) state[i] = save_look(i + 1, &free[i]);
+  /* Where there are saves already, else where there is room */
+  if(first)
+    at = state[0] == PLACE_USED ? 0 : state[1] == PLACE_USED ? 1 : state[0] == PLACE_FREE ? 0 : state[1] == PLACE_FREE ? 1 : 2;
+  else if(at < 0) at = 2;
+  for(;;) {
+    title();
+    ink = 1;
+    printstr("Keep saves of CD games in:", 3, 72, 1);
+    for(int i = 0; i < 3; ++i) {
+      entry(i + 1, at + 1, names[i]);
+      if(i == 2) break;
+      if(state[i] == PLACE_MISSING) printstr("not found", 17, ROW(i + 1), 1);
+      else if(state[i] == PLACE_UNFORMATTED) printstr("not formatted", 17, ROW(i + 1), 1);
+      else if(state[i] == PLACE_USED) printstr(" has saves", 17, ROW(i + 1), 1);
+      else print_free(free[i], 17, ROW(i + 1));
+    }
+    ink = 2;
+    if(at < 2 && state[at] == PLACE_FULL) printstr("Too full, 2K are needed.", 4, 158, 1);
+    if(at == 2 || state[at] < PLACE_FREE) printstr("Saves end with the power.", 4, 176, 1);
+    help("Up/Down  Move   I  Select");
+    u32 down = wait_button(UP | DOWN | BUTTON_I);
+    if(down & BUTTON_I) break;
+    at = (at + (down & DOWN ? 1 : 2)) % 3;
+  }
+  LOW8(LOW_SAVE_TO) = at < 2 ? at + 1 : SAVE_NOWHERE;
+}
+
+/* Waits for the disc. 0: the user went back. */
+static int ask_disc(char *one, char *two)
+{
+  title();
+  ink = 1;
+  printstr(one, 5, 88, 1);
+  printstr(two, 5, 108, 1);
+  printstr("I  Start     II  Back", 5, 174, 0);
+  return wait_button(BUTTON_I | BUTTON_II) & BUTTON_I;
+}
+
+static int menu(int again)
+{
+  static char *const places[] = {"Saves: nowhere", "Saves: internal", "Saves: FX-BMP"};
+  int at = FIRST(again);
+  if(!again) ask_place(1);
+  for(;;) {
+    title();
+    for(int i = FIRST(again); i < SPEED; ++i) entry(i, at, items[i].name);
+    entry(SPEED, at, LOW8(LOW_CD_1X) ? "CD speed: 1X original" : "CD speed: 2X fast");
+    entry(SAVE_TO, at, places[LOW8(LOW_SAVE_TO)]);
+    if(DISC_PART == 2) entry(BOOT_DISC, at, "Back to the boot disc");
+    help(at == SPEED || at == SAVE_TO ? "Up/Down  Move   I  Change" : "Up/Down  Move   I  Select");
+    u32 down = wait_button(at == SPEED ? UP | DOWN | LEFT | RIGHT | BUTTON_I : UP | DOWN | BUTTON_I);
+    if(down & (UP | DOWN)) {
+      at += down & DOWN ? 1 : -1;
+      if(at == ENTRIES) at = FIRST(again);
+      if(at < FIRST(again)) at = ENTRIES - 1;
+    } else if(at == SPEED) LOW8(LOW_CD_1X) ^= 1;
+    else if(at == SAVE_TO) ask_place(0);
+    else if(at == BOOT_DISC) {
+      /* The program that is better for other games is only there. */
+      if(ask_disc("Insert the boot disc.", "The console restarts.")) {
+        irq_disable();
+        ((void (*)(void))0xFFFFFFF0)();
+      }
+    } else if(!items[at].cd || (again ? ask_disc("Insert a", "PC Engine CD-ROM2.")
+                                      : ask_disc("Swap the boot disc for", "a PC Engine CD-ROM2."))) return at;
+  }
+}
 #endif
 
-/* The program for the Arcade Card has no menu if it comes second: the disc is in the drive already. */
-void ui_boot(void)
+/* The program for the Arcade Card has no menu if a game asked for it: the disc is in the drive already. */
+void ui_boot(int again)
 {
-#if CD_GAMES && DISC_PART != 2
-  {
-    u32 old = ~0u;
-    int swap = 0, item = 0, slow = 0;
+#if CD_GAMES
+  if(DISC_PART != 2 || again) {
     ui_tetsu_set_pal();
     tetsu_set_palette(0, 0x18a7);
     tetsu_set_palette(KING_PAL_BASE+2, 0xd0b3);
     tetsu_set_palette(KING_PAL_BASE+3, 0x8988);
     ui_tetsu_set_mode(1);
-    for(;;) {
-      clear_menu();
-      ink = 2;
-      printstr("P C   E N G I N E", 7, 36, 1);
-      ink = 3;
-      printstr("------------------------", 4, 59, 0);
-      ink = 1;
-      if(swap) {
-        printstr("Swap the boot disc for", 5, 88, 1);
-        printstr("a PC Engine CD-ROM2.", 5, 108, 1);
-        printstr("I  Start     II  Back", 5, 174, 0);
-      } else {
-        for(int i = 0; i < ITEMS; ++i) {
-          ink = i == item ? 1 : 3;
-          printstr(items[i].name, 8, 80 + i * 22, 1);
-        }
-        ink = item == ITEMS ? 1 : 3;
-        printstr(slow ? "CD speed: 1X original" : "CD speed: 2X fast", 8, 80 + ITEMS * 22, 1);
-        ink = 2;
-        printstr(">", 5, 80 + item * 22, 1);
-        ink = 1;
-        printstr(item == ITEMS ? "Up/Down  Move   I  Change" : "Up/Down  Move   I  Select", 4, 200, 0);
-      }
-      for(;;) {
-        u32 pad = boot_pad, down = pad & ~old;
-        old = pad;
-        if(!swap && (down & 0x500)) {
-          item += down & 0x400 ? 1 : ITEMS;
-          if(item > ITEMS) item -= ITEMS + 1;
-          break;
-        }
-        if(!swap && item == ITEMS && (down & 0xA01)) {
-          slow ^= 1;
-          break;
-        }
-        if(swap && (down & 2)) {
-          swap = 0;
-          break;
-        }
-        if(down & 1) {
-          if(!items[item].cd || swap) goto start;
-          swap = 1;
-          break;
-        }
-      }
-    }
-start:
+    int item = menu(again);
     while(boot_pad & 1) {}
-    LOW8(LOW_CD_1X) = slow;
 #if CD_OR_HUCARD
     g_cd_mode = items[item].cd;
 #endif
@@ -390,8 +502,6 @@ start:
     clear_menu();
     ui_setup();
   }
-#endif
-#if CD_GAMES
   tetsu_set_palette(0, 0x0088);
 #endif
   booting = 0;

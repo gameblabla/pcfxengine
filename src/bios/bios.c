@@ -2083,9 +2083,9 @@ static void backup(int n)
       }
     }
     /* The card writes zeros until one does not stay. */
-    memset32(g_backup, 0, sizeof g_backup);
+    memset32(g_backup, 0, BACKUP_SIZE);
     copy(g_backup, (const u8*)"HUBM", 4);
-    bram_set(0x8004, 0x8000 + sizeof g_backup);
+    bram_set(0x8004, 0x8000 + BACKUP_SIZE);
     bram_set(0x8006, 0x8010);
     bram_set(0x8010, 0);
     bm_done(0, 1);

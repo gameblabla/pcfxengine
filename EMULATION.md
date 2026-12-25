@@ -116,7 +116,7 @@ The 2 MiB of the Arcade Card take most of the RAM, which leaves the translator a
 Games without it get 512 KiB and full tables. Code that decides this at run time would be slower for both, so
 the disc has both programs, each with its own constants (`src/disc.S`, `DISC_PART`):
 
-- The BIOS loads both. The one with the card (170 KiB) is kept at `KEPT`, above the stack of the other, which starts and has the menu.
+- The BIOS loads both. The one with the card (174 KiB) is kept at `KEPT`, above the stack of the other, which starts and has the menu.
   About 200 KiB of its RAM are still free.
 - A game that wants the card reads its ID or version at $1AFE or $1AFF. Sapphire does that in the first program that it
   loads, before it shows anything. The first program then resets the devices and copies the second over itself, which boots the
@@ -130,9 +130,34 @@ Boot `fxeng_cd.cue`. Use Up or Down and button I. At the swap prompt,
 replace the boot disc with a PC Engine game disc without resetting.
 Press I after closing the drive, or II to go back. The game starts at once.
 
+### Saves
+
+When the console starts, it asks where to keep the saves of CD games: in its internal memory, on an FX-BMP, or nowhere. The cursor starts
+where there are saves already, else where there is room. The menu can change this later. `src/save.c` keeps
+the 2 KiB of backup RAM, which all games share as on a PC Engine, in `/SRAM/PCEBRAM.SAV` or `/CARD/PCEBRAM.SAV`:
+
+- It is read before a game starts, and written half a second after the last change (`save_poll`), so wait a second before the power goes off.
+- The question shows the free memory, and warns if there are less than 2 KiB, no card, or one without a format. It never formats anything.
+- A game is not told if writing fails. The backup RAM then lasts until the power goes off. It is tried again
+  after the next change. A place without a file gets what the last game left.
+- The file system is that of the BIOS. `src/bios/fsys.S` calls it with our own gp, since libgamefx lets it write to $1F0000, where
+  we have the second program or the Arcade Card. It borrows the disc buffer as its heap.
+
+HuCards have no backup RAM here.
+
+### Back to the menu
+
+Moving either MODE switch of the pad during a game goes back to the menu. The program silences the
+devices and starts over (`menu_return` in `main.c`), only the settings from $7C00 on and the backup RAM stay. The game itself is lost.
+
+The program for the Arcade Card has a menu of its own then, as the first is no longer in RAM. It also runs games
+without the card, but slower. "Back to the boot disc" restarts the console, for the disc with both programs.
+
+`make DEBUGGER=1` gives the switches their old use: MODE 2 shows the registers of the guest, MODE 1 also stops it.
+
 ### CD speed
 
-The last entry of the menu, changed with Left, Right or I. It starts at 2X.
+An entry of the menu below the games, changed with Left, Right or I. It starts at 2X.
 
 The drive of the PC-FX reads data at double speed and audio at normal speed, and its firmware chooses that itself. NEC's
 SCSI reference has no command for it (page 2BH of MODE SELECT is the pitch of audio), so the menu does not change the drive. It
@@ -201,8 +226,7 @@ once froze with the drive waiting for the rest of a command, probably since
 one was sent while it was still seeking.
 
 The CD interface exposes 64 KiB at banks 80–87 and 192 KiB at 68–7F
-(hex). Bank F7 holds a formatted, volatile backup area. Saves do not
-survive a power cycle. The guest issues SCSI commands at $1800–$180F.
+(hex). Bank F7 holds the backup RAM, see above. The guest issues SCSI commands at $1800–$180F.
 READ(6) uses READ(10) commands via KING KRAM word 0x8000, see above. The
 drive takes about half a second to start, so a command fetches the whole
 request, up to 64 sectors, and that many ahead if it follows on from the
@@ -527,7 +551,7 @@ instruction there also looks for translated code.
 
 | Command | Checks |
 | --- | --- |
-| `tests/turbo.py` | Results of the turbo-tests in `rom_tests`, which compare with a real console, against the list of known failures |
+| `tests/turbo.py` | Results of the turbo-tests in `rom_tests`, which compare with a real console, against the list of known failures. `interrupts` 5 and 6 also fail at some start times of the ROM |
 | `tests/lockstep.py` | Both cores compute the same registers, RAM and VDC state on every card in `tests/roms` |
 | `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves and cross banks. Odd seeds use the memory layout of NES ports. Try `--defs=-DJIT_FLUSH_EVERY=37`, and `--memory 2 --defs=-DJIT_TABLES=5` for the Arcade build |
 | `tests/raster.py` | A split screen stays in place on both cores while the guest is busy, a picture that scrolls every line on its own is right, and interrupts do not change pad reads |
@@ -540,6 +564,7 @@ instruction there also looks for translated code.
 | `tests/cdcopy.py` | The BIOS calls that copy move the right data between the disc, RAM, VRAM and ADPCM RAM |
 | `tests/bios.py` | About 200 calls leave the same registers, variables, VRAM, colors and ADPCM RAM with the native BIOS as the System Card did, of which `tests/bios.json.gz` is a recording. What the card's loops leave behind by chance is listed there and skipped |
 | `tests/onedisc.py` | The disc with two programs starts the right one, also if a game looks for the Arcade Card late, with sound and interrupts running |
+| `tests/saves.py` | Saves get to the chosen place and back after the power was off, also with a full memory or no card. MODE switches lead back to the menu from both programs |
 | `tests/arcade.py` | Random use of the ports, registers and shifter of the Arcade Card gives the same as a model, with addresses around the borders between its kinds of memory |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump, with `v810-objdump` |
