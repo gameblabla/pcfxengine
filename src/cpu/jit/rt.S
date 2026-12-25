@@ -1046,6 +1046,241 @@ lz_copy_end:
 	be	1f
 	addi	LZ_COPY, r29, r29
 1:	jr	_rt_jmpw
+
+/* Loops that jit.c recognizes by their instructions, see kernel_at. Like _rt_lz,
+ * these do whole iterations that end before the next event and leave the rest
+ * to the block, whose header follows the data.
+ *
+ * Print a string: LDA (p),Y / INY / CMP #$FF / BEQ / STA $0002 / LDA high /
+ * STA $0003 / BRA. Data: p, high, cost per iteration, 0. */
+	.global	_rt_text, _rt_mask, _rt_words
+	.balign	4
+_rt_text:
+	ld.b	LOW_VDC+1[r0], r10
+	cmp	2, r10
+	bne	kernel_not
+	ld.b	0[lp], r6
+	andi	0xFF, r6, r6
+	ld.h	0x2000[r6], r6
+	andi	0x1FFF, r6, r10
+	addi	-0x1F00, r10, r0
+	bgt	kernel_not
+	mov	r6, r10
+	sar	11, r10
+	ld.w	LOW_JRD[r10], r11
+	andi	1, r11, r0
+	bne	kernel_not
+	add	r11, r6
+	ld.b	1[lp], r8
+	andi	0xFF, r8, r8
+	ld.b	0x2000[r8], r8
+	andi	0xFF, r8, r8		/* A after an iteration */
+	mov	r8, r7
+	shl	8, r7
+	movhi	1, r7, r7	/* so that no word is 0 below */
+	ld.h	2[lp], r9
+	ld.h	LOW_VDC+2[r0], r14
+	ld.h	LOW_VDC+4[r0], r15
+	mov	0, r12
+1:	cmp	r9, ERG_LEFT
+	ble	2f
+	mov	r6, r10
+	add	ERG_Y, r10
+	ld.b	0[r10], r10
+	cmp	-1, r10
+	be	2f
+	sub	r9, ERG_LEFT
+	andi	0xFF, r10, r12
+	or	r7, r12
+	out.h	r12, 0x404[r0]
+	add	r14, r15
+	add	1, ERG_Y
+	andi	0xFF, ERG_Y, ERG_Y
+	br	1b
+2:	cmp	0, r12
+	be	kernel_not
+	st.h	r12, LOW_VDC+8[r0]
+	st.h	r15, LOW_VDC+4[r0]
+	mov	r8, ERG_A
+	mov	r8, r23
+	mov	0, r22
+kernel_not:
+	add	12, lp
+	jmp	[lp]
+
+/* Two of LDA (p),Y / AND (q),Y / STA (d),Y / INY, then DEX / BNE. Data: p, q,
+ * d, cost. */
+	.balign	4
+_rt_mask:
+	ld.b	0[lp], r6
+	ld.b	1[lp], r7
+	ld.b	2[lp], r8
+	andi	0xFF, r6, r6
+	andi	0xFF, r7, r7
+	andi	0xFF, r8, r8
+	ld.h	0x2000[r6], r6
+	ld.h	0x2000[r7], r7
+	ld.h	0x2000[r8], r8
+	mov	r6, r10
+	or	r8, r10
+	or	ERG_Y, r10
+	andi	1, r10, r0
+	bne	kernel_not
+	andi	0x1FFF, r6, r10
+	andi	0x1FFF, r7, r11
+	andi	0x1FFF, r8, r12
+	movea	0x1F00, r0, r13
+	cmp	r13, r10
+	bgt	kernel_not
+	cmp	r13, r11
+	bgt	kernel_not
+	cmp	r13, r12
+	bgt	kernel_not
+	mov	r6, r10
+	mov	r7, r11
+	mov	r8, r12
+	sar	11, r10
+	sar	11, r11
+	sar	11, r12
+	ld.w	LOW_JRD[r10], r10
+	ld.w	LOW_JRD[r11], r11
+	ld.w	LOW_JWR[r12], r12
+	mov	r10, r13
+	or	r11, r13
+	or	r12, r13
+	andi	1, r13, r0		/* I/O or translated code */
+	bne	kernel_not
+	add	r10, r6
+	add	r11, r7
+	add	r12, r8
+	mov	r8, r10
+	shr	13, r10
+	cmp	1, r10			/* might change the pointers */
+	be	kernel_not
+	add	ERG_Y, r6
+	add	ERG_Y, r7
+	add	ERG_Y, r8
+	ld.b	3[lp], r9
+	mov	ERG_X, r12
+	andi	1, r7, r0
+	bne	3f
+1:	cmp	1, ERG_X
+	be	2f
+	cmp	r9, ERG_LEFT
+	ble	2f
+	ld.h	0[r6], r10
+	ld.h	0[r7], r11
+	sub	r9, ERG_LEFT
+	and	r11, r10
+	st.h	r10, 0[r8]
+	add	2, r6
+	add	2, r7
+	add	2, r8
+	add	-1, ERG_X
+	andi	0xFF, ERG_X, ERG_X
+	add	2, ERG_Y
+	andi	0xFF, ERG_Y, ERG_Y
+	bne	1b
+2:	cmp	r12, ERG_X
+	be	kernel_not
+	mov	r10, ERG_A
+	shr	8, ERG_A
+	andi	0xFF, ERG_A, ERG_A
+	mov	ERG_X, r23
+	br	kernel_not
+3:	/* The second pointer is odd. */
+	addi	1, r7, r10
+	cmp	r8, r10			/* reads the byte just stored */
+	be	kernel_not
+1:	cmp	1, ERG_X
+	be	2b
+	cmp	r9, ERG_LEFT
+	ble	2b
+	ld.b	0[r7], r11
+	ld.b	1[r7], r13
+	ld.h	0[r6], r10
+	andi	0xFF, r11, r11
+	shl	8, r13
+	or	r13, r11
+	sub	r9, ERG_LEFT
+	and	r11, r10
+	st.h	r10, 0[r8]
+	add	2, r6
+	add	2, r7
+	add	2, r8
+	add	-1, ERG_X
+	andi	0xFF, ERG_X, ERG_X
+	add	2, ERG_Y
+	andi	0xFF, ERG_Y, ERG_Y
+	bne	1b
+	br	2b
+
+/* Copy words to VRAM, setting the address each time. See words_at. Data: p, d,
+ * cost. The last word before Y wraps is left to the block. */
+	.balign	4
+words_not:
+	jr	kernel_not
+_rt_words:
+	andi	PFLG_I, ERG_P, r0	/* the CLI would take effect */
+	bne	words_not
+	ld.b	0[lp], r6
+	ld.b	1[lp], r7
+	andi	0xFF, r6, r6
+	andi	0xFF, r7, r7
+	ld.h	0x2000[r6], r6
+	andi	1, ERG_Y, r0
+	bne	words_not
+	andi	0x1FFF, r6, r10
+	addi	-0x1F00, r10, r0
+	bgt	words_not
+	mov	r6, r10
+	sar	11, r10
+	ld.w	LOW_JRD[r10], r11
+	andi	1, r11, r0
+	bne	words_not
+	add	r11, r6
+	add	ERG_Y, r6
+	ld.h	0x2000[r7], r15
+	ld.h	2[lp], r9
+	mov	0, r12
+	mov	2, r14
+1:	addi	-0xFE, ERG_Y, r0
+	be	2f
+	cmp	r9, ERG_LEFT
+	ble	2f
+	ld.b	0[r6], r10
+	ld.b	1[r6], r11
+	sub	r9, ERG_LEFT
+	andi	0xFF, r10, r10
+	shl	8, r11
+	or	r10, r11
+	st.b	r0, LOW_VDC+1[r0]	/* first, for the 7up handler */
+	out.h	r0, 0x400[r0]
+	out.h	r15, 0x404[r0]
+	st.b	r14, LOW_VDC+1[r0]
+	out.h	r14, 0x400[r0]
+	out.h	r11, 0x404[r0]
+	add	2, r6
+	add	2, ERG_Y
+	mov	1, r12
+	add	1, r15
+	andi	0xFF, r15, r0
+	bne	1b
+	add	-4, ERG_LEFT
+	br	1b
+2:	cmp	0, r12
+	be	words_not
+	st.h	r15, 0x2000[r7]
+	st.h	r11, LOW_VDC+8[r0]
+	ld.h	LOW_VDC+2[r0], r10
+	add	r15, r10
+	add	-1, r10			/* the last address plus the step */
+	st.h	r10, LOW_VDC+4[r0]
+	shr	8, r11
+	andi	0xFF, r11, ERG_A
+	mov	ERG_Y, r23
+	mov	1, r22
+	jr	kernel_not
 #endif
 
 /* ---- interpreter side ---- */

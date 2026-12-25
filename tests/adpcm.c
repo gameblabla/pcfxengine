@@ -10,7 +10,7 @@ enum { IRQ_IRQ2 = 1, g_cd_mode = 1 };
 static struct {
   int irq_pend;
   u32 frames;
-  u8 speed;
+  u8 speed, y, s;
 } g_cpu;
 static u32 reg, regs[96], cursor;
 static u16 kram[0x40000];
@@ -45,9 +45,11 @@ static void king_kram_write(u16 v)
 #define irq_restore(s) ((void)(s))
 #define mem_backup_enable(x) ((void)(x))
 static u8 guest[0x10000];
-static u8 *g_mpr_write[8];
+static u8 *g_mpr_write[8], *g_mprmap[8], g_mprmap_val[8];
+#define g_cpuram (guest + 0x2000)
 static u8 mem_r8(u16 a) { return guest[a]; }
 #include "io/cdrom.c"
+#define write_port(a, v) ext1_io_w(a, v, 0, 0)
 
 void adpcm_set_control(adpcm_rate r, u8 a, u8 b, u8 c, u8 d) {}
 void adpcm_set_volume(u8 c, u8 l, u8 r) {}
@@ -71,20 +73,20 @@ int eris_cd_read_dma(u32 sector, u8 *buf, u32 size, u32 base, u32 words)
 static void transfer(u16 start, int skip)
 {
   ext1_reset();
-  ext1_io_w(8, start);
-  ext1_io_w(9, start >> 8);
-  ext1_io_w(13, 3);
+  write_port(8, start);
+  write_port(9, start >> 8);
+  write_port(13, 3);
   sectors = 33;
   lba = 0;
   read_chunk();
   for (int i = 0; i < skip; ++i)
     assert(ext1_io_r(8, 0, 0) == pattern(i));
-  ext1_io_w(11, 1);
+  write_port(11, 1);
   assert(phase == STATUS && !port[11] && !cursor);
   assert(remaining == 33 * 2048u - skip && !(port[3] & 4));
   for (u32 i = 2048; i < 33 * 2048; ++i)
     assert(samples[(u16)(start + i - skip)] == pattern(i));
-  ext1_io_w(13, 12);
+  write_port(13, 12);
   ext1_io_r(10, 0, 0);
   assert(ext1_io_r(10, 0, 0) == pattern(65536 + skip));
 }
@@ -97,12 +99,12 @@ static void read_time(void)
   for (int again = 0; again < 2; ++again) {
     ext1_reset();
     cd_cycles = 0;
-    ext1_io_w(0, 0);
+    write_port(0, 0);
     for (int i = 0; i < 6; ++i) {
       assert(!cd_cycles);
-      ext1_io_w(1, read[i]);
-      ext1_io_w(2, 128);
-      ext1_io_w(2, 0);
+      write_port(1, read[i]);
+      write_port(2, 128);
+      write_port(2, 0);
     }
     assert(phase == DATA && length == 4096);
     assert(cd_cycles == (again ? 0 : 119665));
@@ -193,14 +195,16 @@ static void compare(void)
   }
 }
 
-/* The read loop of the System Card at $EA99, entered with Y = 0 */
-static u32 read_loop(u32 to, u32 count, u32 locked)
+/* The read loop of the System Card at $EA99, entered with Y = 0. An event is due
+ * every span cycles, which no copy may pass. */
+static u32 read_loop(u32 to, u32 count, u32 locked, s32 span)
 {
   static const u8 code[] = {
     0xad, 0x08, 0x18, 0x91, 0xfa, 0xa5, 0xf8, 0xd0, 0x02, 0xc6, 0xf9,
     0x3a, 0x85, 0xf8, 0x05, 0xf9, 0xf0, 0x0a, 0xc8, 0xd0, 0xeb, 0xe6,
     0xfb, 0xca, 0xd0, 0xe6, 0x80, 0xc4};
   u32 y = 0, reads = 0;
+  s32 left = span;
   memset(guest, 0, sizeof(guest));
   memcpy(guest + 0xea99, code, sizeof(code));
   for (int i = 0; i < 7; ++i)
@@ -211,7 +215,14 @@ static u32 read_loop(u32 to, u32 count, u32 locked)
   guest[0x20fa] = to;
   guest[0x20fb] = to >> 8;
   do {
-    u8 v = ext1_io_r(8, 0xea9c, y);
+    g_cpu.y = y;
+    cd_cycles = 0;
+    u8 v = ext1_io_r(8, 0xea9c, left);
+    y = g_cpu.y;
+    assert(!cd_cycles || (s32)cd_cycles < left);
+    left -= cd_cycles + 38;
+    if (left <= 0)
+      left += span;
     u32 a = (guest[0x20fa] | guest[0x20fb] << 8) + y;
     guest[a] = v;
     g_mpr_write[a >> 13] = guest + (a & 0xe000); /* as jit_store does */
@@ -235,13 +246,16 @@ static void page_copy(void)
     sectors = 12;
     lba = disc_count = 0;
     read_chunk();
-    u32 reads = read_loop(to, count, seed >> 24 & ~2); /* not the zero page */
+    s32 span = t & 1 ? 119665 : 1000 + (seed >> 10) % 20000;
+    g_cpu.speed = 1;
+    u32 reads = read_loop(to, count, seed >> 24 & ~2, span); /* not the zero page */
     for (u32 i = 0; i < count; ++i)
       assert(guest[to + i] == pattern(i));
     assert(!guest[to - 1] && !guest[to + count]);
     assert(guest[0x20fa] == (u8)to);
     assert(guest[0x20fb] == (u8)((to >> 8) + ((count - 1) >> 8)));
-    assert(reads <= 256 * 4 + 72 && ext1_io_r(8, 0, 0) == pattern(count));
+    /* One at each end of a page, bank and span, and up to 256 at first */
+    assert(reads <= 72 * 3 + count * 38 / span * 2 + 8 && ext1_io_r(8, 0, 0) == pattern(count));
   }
 }
 
@@ -252,27 +266,27 @@ int main(void)
   transfer(0xfffc, 0);
   transfer(0xffff, 3);
   ext1_reset();
-  ext1_io_w(2, 4);
-  ext1_io_w(9, 128);
-  ext1_io_w(13, 16);
-  ext1_io_w(10, 0x37);
+  write_port(2, 4);
+  write_port(9, 128);
+  write_port(13, 16);
+  write_port(10, 0x37);
   assert(remaining == 32768 && !g_cpu.irq_pend);
-  ext1_io_w(13, 0);
+  write_port(13, 0);
   ext1_io_r(10, 0, 0);
   assert(remaining == 32767 && !g_cpu.irq_pend);
   assert(ext1_io_r(10, 0, 0) == 0x37 && g_cpu.irq_pend);
-  ext1_io_w(10, 0);
-  ext1_io_w(10, 0);
-  ext1_io_w(10, 0);
+  write_port(10, 0);
+  write_port(10, 0);
+  write_port(10, 0);
   assert(remaining == 32769 && !g_cpu.irq_pend);
   remaining = 0x1ffff;
-  ext1_io_w(10, 0);
+  write_port(10, 0);
   assert(remaining == 0x1ffff);
   ext1_reset();
-  ext1_io_w(2, 8);
+  write_port(2, 8);
   ext1_io_r(10, 0, 0);
   assert(port[12] == 1 && g_cpu.irq_pend);
-  ext1_io_w(13, 16);
+  write_port(13, 16);
   assert(!port[12] && !g_cpu.irq_pend);
 
   struct converter c = {0};
@@ -284,11 +298,11 @@ int main(void)
   memset(samples, 0x08, sizeof samples);
   for (int d = 1; d <= 16; ++d) {
     ext1_reset();
-    ext1_io_w(14, 16 - d);
-    ext1_io_w(2, 8);
+    write_port(14, 16 - d);
+    write_port(2, 8);
     remaining = 3073;
     read_addr = 65535;
-    ext1_io_w(13, 0x60);
+    write_port(13, 0x60);
     event(0);
     assert(cursor - BASE == (1024u * d >> rate));
     if (d == 1)
@@ -302,7 +316,7 @@ int main(void)
   }
   ext1_reset();
   remaining = 4096;
-  ext1_io_w(13, 0x60);
+  write_port(13, 0x60);
     event(0);
   event(1); /* Previous end reached during upload. */
   assert(read_addr == BLOCK && remaining == 3072 && port[12] == 8);
@@ -311,11 +325,11 @@ int main(void)
   event(1);
   assert(port[12] == 1);
   ext1_reset();
-  ext1_io_w(13, 0x20);
+  write_port(13, 0x20);
   event(0);
   event(2);
   assert(port[12] == 9);
-  ext1_io_w(13, 0x80);
+  write_port(13, 0x80);
   assert(!regs[0x50] && !port[12] && !(port[3] & 12));
   compare();
   puts("ADPCM tests passed");

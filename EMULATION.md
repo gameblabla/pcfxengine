@@ -43,7 +43,8 @@ middle of the picture remains approximate.
 
 Writes that change nothing are dropped early, and so are BYR writes that only
 continue the count. A game that writes a register on every line is still
-slow, see `tests/raster.py`.
+slow, see `tests/raster.py`. The title of Valis moves its logo like this and runs
+at 25 to 50% meanwhile.
 
 In Valis stage 1 the status bar is drawn 16 lines too low in about 1% of
 frames. The cause is not known.
@@ -95,9 +96,13 @@ survive a power cycle. The guest issues SCSI commands at $1800–$180F.
 READ(6) uses synchronous READ(10) commands via KING KRAM word 0x8000. The
 drive takes about half a second to start, so a command fetches the whole
 request, up to 64 sectors, and that many ahead if it follows on from the
-last one. The byte loop of the System Card is recognized by its code and
-replaced a page at a time. It is still charged its time, since games run
-scripts in the VBlank during a load. The V810 waits for the drive, so each
+last one. The loops of the System Card that copy from the disc to RAM or VRAM and
+between RAM and ADPCM RAM are recognized by their code. `cdrom.c` does as many of
+their iterations at once as fit before the next event. They are still charged
+their time, since games run
+scripts in the VBlank during a load. `-DNO_BULK=1` turns this off. Valis keeps the
+pictures of its cutscenes in ADPCM RAM, and stood still for ten seconds when it
+fetched them a byte at a time. The V810 waits for the drive, so each
 access also takes the guest a frame, and it sees a VBlank like during a real
 seek. Without that Valis could hang with a black screen after START in the
 intro. The drive handles CD audio, TOC and
@@ -293,6 +298,9 @@ the reasoning behind the design. What was built differs in a few points:
   it that end before the next event, with the cycles they take on the PC Engine. The
   translated code does the rest. `-DNO_LZ` turns this off, as does the test mode
   without `DET_LOOSE=1`.
+- `kernel_at` does the same for three small loops: the one that prints the menu of
+  the System Card, and two in Valis that cut a shape out of a picture and copy it
+  to VRAM. `-DNO_KERNELS` turns them off.
 - A write to VDC port 2 and one to port 3 soon after become one call.
 - A short subroutine in the same bank becomes part of the block that calls it,
   if it is straight code but for branches forward and leaves the stack alone.
@@ -361,6 +369,8 @@ instruction there also looks for translated code.
 | `tests/palette.py` | Block transfers of colors give the same palette as a model |
 | `tests/waitloop.py` | Skipping wait loops with subroutine calls leaves the same state as running them |
 | `tests/unpack.py` | The native decompressor for Valis leaves the same state as the guest code, on random data with interrupts in between |
+| `tests/kernels.py` | The same for the loops in `kernel_at` |
+| `tests/cdcopy.py` | The bulk copies of the System Card's loops move the right data, and take the guest as long as the loops |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump, with `v810-objdump` |
 

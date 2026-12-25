@@ -49,7 +49,7 @@ def run(cue, core, frames):
         symbols = subprocess.check_output([NM, "fxeng.elf"], cwd=tmp, text=True)
         offsets = {name: int(addr, 16) for addr, _, name in map(str.split, symbols.splitlines())
                    if name in ("_g_cpu", "_g_cpuram")}
-        (path / "pad").write_text("1300 0x01\n1330 NONE\n1450 0x01\n1480 NONE\n3000 START\n3150 NONE\n")
+        (path / "pad").write_text("1300 0x01\n1330 NONE\n1450 0x01\n1480 NONE\n3000 START\n3030 NONE\n")
         subprocess.run([EMU, "boot.cue", "--auto-run", "--commands", "pad",
                         "--swap-disc", "1400", cue.resolve(strict=True), "--frames", str(frames),
                         "--ram-csv", "log", "--ram-word", hex(offsets["_g_cpu"] + 4),

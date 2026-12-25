@@ -38,9 +38,13 @@ _cd_io_r:
 	st.w	lp, 0[sp]
 	st.w	r10, 4[sp]
 	st.b	r0, LOW_RUN[r0]
-	mov	r29, r7			/* PC and Y of the interpreter */
-	mov	r24, r8
+	st.b	r24, LOW_CPU+0x0D[r0]	/* Y and S, for the copy loops */
+	st.b	r28, LOW_CPU+0x08[r0]
+	mov	r29, r7			/* PC of the interpreter */
+	mov	r20, r8
 	jal	_ext1_io_r
+	ld.b	LOW_CPU+0x0D[r0], r24
+	andi	0xFF, r24, r24
 	br	1f
 _cd_io_w:
 	add	-8, sp
@@ -48,6 +52,8 @@ _cd_io_w:
 	st.w	lp, 0[sp]
 	st.w	r10, 4[sp]
 	st.b	r0, LOW_RUN[r0]
+	mov	r29, r8
+	mov	r20, r9
 	jal	_ext1_io_w
 1:	/* Charge the time it took. */
 	movhi	hi(_cd_cycles), r0, r12

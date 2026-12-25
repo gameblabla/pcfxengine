@@ -68,7 +68,7 @@ def main():
     p.add_argument("cue", type=Path)
     p.add_argument("--frames", type=int, default=7000)
     p.add_argument("--out", type=Path, default=ROOT / "build-prof")
-    p.add_argument("--pad", default="1300 0x01\n1330 NONE\n1450 0x01\n1480 NONE\n3000 START\n3150 NONE\n")
+    p.add_argument("--pad", default="1300 0x01\n1330 NONE\n1450 0x01\n1480 NONE\n3000 START\n3030 NONE\n")
     p.add_argument("--top", type=int, default=40)
     p.add_argument("--no-build", action="store_true")
     a = p.parse_args()

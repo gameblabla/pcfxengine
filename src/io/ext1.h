@@ -4,8 +4,8 @@
 void ext1_init(void);
 void ext1_reset(void);
 
-u8 ext1_io_r(u16 adr, u32 pc, u32 y);
-void ext1_io_w(u16 adr, u8 dat);
+u8 ext1_io_r(u16 adr, u32 pc, s32 left);
+void ext1_io_w(u16 adr, u8 dat, u32 pc, s32 left);
 
 /* Wrappers for the CPU cores, see ext2.S */
 u8 cd_io_r(u16 adr);

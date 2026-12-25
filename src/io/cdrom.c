@@ -1,5 +1,7 @@
 #include "top.h"
 #include "adpcm.h"
+#include "cdmem.h"
+#include "low.h"
 #include <eris/cd.h>
 #include <eris/scsi.h>
 #include <pcfx/sound.h>
@@ -537,48 +539,224 @@ void ext1_reset(void)
     set_volume();
 }
 
-/* The System Card reads into RAM with a loop of about ten instructions per
- * byte. If this read comes from there, copy a page and leave the byte after
- * it to the loop. A page takes it back to the same Y with the pointer one
- * page on, and it uses X only to look at the phase again. The caller charges
- * the time of the loop: games run scripts in the VBlank meanwhile, and Valis
- * hangs if a load takes no time.
- * Banks with translated code are not writable here: the store of the loop
- * itself drops the translations, then the next read gets on with the copy. */
-static void copy_page(u32 pc, u32 y)
+/* The System Card moves data with loops of a dozen instructions per byte, which
+ * the interpreter runs since they read a port. If this read comes from one of
+ * them, do as many iterations as fit before the next event, and leave the state
+ * of the guest as they would. The one that reads now is left to the guest, and
+ * so is the last of the inner loop. The caller charges the time: games run
+ * scripts in the VBlank meanwhile, and Valis hangs if a load takes no time. */
+#ifndef NO_BULK
+#define NO_BULK 0
+#endif
+#if JIT
+extern u8 code_map[][0x400], bank_protected[];	/* see jit.c */
+#endif
+
+/* How many of the n bytes from guest address to on can be stored without the
+ * translator or a device noticing? At most up to the end of the bank. */
+static u32 writable(u32 to, u32 n, u8 **host)
 {
-  static const u8 loop[] = {
+  u32 page = to >> 13, ofs = to & 0x1fff;
+  u8 *p = g_mpr_write[page];
+  if (n > 0x2000 - ofs)
+    n = 0x2000 - ofs;
+#if JIT && PCE_CD_MEMORY
+  if (!p && g_mprmap[page] && bank_protected[g_mprmap_val[page]]) {
+    /* Only CD RAM is ever protected. Stop at a byte that was translated. */
+    const u8 *map = code_map[g_mprmap_val[page] - 0x68];
+    u32 i = ofs, end = ofs + n;
+    while (i < end && !(map[i >> 3] >> (i & 7) & 1))
+      i += map[i >> 3] ? 1 : 8 - (i & 7);
+    n = (i < end ? i : end) - ofs;
+    p = g_mprmap[page];
+  }
+#endif
+  /* The pointer, the count and the stack are not to be overwritten. */
+  if (!p || (p == g_cpuram && ofs < 0x200))
+    return 0;
+  *host = p + ofs;
+  return n;
+}
+
+static int code_is(u32 pc, const u8 *code, u32 n)
+{
+  for (u32 i = 0; i < n; ++i)
+    if (mem_r8(pc + i) != code[i])
+      return 0;
+  return 1;
+}
+
+static u32 least(u32 a, u32 b) { return a < b ? a : b; }
+
+#define WORD(p, i) ((p)[i] | (p)[(i) + 1] << 8)
+#define SET_WORD(p, i, v) ((p)[i] = (v), (p)[(i) + 1] = (v) >> 8)
+/* A borrow or carry to an upper byte of the pointer or count takes a DEC or INC
+ * in place of a taken branch. */
+#define CARRY_CYCLES 4
+#define COPY_OUT_CYCLES 58	/* per byte in write_samples */
+
+/* How many iterations fit into left cycles with n carries at most? */
+static u32 fitting(s32 left, u32 cost, u32 carries)
+{
+  left -= 1 + carries * CARRY_CYCLES;
+  return left > 0 ? left / cost : 0;
+}
+
+static void charge(u32 cycles) { cd_cycles += cycles << (g_cpu.speed ? 0 : 2); }
+
+/* LDA $1808 of a read to memory at ($FA),Y or to VRAM. pc is that of the next
+ * instruction, left the cycles to the next event. */
+static void copy_data(u32 pc, s32 left)
+{
+  static const u8 to_ram[] = {
     0xad, 0x08, 0x18, 0x91, 0xfa, 0xa5, 0xf8, 0xd0, 0x02, 0xc6, 0xf9,
     0x3a, 0x85, 0xf8, 0x05, 0xf9, 0xf0, 0x0a, 0xc8, 0xd0, 0xeb, 0xe6,
     0xfb, 0xca, 0xd0, 0xe6, 0x80, 0xc4};
-  u32 i;
-  if (phase != DATA || length - pos <= 256)
+  static const u8 to_vram[] = {
+    0xad, 0x08, 0x18, 0x8d, 0x02, 0x00, 0xea, 0xea, 0xea, 0xea, 0xea, 0xea,
+    0xea, 0xea, 0xad, 0x08, 0x18, 0x8d, 0x03, 0x00, 0xa5, 0xf8, 0x38, 0xe9,
+    0x02, 0x85, 0xf8, 0xa5, 0xf9, 0xe9, 0x00, 0x85, 0xf9, 0x05, 0xf8, 0xf0,
+    0x08, 0x88, 0xd0, 0xd8};
+  u8 *zp = g_mpr_write[1], *to;
+  u32 y = g_cpu.y, n, i;
+  if (NO_BULK || length - pos < 4 || zp != g_cpuram)
     return;
+  if (!g_cpu.speed)
+    left >>= 2;
   pc = (pc - 3) & 0xffff;
-  for (i = 0; i < sizeof(loop); ++i)
-    if (mem_r8(pc + i) != loop[i])
-      return;
-  u8 *zp = g_mpr_write[1];
-  if (!zp)
-    return;
-  u32 left = ((zp[0xf8] | zp[0xf9] << 8) - 1) & 0xffff;
-  u32 to = (zp[0xfa] | zp[0xfb] << 8) + (y & 0xff);
-  /* The pointer and the count are not to be overwritten. */
-  if (left < 256 || to < 0x4000 || to > 0xff00)
-    return;
-  u8 *bank = g_mpr_write[to >> 13], *next = g_mpr_write[(to + 255) >> 13];
-  if (!bank || !next)
-    return;
   const u8 *from = source + pos;
-  for (i = to; i < to + 256; ++i)
-    (i >> 13 == to >> 13 ? bank : next)[i & 0x1fff] = *from++;
-  pos += 256;
-  --zp[0xf9];
-  ++zp[0xfb];
-  cd_cycles += (256 * 38 + 16) << (g_cpu.speed ? 0 : 2);
+  u32 count = WORD(zp, 0xf8);
+  n = (count - 1) & 0xffff;
+  if (code_is(pc, to_ram, sizeof(to_ram))) {
+    n = least(least(n, length - pos - 1), least(255 - y, fitting(left, 38, 1)));
+    n = writable((WORD(zp, 0xfa) + y) & 0xffff, n, &to);
+    if (!n)
+      return;
+    for (i = 0; i < n; ++i)
+      to[i] = from[i];
+    pos += n;
+    g_cpu.y = y + n;
+    SET_WORD(zp, 0xf8, count - n);
+    charge(n * 38 + ((count & 0xff) < n ? CARRY_CYCLES : 0));
+  } else if (g_mprmap_val[0] == 0xff && LOW8(LOW_VDC + 1) == 2 &&
+             code_is(pc, to_vram, sizeof(to_vram))) {
+    n = least(least(n, length - pos - 1) / 2,
+              least((y - 1) & 0xff, fitting(left, 70, 0)));
+    if (!n)
+      return;
+    u32 word = 0;
+    for (i = 0; i < n; ++i) {
+      word = from[0] | from[1] << 8;
+      out16(0x404, word);
+      from += 2;
+    }
+    /* The write address and the latch of the data port, see vdc.S */
+    u16 *vdc = (u16 *)LOW_VDC;
+    vdc[2] += vdc[1] * n;
+    vdc[4] = word;
+    pos += 2 * n;
+    g_cpu.y = y - n;
+    SET_WORD(zp, 0xf8, count - 2 * n);
+    charge(n * 70);
+  }
 }
 
-u8 ext1_io_r(u16 adr, u32 pc, u32 y)
+/* LDA $180A in the subroutine that waits for ADPCM RAM and reads a byte. Two
+ * loops of the System Card store it at ($FA). */
+static void copy_samples(u32 pc, s32 left)
+{
+  static const u8 wait[] = {0xad, 0x0c, 0x18, 0x30, 0xfb, 0xad, 0x0a, 0x18, 0x60};
+  static const u8 body[] = {
+    0x92, 0xfa, 0xe6, 0xfa, 0xd0, 0x02, 0xe6, 0xfb, 0xa5, 0xf8, 0xd0, 0x02,
+    0xc6, 0xf9, 0xc6, 0xf8, 0xa5, 0xf8, 0x05, 0xf9};
+  static const u8 by_y[] = {0xf0, 0x0a, 0x88, 0xd0, 0xe4}, by_count[] = {0xd0, 0xe8};
+  u8 *zp = g_mpr_write[1], *to;
+  if (NO_BULK || zp != g_cpuram || port[12] & 8 || !writable(WORD(zp, 0xfa), 1, &to))
+    return;
+  pc = (pc - 8) & 0xffff;
+  if (!code_is(pc, wait, sizeof(wait)))
+    return;
+  u32 s = g_cpu.s;
+  u32 back = zp[0x100 | ((s + 1) & 0xff)] | zp[0x100 | ((s + 2) & 0xff)] << 8;
+  if (!code_is(back + 1, body, sizeof(body)))
+    return;
+  if (!g_cpu.speed)
+    left >>= 2;
+  u32 count = WORD(zp, 0xf8), at = WORD(zp, 0xfa), n = (count - 1) & 0xffff, cost;
+  int counts_y = 0;
+  u32 tail = back + 1 + sizeof(body);
+  if (mem_r8(back - 2) == 0x20 && mem_r8(back - 1) == (pc & 0xff) && mem_r8(back) == pc >> 8 &&
+      code_is(tail, by_y, sizeof(by_y))) {
+    counts_y = 1;
+    cost = 73;
+    n = least(n, (g_cpu.y - 1) & 0xff);
+  } else if (mem_r8(back - 1) == 0x44 && ((back + 1 + (s8)mem_r8(back)) & 0xffff) == pc &&
+             code_is(tail, by_count, sizeof(by_count))) {
+    cost = 70;
+    n = least(n, 255);
+  } else
+    return;
+  /* Reads past the length only set flags, which stay as they are after the
+   * first one. Valis reads all of its pictures like this. */
+  int counting = !(port[13] & 16) && remaining, ended = !(port[13] & 16) && !remaining;
+  if (counting)
+    n = least(n, remaining);
+  if (ended && (!(port[12] & 1) || (port[3] & 12) != 8))
+    return;
+  n = writable(at, least(n, fitting(left, cost, 2)), &to);
+  if (!n)
+    return;
+  u8 latch = read_latch;
+  for (u32 i = 0; i < n; ++i) {
+    to[i] = latch;
+    latch = samples[read_addr++];
+  }
+  read_latch = latch;
+  /* As the last of these reads leaves it */
+  if (counting) {
+    remaining -= n;
+    sample_half(remaining + 1 < 32768);
+  } else if (!ended)
+    sample_half(remaining < 32768);
+  SET_WORD(zp, 0xf8, count - n);
+  SET_WORD(zp, 0xfa, at + n);
+  if (counts_y)
+    g_cpu.y -= n;
+  charge(n * cost + ((count & 0xff) < n ? CARRY_CYCLES : 0) +
+         ((at & 0xff) + n > 0xff ? CARRY_CYCLES : 0));
+}
+
+/* STA $180A was done in the loop that copies from ($FA) to ADPCM RAM. Go on up
+ * to the same place in a later iteration. A is not needed any more there. */
+static void write_samples(u32 pc, s32 left)
+{
+  static const u8 loop[] = {
+    0xb2, 0xfa, 0x8d, 0x0a, 0x18, 0x93, 0x04, 0x0c, 0x18, 0xd0, 0xfa, 0xe6,
+    0xfa, 0xd0, 0x02, 0xe6, 0xfb, 0xa5, 0xf8, 0xd0, 0x02, 0xc6, 0xf9, 0xc6,
+    0xf8, 0xa5, 0xf8, 0x05, 0xf9, 0xd0, 0xe1};
+  u8 *zp = g_mpr_write[1];
+  if (NO_BULK || zp != g_cpuram || !code_is((pc - 5) & 0xffff, loop, sizeof(loop)))
+    return;
+  if (!g_cpu.speed)
+    left >>= 2;
+  u32 count = WORD(zp, 0xf8), at = WORD(zp, 0xfa);
+  const u8 *from = g_mprmap[at >> 13];
+  u32 n = least((count - 1) & 0xffff, fitting(left, COPY_OUT_CYCLES, 32));
+  n = least(n, 0x1fff - (at & 0x1fff));
+  if (!n || !from || (from == g_cpuram && (at & 0x1fff) < 0x200))
+    return;
+  from += (at & 0x1fff) + 1;
+  for (u32 i = 0; i < n; ++i)
+    samples[write_addr++] = from[i];
+  count_writes(n);
+  SET_WORD(zp, 0xf8, count - n);
+  SET_WORD(zp, 0xfa, at + n);
+  charge(n * COPY_OUT_CYCLES +
+         (((at + n) >> 8) - (at >> 8) + (count >> 8) - ((count - n) >> 8)) * CARRY_CYCLES);
+}
+
+/* Y and S of the guest are in g_cpu, and Y is taken back from there. */
+u8 ext1_io_r(u16 adr, u32 pc, s32 left)
 {
   if (!g_cd_mode)
     return 0xff;
@@ -605,11 +783,12 @@ u8 ext1_io_r(u16 adr, u32 pc, u32 y)
   case 8:
     if (phase != DATA)
       return 0;
-    copy_page(pc, y);
+    copy_data(pc, left);
     value = source[pos];
     advance();
     return value;
   case 10:
+    copy_samples(pc, left);
     value = read_latch;
     read_latch = samples[read_addr++];
     sample_half(remaining < 32768);
@@ -636,7 +815,7 @@ u8 ext1_io_r(u16 adr, u32 pc, u32 y)
   }
 }
 
-void ext1_io_w(u16 adr, u8 dat)
+void ext1_io_w(u16 adr, u8 dat, u32 pc, s32 left)
 {
   if (!g_cd_mode)
     return;
@@ -658,6 +837,7 @@ void ext1_io_w(u16 adr, u8 dat)
   case 10:
     samples[write_addr++] = dat;
     count_writes(1);
+    write_samples(pc, left);
     break;
   case 11:
     sample_dma();

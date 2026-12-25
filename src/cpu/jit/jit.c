@@ -551,7 +551,8 @@ extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt
   rt_rti(void), rt_plp(void), rt_ldiy(void),
   rt_ldind(void), rt_stiy(void), rt_stind(void), rt_tam1(void),
   rt_pull(void), rt_ld_io(void), rt_ldy(void), rt_ldwy(void), rt_sty(void), rt_jmpw(void),
-  rt_diff(void), rt_diffx(void), rt_lz(void), rt_lz_copy(void);
+  rt_diff(void), rt_diffx(void), rt_lz(void), rt_lz_copy(void),
+  rt_text(void), rt_mask(void), rt_words(void);
 extern void vdc_w_sel(void), vdc_w_lo(void), vdc_w_hi(void), vdc_w_pair(void), vdc_w_both(void);
 extern void vce_w_ctrl(void), vce_w_alo(void), vce_w_ahi(void), vce_w_dlo(void), vce_w_dhi(void);
 
@@ -2361,6 +2362,94 @@ static int lz_at(u16 pc) { return 0; }
 
 static int lz;	/* what lz_at says about the block */
 
+/* ---- other loops done by hand ---- */
+
+static void (*kernel)(void);	/* the routine that runs before the block, or NULL */
+static u16 kernel_data[2];
+
+#if PCE_CD_MEMORY && !NO_KERNELS
+/* A loop in Valis that sets the VRAM address for every word: SEI / ST0 #0 / LDA d /
+ * STA $0002 / LDA d+1 / STA $0003 / ST0 #2 / LDA (p),Y / STA $0002 / INY / LDA (p),Y /
+ * STA $0003 / INY / CLI / INC d / BNE / INC d+1 / CPY #0 / BNE. The CLI ends the
+ * block, so compare the code itself. */
+#define W_D 4
+#define W_P 16
+static int words_at(u16 pc)
+{
+  static const u8 code[] = {
+    0x78, 0x03, 0x00, 0xA5, 0, 0x8D, 0x02, 0x00, 0xA5, 0, 0x8D, 0x03, 0x00, 0x03, 0x02, 0xB1,
+    0, 0x8D, 0x02, 0x00, 0xC8, 0xB1, 0, 0x8D, 0x03, 0x00, 0xC8, 0x58, 0xE6, 0, 0xD0, 0x02,
+    0xE6, 0, 0xC0, 0x00, 0xD0, 0xDA};
+  int ofs = pc & 0x1FFF, cost = 2;	/* the branch back is taken */
+  const u8 *b = block_code + ofs;
+  if(*b != 0x78 || io_pages != 1 || ofs + sizeof(code) > 0x2000) return 0;
+  int d = b[W_D], p = b[W_P];
+  if((d & 1) || (p & 1)) return 0;
+  for(int i = 0; i < (int)sizeof(code); ++i) {
+    int want = code[i];
+    if(i == W_D || i == 29) want = d;
+    else if(i == 9 || i == 33) want = d + 1;
+    else if(i == W_P || i == 22) want = p;
+    if(b[i] != want || patched(ofs + i)) return 0;
+  }
+  for(int i = 0; i < (int)sizeof(code); i += op_class[code[i]] & OP_LEN)
+    if(i != 32) cost -= cpu_tbl_base[code[i]] >> 24;
+  /* A change to any of it has to drop the block. */
+  if(block_ram) for(int i = ofs; i < ofs + (int)sizeof(code); ++i)
+    code_map[block_bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
+  kernel_data[0] = p | d << 8;
+  kernel_data[1] = cost + 2;	/* and so is the one over the INC */
+  return 1;
+}
+#endif
+
+/* Is the block (n decoded instructions) one of the loops in rt.S? */
+static void kernel_at(int n)
+{
+  kernel = NULL;
+#if PCE_CD_MEMORY && !NO_KERNELS
+  const Ins *i = ins;
+  if(words_at(block_pc)) {
+    kernel = rt_words;
+    return;
+  }
+#define IS(k, m) (i->kind == (k) && i->mode == (m))
+  if(io_pages != 1 || !IS(LDA, IY) || (i->arg & 1)) return;
+  int p = i->arg, cost = ins[n].before;
+  if(n == 8) {	/* prints the text of the System Card's menu */
+    int hi;
+    ++i; if(!IS(INY, IMP)) return;
+    ++i; if(!IS(CMP, IM) || i->arg != 0xFF) return;
+    ++i; if(!IS(BEQ, REL) || i->local >= 0) return;
+    ++i; if(!IS(STA, AB) || i->arg != 2) return;
+    ++i; if(!IS(LDA, ZP)) return;
+    hi = i->arg;
+    ++i; if(!IS(STA, AB) || i->arg != 3) return;
+    ++i; if(!IS(BRA, REL) || i->target != block_pc) return;
+    kernel = rt_text;
+    kernel_data[0] = p | hi << 8;
+    kernel_data[1] = cost;
+  } else if(n == 10) {	/* cuts a shape out of a picture in Valis */
+    int q = 0, d = 0;
+    for(int half = 0; half < 2; ++half) {
+      if(!IS(LDA, IY) || i->arg != p) return;
+      ++i; if(!IS(AND, IY) || (half && i->arg != q)) return;
+      q = i->arg;
+      ++i; if(!IS(STA, IY) || (half && i->arg != d)) return;
+      d = i->arg;
+      ++i; if(!IS(INY, IMP)) return;
+      ++i;
+    }
+    if(!IS(DEX, IMP) || (q | d) & 1) return;
+    ++i; if(!IS(BNE, REL) || i->target != block_pc) return;
+    kernel = rt_mask;
+    kernel_data[0] = p | q << 8;
+    kernel_data[1] = d | (cost + 2) << 8;
+  }
+#undef IS
+#endif
+}
+
 static void emit_block(int n, int end)
 {
   Ins *last = &ins[n - 1];
@@ -2379,6 +2468,10 @@ static void emit_block(int n, int end)
     jump(JAL, lz == 2 ? rt_lz_copy : rt_lz);
     put16(lz == 2 ? block_pc - 0x35 : block_pc);
     put16(0);
+  } else if(kernel) {
+    jump(JAL, kernel);
+    put16(kernel_data[0]);
+    put16(kernel_data[1]);
   }
   jump(JAL, rt_bail);
   put16(block_pc);
@@ -2619,7 +2712,8 @@ static u32 translate(u16 pc, u32 tab)
   out = cache_pos;
   if(fixed_bank == -1 && !IS_RAM(g_mprmap_val[7])) fixed_bank = g_mprmap_val[7];
   lz = lz_at(pc);
-  const int entry = lz ? 0 : 4;	/* after the call to rt_bail */
+  kernel_at(n);
+  const int entry = lz || kernel ? 0 : 4;	/* after the call to rt_bail */
   *e = (out + entry - jit_cache) / 4;
   emit_block(n, end);
   if(copies_to_vdc(n)) {
