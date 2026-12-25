@@ -242,14 +242,14 @@ cd_io_r_c:
 	st.w	lp, 0[sp]
 	st.w	r10, 4[sp]
 	st.b	r0, LOW_RUN[r0]
-#if PCE_CD_MEMORY == 2
-	st.b	r24, LOW_CPU+0x0D[r0]	/* Y and X, see copy_to_arcade */
+#if PCE_CD_MEMORY
+	st.b	r24, LOW_CPU+0x0D[r0]	/* Y and X, see run_loop */
 	st.b	r25, LOW_CPU+0x0C[r0]
 #endif
 	mov	r29, r7			/* PC of the interpreter */
 	mov	r20, r8
 	jal	_ext1_io_r
-#if PCE_CD_MEMORY == 2
+#if PCE_CD_MEMORY
 	ld.b	LOW_CPU+0x0D[r0], r24
 	andi	0xFF, r24, r24
 	ld.b	LOW_CPU+0x0C[r0], r25

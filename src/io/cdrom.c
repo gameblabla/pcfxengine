@@ -601,7 +601,7 @@ u32 cd_writable(u32 to, u32 n, u8 **host)
 
 static u32 least(u32 a, u32 b) { return a < b ? a : b; }
 
-#if PCE_CD_MEMORY == 2
+#if PCE_CD_MEMORY
 #ifndef NO_BULK
 #define NO_BULK 0
 #endif
@@ -613,37 +613,100 @@ static int code_is(u32 pc, const u8 *code, u32 n)
   return 1;
 }
 
-/* LDA $1808 / STA $1A00 / some NOPs / DEY or DEX / BNE back: how games fill the Arcade
- * Card. If this read comes from there, do as many iterations as fit before the next event, and
+/* n bytes of the reply to guest address to. Returns how many were stored: less at the end of
+ * a bank, or if the translator or a device has to know. */
+static u32 store_reply(u32 to, u32 n)
+{
+#if PCE_CD_MEMORY == 2
+  int bank = g_mprmap_val[to >> 13];
+  if ((bank & 0xfc) == 0x40) {
+    n = least(n, 0x2000 - (to & 0x1fff));
+    arcade_put(bank & 3, source + pos, n);
+    return n;
+  }
+#endif
+  typedef u32 alias_word __attribute__((may_alias));
+  u8 *host;
+  const u8 *from = source + pos;
+  n = cd_writable(to, n, &host);
+  u32 i = 0;
+  if (!(((u32)host ^ (u32)from) & 3)) {
+    for (; i < n && ((u32)from + i & 3); ++i)
+      host[i] = from[i];
+    for (; i + 4 <= n; i += 4)
+      *(alias_word *)(host + i) = *(const alias_word *)(from + i);
+  }
+  for (; i < n; ++i)
+    host[i] = from[i];
+  return n;
+}
+
+/* Two loops with which games take data from the drive:
+ *   LDA $1808 / STA $1A00 / some NOPs / DEY or DEX / BNE back
+ *   LDA $1808 / STA (zp),Y / some NOPs / INY / maybe CPY # / BNE back
+ * If this read comes from there, do as many iterations as fit before the next event, and
  * leave the state of the guest as they would. The one that reads now is left to the guest, and
  * so is the last of the loop. pc is that of the next instruction, left the cycles to the next
  * event. The NOPs wait for the drive, which is not needed here, so charge less. */
-#define TO_ARCADE_CYCLES 10
-static void copy_to_arcade(u32 pc, s32 left)
+#define LOOP_CYCLES 10
+static void run_loop(u32 pc, s32 left)
 {
-  static const u8 load[] = {0xad, 0x08, 0x18, 0x8d};
+  static const u8 load[] = {0xad, 0x08, 0x18};
   if (NO_BULK || length - pos < 4)
     return;
   pc = (pc - 3) & 0xffff;
-  if (g_mprmap_val[0] != 0xff || !code_is(pc, load, sizeof(load)) || mem_r8(pc + 5) != 0x1a)
+  if (g_mprmap_val[0] != 0xff || !code_is(pc, load, sizeof(load)))
     return;
-  u32 to = mem_r8(pc + 4), at = pc + 6;
-  if (to & 0x8e)
+  u32 to = 0, at = pc + 5, n;
+  u8 op = mem_r8(pc + 3), *count;
+  int up = op == 0x91;
+  if (up)
+    to = mem_r8(0x2000 + mem_r8(pc + 4)) | mem_r8(0x2000 + ((mem_r8(pc + 4) + 1) & 0xff)) << 8;
+#if PCE_CD_MEMORY == 2
+  else if (op == 0x8d && mem_r8(pc + 5) == 0x1a && !(mem_r8(pc + 4) & 0x8e)) {
+    to = mem_r8(pc + 4);
+    ++at;
+  }
+#endif
+  else
     return;
   while (at < pc + 24 && mem_r8(at) == 0xea)
     ++at;
-  u8 op = mem_r8(at), *count = op == 0x88 ? &g_cpu.y : op == 0xca ? &g_cpu.x : 0;
-  if (!count || mem_r8(at + 1) != 0xd0 || ((at + 3 + (s8)mem_r8(at + 2)) & 0xffff) != pc)
+  op = mem_r8(at++);
+  if (up) {
+    if (op != 0xc8)
+      return;
+    u8 end = 0;
+    if (mem_r8(at) == 0xc0) {
+      end = mem_r8(at + 1);
+      at += 2;
+    }
+    count = &g_cpu.y;
+    n = (end - *count - 1) & 0xff;
+  } else {
+    count = op == 0x88 ? &g_cpu.y : op == 0xca ? &g_cpu.x : 0;
+    if (!count)
+      return;
+    n = (*count - 1) & 0xff;
+  }
+  if (mem_r8(at) != 0xd0 || ((at + 2 + (s8)mem_r8(at + 1)) & 0xffff) != pc)
     return;
   int slow = g_cpu.speed ? 0 : 2;
   left = (left >> slow) - 1;
   if (left <= 0)
     return;
-  u32 n = least(least((*count - 1) & 0xff, length - pos - 1), left / TO_ARCADE_CYCLES);
-  arcade_put(to >> 4 & 3, source + pos, n);
+  n = least(least(n, length - pos - 1), left / LOOP_CYCLES);
+  if (up) {
+    n = store_reply((to + *count) & 0xffff, least(n, 256 - *count));
+    *count += n;
+  } else {
+#if PCE_CD_MEMORY == 2
+    arcade_put(to >> 4 & 3, source + pos, n);
+#endif
+    *count -= n;
+  }
   pos += n;
-  *count -= n;
-  cd_cycles += n * TO_ARCADE_CYCLES << slow;
+  cd_cycles += n * LOOP_CYCLES << slow;
 }
 #endif
 
@@ -672,7 +735,7 @@ static u32 take_samples(u8 *to, u32 n)
   return n;
 }
 
-/* X and Y of the guest are in g_cpu for the Arcade build, and are taken back from there. */
+/* X and Y of the guest are in g_cpu for run_loop, and are taken back from there. */
 u8 ext1_io_r(u16 adr, u32 pc, s32 left)
 {
   if (!g_cd_mode)
@@ -704,8 +767,8 @@ u8 ext1_io_r(u16 adr, u32 pc, s32 left)
   case 8:
     if (phase != DATA)
       return 0;
-#if PCE_CD_MEMORY == 2
-    copy_to_arcade(pc, left);
+#if PCE_CD_MEMORY
+    run_loop(pc, left);
 #endif
     value = source[pos];
     advance();

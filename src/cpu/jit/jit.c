@@ -97,9 +97,7 @@ u8 code_map[RAM_BANKS][0x400];
 /* Bytes that the guest changed once and more often after they had been
  * translated. The latter are operands of self-modifying code: blocks read
  * them when they run, or leave the instruction to the interpreter. Otherwise
- * each store would drop the bank. */
-#if PCE_CD_MEMORY == 2
-/* There is no room for two more bits per byte, and only a few bytes need them: a hash table of
+ * each store would drop the bank. Few bytes need this: a hash table of
  * address * 2 + 2, + 1 if changed again */
 #define MARKS 1024
 #define marks ((u32*)LOW_JIT_MARKS)
@@ -129,15 +127,12 @@ static void set_mark(int bank, int ofs)
     ++marks_used;
   }
 }
-#else
-static u8 hit_map[RAM_BANKS][0x400], patch_map[RAM_BANKS][0x400];
-#endif
 #define IS_RAM(bank) ((u32)((bank) - RAM_FIRST) < RAM_BANKS && g_hw_write[bank] == g_hwmap[bank])
 #else
 #define IS_RAM(bank) 0
 #endif
 u8 bank_protected[256];
-#define WORK_CODE (PCE_CD_MEMORY == 2)	/* see jit_changed */
+#define WORK_CODE (PCE_CD_MEMORY != 0)	/* see jit_changed */
 #ifndef NO_WORK
 #define NO_WORK 0	/* for tests: leave it to the interpreter */
 #endif
@@ -301,12 +296,7 @@ static void jit_flush(void)
 #if PCE_CD_MEMORY
   memset32(code_map, 0, sizeof(code_map));
   memset32(FAR_MAP, 0, LOW_JIT_FAR_SIZE);
-#if PCE_CD_MEMORY == 2
   if(marks_used > MARKS / 2) clear_marks();
-#else
-  memset32(hit_map, 0, sizeof(hit_map));
-  memset32(patch_map, 0, sizeof(patch_map));
-#endif
 #endif
   update_tables();
 }
@@ -334,7 +324,7 @@ void jit_poll(void)
   if(jit_loaded) {
     jit_loaded = 0;
     if(cache_wrapped || (u32)cache_pos - (u32)jit_cache > JIT_CACHE_SIZE / 2) {
-#if PCE_CD_MEMORY == 2
+#if PCE_CD_MEMORY
       clear_marks();
 #endif
       jit_flush();
@@ -390,13 +380,7 @@ void jit_store(u16 adr, u8 val)
     g_hwmap[bank][ofs] = val;
     return;
   }
-#if PCE_CD_MEMORY == 2
   set_mark(bank, ofs);
-#else
-  u8 *hit = &hit_map[bank - RAM_FIRST][ofs >> 3], bit = 1 << (ofs & 7);
-  if(*hit & bit) patch_map[bank - RAM_FIRST][ofs >> 3] |= bit;
-  *hit |= bit;
-#endif
   ++jit_generation;
   int few = drop_blocks(bank, ofs);	/* looks at the old code */
   g_hwmap[bank][ofs] = val;
@@ -595,11 +579,19 @@ static int io_ok(const Ins *i)
   return 0;
 }
 
+/* TII $0002, $0002, 2: a word from VRAM to VRAM. Asuka 120% unpacks its pictures there. */
+static int vram_word(const Ins *i)
+{
+  return i->kind == TII && i->imm == 2 && is_io(i->arg) && is_io(i->target) &&
+         (i->arg & 0x1C03) == 2 && (i->target & 0x1C03) == 2;
+}
+
 /* A few bytes within work RAM, or a pair for the data port of the VDC. Raster
  * interrupts of many games pass their values on like this. */
 static int short_block(const Ins *i)
 {
   int len = i->imm;
+  if(vram_word(i)) return 1;
   if(!len || len > 4 || !work_ram(i->arg) || (i->arg & 0x1FFF) + len > 0x2000) return 0;
   if(i->kind == TIA || is_io(i->target)) return len == 2 && is_io(i->target) && (i->target & 0x1C03) == 2;
   return work_ram(i->target) && (i->target & 0x1FFF) + len <= 0x2000;
@@ -753,7 +745,7 @@ extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt
   rt_pull(void), rt_ld_io(void), rt_ldy(void), rt_ldwy(void), rt_sty(void), rt_jmpw(void),
   rt_diff(void), rt_diffx(void), rt_lz(void), rt_lz_copy(void),
   rt_mask(void), rt_words(void), rt_lines(void);
-extern void vdc_w_sel(void), vdc_w_lo(void), vdc_w_hi(void), vdc_w_pair(void), vdc_w_both(void);
+extern void vdc_w_sel(void), vdc_w_lo(void), vdc_w_hi(void), vdc_w_pair(void), vdc_w_both(void), vdc_copy(void);
 extern void vce_w_ctrl(void), vce_w_alo(void), vce_w_ahi(void), vce_w_dlo(void), vce_w_dhi(void);
 
 static void clean_a(void)
@@ -2225,7 +2217,12 @@ static int emit(const Ins *i, int n)
     jump(JAL, vdc_w_lo);
     break;
   case ST2: li(i->arg, 7); vdc_late(i); jump(JAL, vdc_w_hi); break;
-  case TII: if(!is_io(i->target)) {
+  case TII: if(vram_word(i)) {
+    vdc_late(i);
+    jump(JAL, vdc_copy);
+    break;
+  }
+  if(!is_io(i->target)) {
     int from = work_ram(i->arg), to = work_ram(i->target);
     int step = (from | to | i->imm) & 1 ? 1 : 2;
     for(int k = 0; k < i->imm; k += step) {
@@ -2277,10 +2274,8 @@ static int emit(const Ins *i, int n)
 /* Does the guest keep changing this byte of the page being translated? */
 static int patched(int ofs)
 {
-#if PCE_CD_MEMORY == 2
+#if PCE_CD_MEMORY
   if(block_ram || block_work) return *mark_of(block_bank, ofs) & 1;
-#elif PCE_CD_MEMORY
-  if(block_ram) return patch_map[block_bank - RAM_FIRST][ofs >> 3] >> (ofs & 7) & 1;
 #endif
   return 0;
 }

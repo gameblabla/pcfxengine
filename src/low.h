@@ -58,7 +58,7 @@
 #define LOW_JIT_FAR	0x5400	/* 32 * 32 bytes, see depends_far */
 #define LOW_JIT_FAR_SIZE 0x400
 #define LOW_JIT_SPARSE	0x5800	/* Arcade build: JIT_TABLES * 8 pointers, see new_chunk */
-#define LOW_JIT_MARKS	0x5B00	/* Arcade build: 4 KiB, see mark_of */
+#define LOW_JIT_MARKS	0x5B00	/* CD builds: 4 KiB, see mark_of */
 
 /* From this period on, translated blocks do not run past its end, see rt_bail. */
 #ifndef TIMER_EXACT

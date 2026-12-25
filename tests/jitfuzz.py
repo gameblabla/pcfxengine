@@ -5,8 +5,8 @@ usage: jitfuzz.py [--seeds N] [--first N] [--guest N] [--defs ...]
 Each seed makes a card whose routines run from ROM and from Super CD RAM. They
 mix all translated instructions with interpreted ones, change MPRs and patch
 their own operands. Odd seeds map work RAM to page 0 and I/O to page 4, as ports
-of NES games do. With --memory 2 some also run from work RAM, which only that build
-translates, and replace each other there. See lockstep.py for the comparison.
+of NES games do. Some also run from work RAM, which only CD builds
+translate, and replace each other there. See lockstep.py for the comparison.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -138,6 +138,14 @@ class Gen:
             work = 0x0300 if self.nes else 0x2300
             self.emit(0x73, *W16(work + r.randrange(0x80)), *W16(r.choice((work, 0x2380, 0x6100)) + r.randrange(0x40)), r.randrange(1, 6), 0)
         elif k == 22:
+            if r.random() < .3:
+                # VRAM to VRAM a word at a time, sometimes with another register selected
+                io = 0x8000 * self.nes
+                for reg in (0, 1):
+                    self.emit(0x03, reg, 0xE3, *W16((0x0300 if self.nes else 0x2300) + r.randrange(0x80)), *W16(io + 2), 2, 0)
+                self.emit(0x03, r.choice((2, 2, 2, 7)), 0xA2, r.randrange(1, 9))
+                self.emit(0x73, *W16(io + 2), *W16(io + 2), 2, 0, 0xCA, 0xD0, 0xF6)
+                return
             # A pair for a VDC register: MAWR, MARR, VWR, BXR or SATB
             self.emit(0x03, r.choice((0, 1, 2, 7, 19)))
             self.emit(0xE3, *W16((0x0300 if self.nes else 0x2300) + r.randrange(0x80)), *W16(0x8000 * self.nes + 2), r.choice((2, 2, 4)), 0)
@@ -457,7 +465,7 @@ def main():
         roms = []
         for seed in range(args.first, args.first + args.seeds):
             roms.append(Path(tmp) / f"seed{seed}.pce")
-            roms[-1].write_bytes(card(seed, args.memory == 2))
+            roms[-1].write_bytes(card(seed, args.memory > 0))
         for good, text in pool.map(lambda r: lockstep.check(r, args, f"CD_MEMORY={args.memory}", "BOOT_HUCARD=1"), roms):
             print(text, flush=True)
             ok &= good
