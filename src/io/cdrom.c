@@ -166,6 +166,12 @@ static void execute(void)
     return reply(n);
   }
   finish(0);
+  if (cmd[0] == 0xd9 && audio_irq) {
+    /* The drive stays busy with its status to be read until the end of the
+     * audio, which cd_poll reports. Games ask for that to follow the music. */
+    port[3] &= ~DONE;
+    update_irq();
+  }
 }
 
 /* ADPCM RAM doubles as a data transfer buffer. Only convert on playback. */
@@ -373,10 +379,11 @@ void cd_poll(void)
     ++fade_ticks;
     set_volume();
   }
-  /* Only poll at bus idle. Sub-Q shares the sector response buffer. The
+  /* Only poll at bus idle, or while the play command itself still waits for
+   * the end. Sub-Q shares the sector response buffer. The
    * command blocks for more than a frame, so wait for half of the time left
    * before asking again. */
-  if (audio_irq && phase == FREE && (s32)(g_cpu.frames - audio_poll) >= 0) {
+  if (audio_irq && (phase == FREE || phase == STATUS) && (s32)(g_cpu.frames - audio_poll) >= 0) {
     static u8 q[10] = {0xdd, 10, 0, 0, 0, 0, 0, 0, 0, 0};
     u32 wait = 16;
     if (drive(q, 10, 10)) {
@@ -559,6 +566,10 @@ void ext1_io_w(u16 adr, u8 dat)
     set_volume();
     break;
   case 0:
+    /* The drive ignores a selection while it has a status to deliver. The
+     * System Card takes that first if it interrupts audio. */
+    if (phase == STATUS || phase == MESSAGE)
+      break;
     phase = COMMAND;
     used = 0;
     port[3] &= ~(DONE | READY);
