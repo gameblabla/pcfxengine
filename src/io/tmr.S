@@ -19,13 +19,27 @@ _tmr_reset:
 	st.w	r10, 24[r1]
 	jmp	[lp]
 
+/* The ASM core keeps elapsed time in its countdown register (r20)
+ * until the next event: live = timer_left - (span - r20). These
+ * handlers are only reached from inside cpu_run. */
 _tmr_io_r:
-	movhi	hi(_g_cpu+20), r0, r1
-	ld.w	lo(_g_cpu+20)[r1], r11
-	movhi	hi(_g_io_buf), r0, r1
+	movhi	hi(_g_cpu), r0, r1
+	movea	lo(_g_cpu), r1, r1
+	ld.w	20[r1], r11
+	ld.b	18[r1], r12
+	cmp	0, r12
+	be	1f
+	ld.w	32[r1], r12
+	sub	r20, r12
+	sub	r12, r11
+	bgt	1f
+	ld.w	24[r1], r12
+	add	r12, r11
+1:	movhi	hi(_g_io_buf), r0, r1
 	ld.b	lo(_g_io_buf)[r1], r10
 	add	-1, r11
 	shr	10, r11
+	andi	0x7F, r11, r11
 	andi	0x80, r10, r10
 	or	r11, r10
 	st.b	r10, lo(_g_io_buf)[r1]
@@ -43,12 +57,33 @@ _tmr_io_w:
 	shl	10, r7
 	st.w	r7, 24[r1]
 	jmp	[lp]
-1:	/* Only a rising enable edge reloads the counter. */
+1:	/* A rising edge reloads the counter, a falling edge freezes it.
+	 * Both fold in the time elapsed since the last event. */
 	ld.b	18[r1], r10
 	andi	1, r7, r7
 	st.b	r7, 18[r1]
 	cmp	r10, r7
-	ble	2f
+	be	2f
+	ld.w	32[r1], r12
+	sub	r20, r12
+	cmp	0, r7
+	be	3f
 	ld.w	24[r1], r10
+	add	r12, r10
 	st.w	r10, 20[r1]
+	jmp	[lp]
+3:	ld.w	20[r1], r10
+	sub	r12, r10
+	bgt	4f
+	/* It expired during the instruction that stopped it. */
+	ld.w	24[r1], r11
+	add	r11, r10
+	stsr	psw, r13
+	ori	0x1000, r13, r12
+	ldsr	r12, psw
+	ld.b	17[r1], r11
+	ori	4, r11, r11
+	st.b	r11, 17[r1]
+	ldsr	r13, psw
+4:	st.w	r10, 20[r1]
 2:	jmp	[lp]

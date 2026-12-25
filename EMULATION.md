@@ -6,11 +6,12 @@ directly when TIA starts at port 2, reads a single direct-mapped bank
 and writes complete pairs. Other transfers use byte accesses.
 
 The HuC6280 timer counts guest cycles. The interpreter charges block
-transfers as a group and samples interrupts between instructions.
+transfers as a group and takes interrupts between instructions.
 7up still generates raster, DMA and VBlank events on the PC-FX clock.
 The bridge coalesces VBlank IRQs within 119665 fast CPU clocks, assuming
 263 lines. This prevents a slow guest from receiving many frame IRQs
-during one update. Raster effects, the 262-line mode and PSG sample
+during one update. A VBlank that arrives while the guest is still inside
+its frame is latched and delivered at the frame deadline. Raster effects, the 262-line mode and PSG sample
 timing are approximate. TETSU uses its faster clock for both higher
 PC Engine pixel rates. The experimental C and JIT cores do not implement
 the assembly interpreter's timer accounting.
@@ -116,8 +117,7 @@ workloads. Game frame rates also depend on device and I/O costs.
 The ASM dispatcher loads a handler address and signed cycle cost in one
 word. It keeps the slice budget and speed shift in registers. Mapped
 instructions reuse the opcode pointer for operands, with bus reads near
-bank boundaries and for I/O. When IRQs are disabled and the slice has
-time left, index increments and decrements can execute a following
+bank boundaries and for I/O. When no event is due, index increments and decrements can execute a following
 BEQ or BNE directly. The branch bytes are read live and its cycles
 are charged separately.
 
@@ -152,7 +152,40 @@ Host CPU utilization and active gameplay performance remain unmeasured.
 The interpreter recognizes absolute and zero-page CMP followed by a
 taken BEQ or BNE back to the CMP. Mapped memory stays unchanged until
 guest code can run outside that pair. The interpreter reuses the result
-while charging each instruction and checking slice and interrupt boundaries.
+while charging each instruction and stopping at the next event.
 I/O reads and bank-edge fetches follow the ordinary interpreter path.
 Zero-page LDA and STA also use MPR1 directly with separate read and write
 maps and a fallback for I/O.
+
+### Event scheduling
+
+The ASM core keeps one countdown in a register. `g_cpu.span` holds the
+cycles granted to it, so span minus countdown is the time elapsed since
+the last event. When it expires, `cpu_event` commits that time to the
+slice, timer and guest frame, takes a pending interrupt and grants time
+up to the nearest deadline, at most 256 fast clocks. Instructions no
+longer update the timer and frame counters or test for interrupts.
+
+Timer expiry stays exact to the instruction. IRQs raised by the 7up or
+CD interface can wait up to 256 clocks, about half a scanline. CLI, PLP,
+RTI and writes to $1402 force an event, so unmasking an interrupt takes
+effect at once. Timer port accesses add the elapsed part of the span.
+
+These figures compare 004aa42 with the event scheduler using the same
+toolchain, flags and emulator:
+
+| Measurement | 004aa42 | Event scheduler | Change |
+| --- | ---: | ---: | ---: |
+| Register and branch, loops | 12,951 | 17,677 | +36% |
+| Indexed RAM, loops | 2,968 | 4,755 | +60% |
+| Timer and arithmetic, loops | 2,672 | 3,939 | +47% |
+| IRQ enabled, loops | 38,087 | 47,717 | +25% |
+| Valis opening, PC-FX frames | 2,048 | 1,108 | -46% |
+
+The Valis gain also includes the VBlank latch. Previously a VBlank that
+arrived just before the frame deadline was dropped, and the guest waited
+for the following one.
+
+`tests/valisprof.py` lists the hottest V810 code while Valis runs. Point
+PCFX_HEADLESS_PROF at a headless build made with `PROFILE=1` that
+supports `--swap-disc`.

@@ -18,6 +18,16 @@
 
 #define ZP_BASE 0x2000
 
+#define CPU_SPAN	32
+#define CPU_FRAME_READY	36
+#define CPU_FRAME_RESTART	37
+#define CPU_VBLANK_LATCHED	38
+/* Guest frame: 1365 master clocks x 263 lines / 3 */
+#define FRAME_CYCLES	119665
+/* Longest interval between interrupt polls, in fast CPU clocks. Must
+ * stay below the shortest timer period (1024). */
+#define EVENT_CAP	256
+
 	/* r29 = PC */
 	/* r28 = S */
 	/* r27 = P */
@@ -89,6 +99,11 @@ cpu_timer_enabled: .byte 0,0
 cpu_timer_left: .long 1024
 cpu_timer_period: .long 1024
 cpu_frame_left: .long 0
+cpu_span: .long 0
+cpu_frame_ready: .byte 1
+cpu_frame_restart: .byte 0
+cpu_vblank_latched: .byte 0
+	.byte 0
 /*};*/
 
 	.align	4
@@ -145,16 +160,20 @@ _cpu_run:
 
 	st.w	r0, ESTK_TSAVE_A[sp]
 
-	/* r6 is the cycles to add */
-	ld.w	0[ERG_CPU], ERG_LEFT
-	add	r6, ERG_LEFT
-	br	opcode_end_skip_T
+	/* r6 is the cycles to add to the slice budget. Enter through
+	 * the event path with nothing elapsed to schedule the first span. */
+	ld.w	0[ERG_CPU], r10
+	add	r6, r10
+	st.w	r10, 0[ERG_CPU]
+	st.w	r0, CPU_SPAN[ERG_CPU]
+	mov	0, ERG_LEFT
+	br	cpu_event
 
 opcode_end:
 	andi	~PFLG_T, ERG_P, ERG_P
 opcode_end_skip_T:
 	cmp	0, ERG_LEFT
-	ble	cpu_run_done
+	ble	cpu_event
 
 #if REG_BOUNDS_CHECKING
 	movea	0xFF00, r0, r10
@@ -192,35 +211,8 @@ opcode_end_skip_T:
 	jal	_regbounds_failed
 1:
 #endif
-	/* If I flag is clear, we can do interrupts */
-	andi	PFLG_I, ERG_P, r0
-	bne	1f
-	/* If irq_pend & ~irq_mask != 0, we have IRQs to service */
-	/* Mask and pending bits share one aligned little-endian halfword. */
-	ld.h	0x10[ERG_CPU], r11
-	not	r11, r10
-	shr	8, r11
-	and	r11, r10
-	be	1f
-
-	andi	0x4, r10, r0
-	be	2f
-	ori	CPUV_TIQ, r0, r6
-	jal	_cpu_irq_int
-	jr	1f
-2:
-	andi	0x2, r10, r0
-	be	2f
-	ori	CPUV_IRQ1, r0, r6
-	jal	_cpu_irq_int
-	jr	1f
-2:
-	andi	0x1, r10, r0
-	be	1f
-	ori	CPUV_IRQ2, r0, r6
-	jal	_cpu_irq_int
-1:
 /* Inline the normal mapped fetch. Keep I/O fetches on the bus path. */
+cpu_fetch:
 	mov	ERG_PC, r6
 	andi	0x1FFF, ERG_PC, r8
 	shr	11, r6
@@ -245,23 +237,38 @@ dispatch_opcode:
 	sar	24, r11
 	shl	8, lp
 	shr	8, lp
-/* r11 = negative cost. lp points to the handler or a caller charging
- * extra cycles. Preserve the operand cursor and instruction temporaries. */
-timer_charge:
-	ld.w	28[ERG_CPU], r13
-	ld.b	18[ERG_CPU], r12
 	shl	ERG_SHIFT, r11
 	add	r11, ERG_LEFT
-	cmp	0, r13
-	ble	4f
-	add	r11, r13
-	st.w	r13, 28[ERG_CPU]
-4:	cmp	0, r12
-	bne	1f
 	jmp	[lp]
-1:
+
+/* r11 = negative cost in instruction cycles. Only the countdown
+ * register changes, so operand cursors and temporaries survive. */
+timer_charge:
+	shl	ERG_SHIFT, r11
+	add	r11, ERG_LEFT
+	jmp	[lp]
+
+/* All guest time flows through one countdown register. CPU_SPAN holds
+ * the cycles granted to it, so SPAN - LEFT cycles have elapsed. When it
+ * expires, commit elapsed time to the slice, frame and timer counters,
+ * service interrupts and grant the time to the nearest deadline.
+ * Asynchronous IRQ sources are noticed within EVENT_CAP cycles; code
+ * that unmasks interrupts forces an event at the next boundary. */
+cpu_event:
+	ld.w	CPU_SPAN[ERG_CPU], r10
+	sub	ERG_LEFT, r10
+	mov	0, ERG_LEFT
+	st.w	r0, CPU_SPAN[ERG_CPU]
+	ld.w	0[ERG_CPU], r11
+	sub	r10, r11
+	st.w	r11, 0[ERG_CPU]
+
+	/* Timer, counted in fast clocks. */
+	ld.b	18[ERG_CPU], r12
+	cmp	0, r12
+	be	1f
 	ld.w	20[ERG_CPU], r13
-	add	r11, r13
+	sub	r10, r13
 	bgt	3f
 	ld.w	24[ERG_CPU], r12
 2:	add	r12, r13
@@ -274,6 +281,104 @@ timer_charge:
 	st.b	r12, 17[ERG_CPU]
 	ldsr	r14, psw
 3:	st.w	r13, 20[ERG_CPU]
+1:
+	/* Guest frame pacing. The 7up handler restarts the frame when it
+	 * delivers a VBlank to a guest that already ran a whole frame. */
+	stsr	psw, r14
+	ori	0x1000, r14, r12
+	ldsr	r12, psw
+	ld.b	CPU_FRAME_RESTART[ERG_CPU], r12
+	cmp	0, r12
+	be	1f
+	st.b	r0, CPU_FRAME_RESTART[ERG_CPU]
+	movhi	hi(FRAME_CYCLES), r0, r13
+	movea	lo(FRAME_CYCLES), r13, r13
+	st.w	r13, 28[ERG_CPU]
+	br	4f
+1:	ld.w	28[ERG_CPU], r13
+	cmp	0, r13
+	ble	4f
+	sub	r10, r13
+	bgt	3f
+	/* Frame expired. Deliver a VBlank that arrived early, else let
+	 * the next one through as soon as it happens. */
+	ld.b	CPU_VBLANK_LATCHED[ERG_CPU], r12
+	cmp	0, r12
+	be	2f
+	st.b	r0, CPU_VBLANK_LATCHED[ERG_CPU]
+	ld.b	17[ERG_CPU], r12
+	ori	2, r12, r12
+	st.b	r12, 17[ERG_CPU]
+	movhi	hi(_vdc_flags), r0, r12
+	ld.b	lo(_vdc_flags)[r12], r11
+	ori	0x20, r11, r11
+	st.b	r11, lo(_vdc_flags)[r12]
+	movhi	hi(FRAME_CYCLES), r0, r12
+	movea	lo(FRAME_CYCLES), r12, r12
+	add	r12, r13
+	bgt	3f
+	mov	1, r13
+	br	3f
+2:	mov	1, r12
+	st.b	r12, CPU_FRAME_READY[ERG_CPU]
+	mov	0, r13
+3:	st.w	r13, 28[ERG_CPU]
+4:	ldsr	r14, psw
+
+	ld.w	0[ERG_CPU], r11
+	cmp	0, r11
+	ble	cpu_run_done
+
+	/* If I flag is clear, we can do interrupts */
+	andi	PFLG_I, ERG_P, r0
+	bne	1f
+	/* Mask and pending bits share one aligned little-endian halfword. */
+	ld.h	0x10[ERG_CPU], r11
+	not	r11, r10
+	shr	8, r11
+	and	r11, r10
+	be	1f
+	ori	CPUV_TIQ, r0, r6
+	andi	0x4, r10, r0
+	bne	2f
+	ori	CPUV_IRQ1, r0, r6
+	andi	0x2, r10, r0
+	bne	2f
+	ori	CPUV_IRQ2, r0, r6
+2:	jal	_cpu_irq_int
+1:
+	/* Grant time up to the nearest deadline. */
+	ld.w	0[ERG_CPU], r11
+	movea	EVENT_CAP, r0, r12
+	cmp	r12, r11
+	ble	1f
+	mov	r12, r11
+1:	ld.w	28[ERG_CPU], r12
+	cmp	0, r12
+	ble	1f
+	cmp	r12, r11
+	ble	1f
+	mov	r12, r11
+1:	ld.b	18[ERG_CPU], r12
+	cmp	0, r12
+	be	1f
+	ld.w	20[ERG_CPU], r12
+	cmp	r12, r11
+	ble	1f
+	mov	r12, r11
+1:	st.w	r11, CPU_SPAN[ERG_CPU]
+	add	r11, ERG_LEFT
+	br	opcode_end_skip_T
+
+/* Make the current instruction the last one before an event. Only
+ * valid inside cpu_run (asm I/O handlers reached from the core). */
+	.global	_cpu_force_event
+_cpu_force_event:
+	movhi	hi(_g_cpu+CPU_SPAN), r0, r1
+	ld.w	lo(_g_cpu+CPU_SPAN)[r1], r10
+	sub	ERG_LEFT, r10
+	st.w	r10, lo(_g_cpu+CPU_SPAN)[r1]
+	mov	0, ERG_LEFT
 	jmp	[lp]
 
 fetch_io:
@@ -284,8 +389,7 @@ fetch_edge:
 	br	dispatch_opcode
 
 cpu_run_done:
-	mov	ERG_LEFT, r10
-	st.w	ERG_LEFT, 0[ERG_CPU]
+	ld.w	0[ERG_CPU], r10
 	/* store registers to state */
 	st.h	ERG_PC, 0x04[ERG_CPU]
 	st.b	ERG_S, 0x08[ERG_CPU]
@@ -322,15 +426,13 @@ _cpu_run_once:
 	jmp	[lp]
 
 /* Index updates leave the mapped opcode cursor intact. Handle a
- * following BNE/BEQ without another dispatch, but only when the next
- * instruction cannot be preempted. r6 != 0 guarantees both bytes are
+ * following BNE/BEQ without another dispatch, but only when no event
+ * is due before it. r6 != 0 guarantees both bytes are
  * in this bank. Read them live (including code executing from RAM). */
 index_end:
 	cmp	0, ERG_LEFT
 	ble	1f
 	cmp	0, r6
-	be	1f
-	andi	PFLG_I, ERG_P, r0
 	be	1f
 	ld.b	1[r6], r10
 	andi	0xDF, r10, r11
@@ -347,7 +449,8 @@ index_end:
 	mov	-4, r11
 	add	r10, ERG_PC
 	andi	0xFFFF, ERG_PC, ERG_PC
-2:	jal	timer_charge
+2:	shl	ERG_SHIFT, r11
+	add	r11, ERG_LEFT
 1:	jr	opcode_end
 
 /* Slow operands can wrap at $ffff or touch I/O. Leave r6 zero so

@@ -109,6 +109,68 @@ CHECKS = """
   mem_setmpr(1, 0xf8);
   g_cpu.pc = 0x4000;
   CHECK(20, cpu_run(8) == 0 && ram[0x80] == 0x46 && g_cpu.pc == 0x4004);
+
+  /* The timer port must include time elapsed since the last event.
+   * NOPs cross a 1024-cycle step well inside one span. */
+  mem_setmpr(0, 0xff);
+  mem_setmpr(7, 0);
+  ram[0] = ram[1] = ram[2] = ram[3] = 0xea;
+  ram[4] = 0xad; ram[5] = 0x00; ram[6] = 0x0c; /* LDA $0C00 */
+  g_cpu.pc = 0x2000;
+  g_cpu.p = 4;
+  g_cpu.irq_pend = 0;
+  g_cpu.timer_enabled = 1;
+  g_cpu.timer_period = 4096;
+  g_cpu.timer_left = 2056;
+  CHECK(21, cpu_run(13) == 0 && (g_cpu.a & 127) == 1 && g_cpu.timer_left == 2043);
+
+  /* Enabling mid-span starts a whole period; disabling freezes it. */
+  ram[2] = 0x8d; ram[3] = 0x01; ram[4] = 0x0c; /* STA $0C01 */
+  ram[5] = 0xea;
+  g_cpu.pc = 0x2000;
+  g_cpu.a = 1;
+  g_cpu.timer_enabled = 0;
+  CHECK(22, cpu_run(11) == 0 && g_cpu.timer_enabled == 1 && g_cpu.timer_left == 4094);
+  g_cpu.pc = 0x2000;
+  g_cpu.a = 0;
+  CHECK(23, cpu_run(11) == 0 && !g_cpu.timer_enabled && g_cpu.timer_left == 4085);
+
+  /* Unmasking a pending IRQ takes it before the next instruction. */
+  ram[3] = 0x02; ram[4] = 0x14; /* STA $1402 */
+  g_cpu.pc = 0x2000;
+  g_cpu.p = 0;
+  g_cpu.s = 255;
+  g_cpu.irq_mask = 7;
+  g_cpu.irq_pend = 4;
+  CHECK(24, cpu_run(19) == 0 && g_cpu.pc == 0xe101 && ram[0x1fe] == 5);
+
+  /* So does CLI. */
+  ram[0] = 0x58;
+  g_cpu.pc = 0x2000;
+  g_cpu.p = 4;
+  g_cpu.s = 255;
+  CHECK(25, cpu_run(12) == 0 && g_cpu.pc == 0xe101 && ram[0x1fe] == 1);
+
+  /* A VBlank latched mid-frame is delivered at the frame deadline and
+   * the next frame keeps its phase. */
+  ram[0] = 0xea;
+  ram[2] = ram[3] = ram[4] = 0xea;
+  g_cpu.pc = 0x2000;
+  g_cpu.p = 4;
+  g_cpu.irq_pend = 0;
+  g_cpu.frame_ready = g_cpu.frame_restart = 0;
+  g_cpu.vblank_latched = 1;
+  g_cpu.frame_left = 5;
+  CHECK(26, cpu_run(4) == 0 && !g_cpu.irq_pend && g_cpu.frame_left == 1);
+  CHECK(27, cpu_run(4) == 0 && g_cpu.irq_pend == 2 && !g_cpu.vblank_latched
+            && g_cpu.frame_left == 119665 - 3);
+
+  /* Without one, the frame waits for the next VBlank. */
+  g_cpu.pc = 0x2000;
+  g_cpu.irq_pend = 0;
+  g_cpu.frame_left = 2;
+  CHECK(28, cpu_run(4) == 0 && !g_cpu.irq_pend && g_cpu.frame_ready
+            && g_cpu.frame_left == 0);
   for (;;) {}
 """
 
@@ -121,6 +183,6 @@ if __name__ == "__main__":
     rom[0x100] = 0xea
     ram = run(rom, CHECKS)
     pos = ram.index(bytes.fromhex("ba 65 02 dd")) + 4
-    results = ram[pos:pos+20]
-    assert results == bytes(range(1, 21)), results.hex()
+    results = ram[pos:pos+28]
+    assert results == bytes(range(1, 29)), results.hex()
     print("ASM slice, timer, flags and bank boundary checks passed")

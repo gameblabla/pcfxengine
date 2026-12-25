@@ -7,3 +7,4 @@ lbas.h
 *.hes
 __pycache__/
 
+build-prof/

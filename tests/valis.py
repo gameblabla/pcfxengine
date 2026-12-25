@@ -11,15 +11,16 @@ from headless import EMU, ROOT
 
 def measure(log):
     # The opening waits at CMP $22D2 / BEQ. The VBlank handler increments
-    # this byte. Only sample the counter while that code is running.
+    # this byte. Start at the first 1 seen in that loop, then follow every
+    # change: a sampled PC can also fall in the handler or the update code.
     ticks = []
     with log.open() as stream:
         rows = csv.reader(stream)
         next(rows)
         for frame, pc, word in rows:
-            if int(pc) not in (0x4089, 0x408c):
-                continue
             counter = (int(word) >> 16) & 255
+            if not ticks and (counter != 1 or int(pc) not in (0x4089, 0x408c)):
+                continue
             if ticks and counter == ticks[-1][1]:
                 continue
             if counter != (len(ticks) + 1) % 256:

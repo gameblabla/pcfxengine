@@ -244,6 +244,7 @@ cpuop_cld: /* 0xD8 */
 /**** cli ****/
 cpuop_cli: /* 0x58 */
 	OP_CLI
+	jal	_cpu_force_event
 	jr	opcode_end
 
 /**** clv ****/
@@ -321,33 +322,26 @@ cmp_poll:
 	bne	cmp_done
 	andi	~PFLG_T, ERG_P, ERG_P
 
-	/* Only guest stores or remapping can change these mapped bytes.
-	 * Reuse the comparison until a slice or IRQ boundary. Keep PC at
-	 * the next instruction and charge both instructions individually. */
+	/* Only guest stores or remapping can change these mapped bytes,
+	 * and neither can happen inside the loop. Burn the pair until the
+	 * next event, stopping on whichever instruction exhausts it, so
+	 * timer and frame deadlines stay exact. PC is at the branch. */
 cmp_branch:
+	mov	-4, r12
+	shl	ERG_SHIFT, r12
+	mov	r9, r13
+	shl	ERG_SHIFT, r13
+1:	cmp	0, ERG_LEFT
+	ble	2f
+	add	r12, ERG_LEFT
 	cmp	0, ERG_LEFT
-	ble	cmp_done
-	andi	PFLG_I, ERG_P, r0
-	bne	1f
-	ld.b	17[ERG_CPU], r10
-	cmp	0, r10
-	bne	cmp_done
-1:	add	2, ERG_PC
+	ble	3f
+	add	r13, ERG_LEFT
+	br	1b
+3:	/* Stopped after the branch: PC is the CMP. */
+	add	2, ERG_PC
 	add	r9, ERG_PC
-	mov	-4, r11
-	jal	timer_charge
-	cmp	0, ERG_LEFT
-	ble	cmp_done
-	andi	PFLG_I, ERG_P, r0
-	bne	1f
-	ld.b	17[ERG_CPU], r10
-	cmp	0, r10
-	bne	cmp_done
-1:	sub	r9, ERG_PC
-	add	-2, ERG_PC
-	mov	r9, r11
-	jal	timer_charge
-	br	cmp_branch
+2:	jr	opcode_end
 
 cmp_bus:
 	ARD_PFX
@@ -641,6 +635,7 @@ cpuop_pla: /* 0x68 */
 /**** plp ****/
 cpuop_plp: /* 0x28 */
 	OP_PLP
+	jal	_cpu_force_event
 	jr	opcode_end_skip_T
 
 /**** plx ****/
@@ -730,6 +725,7 @@ cpuop_ror_zpx: /* 0x76 */
 /**** rti ****/
 cpuop_rti: /* 0x40 */
 	OP_RTI
+	jal	_cpu_force_event
 	jr	opcode_end_skip_T
 
 /**** rts ****/

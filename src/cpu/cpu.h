@@ -37,6 +37,13 @@ struct CpuState {
   s32 timer_left;
   s32 timer_period;
   s32 frame_left;
+/* +32: cycles granted to the live countdown register (ASM core) */
+  s32 span;
+/* +36: VBlank pacing, see vdc.S */
+  u8 frame_ready;
+  u8 frame_restart;
+  u8 vblank_latched;
+  u8 pad4;
 };
 
 extern CpuState g_cpu;
@@ -53,6 +60,8 @@ void cpu_makecall(u16 npc);
 void cpucore_init(void);
 s32 cpu_run(s32 cycles);
 void cpu_run_once(void);
+/* Poll interrupts after the current instruction (called by I/O handlers) */
+void cpu_force_event(void);
 /* Push a byte */
 void cpu_push(u8 v);
 /* Pop a byte */

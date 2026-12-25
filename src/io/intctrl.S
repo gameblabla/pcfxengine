@@ -70,6 +70,8 @@ _intctrl_io_w:
 2:
 	andi	0x7, r7, r10
 	st.b	r10, 0x10[r1] /* g_cpu.irq_mask */
+	/* Notice a newly unmasked source at the next instruction. */
+	jr	_cpu_force_event
 /* 0x0,0x01: Unmapped, just stores to io_buf */
 1:
 	jmp	[lp]

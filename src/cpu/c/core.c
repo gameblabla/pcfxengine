@@ -101,6 +101,11 @@ s32 cpu_run(s32 cycles)
   return g_cpu.cyc_left;
 }
 
+/* No event scheduler here. The ASM I/O handlers still call this. */
+void cpu_force_event(void)
+{
+}
+
 void cpu_run_once(void)
 {
   u8 insn;

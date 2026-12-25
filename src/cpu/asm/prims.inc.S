@@ -44,7 +44,8 @@
 	andi	PFLG_T, ERG_P, r0 ;\
 	be	1f ;\
 	mov	-3, r11 ;\
-	jal	timer_charge ;\
+	shl	ERG_SHIFT, r11 ;\
+	add	r11, ERG_LEFT ;\
 	st.b	ERG_A, ESTK_TSAVE_A[sp] ;\
 	ori	ZP_BASE, ERG_X, r6 ;\
 	jal	_mem_r8 ;\
@@ -282,7 +283,8 @@
 	shl	1, r11 ;\
 	sub	ERG_ADR, r11 ;\
 	shl	1, r11 ;\
-	jal	timer_charge ;\
+	shl	ERG_SHIFT, r11 ;\
+	add	r11, ERG_LEFT ;\
 	OP
 
 /**********************************************/
@@ -310,7 +312,8 @@
 	br	2f ;\
 1: /* Decimal mode */ ;\
 	mov	-1, r11 ;\
-	jal	timer_charge ;\
+	shl	ERG_SHIFT, r11 ;\
+	add	r11, ERG_LEFT ;\
 	andi	PFLG_C, ERG_P, r10 ;\
 	andi	0xF, ERG_A, r11 ;\
 	andi	0xF, ERG_PARAM, r12 ;\
@@ -365,7 +368,8 @@
 	br	2f ;\
 1: /* Decimal mode */ ;\
 	mov	-1, r11 ;\
-	jal	timer_charge ;\
+	shl	ERG_SHIFT, r11 ;\
+	add	r11, ERG_LEFT ;\
 	andi	PFLG_C, ERG_P, r11 ;\
 	xori	PFLG_C, r11, r11 ;\
 	mov	ERG_A, r10 ;\
@@ -488,7 +492,8 @@
 	add	r10, ERG_PC ;\
 	andi	0xFFFF, ERG_PC, ERG_PC ;\
 	mov	-2, r11 ;\
-	jal	timer_charge ;\
+	shl	ERG_SHIFT, r11 ;\
+	add	r11, ERG_LEFT ;\
 1:
 #define OP_BBR0 OP_BBR(0)
 #define OP_BBR1 OP_BBR(1)
@@ -511,7 +516,8 @@
 	add	r10, ERG_PC ;\
 	andi	0xFFFF, ERG_PC, ERG_PC ;\
 	mov	-2, r11 ;\
-	jal	timer_charge ;\
+	shl	ERG_SHIFT, r11 ;\
+	add	r11, ERG_LEFT ;\
 1:
 #define OP_BBS0 OP_BBS(0)
 #define OP_BBS1 OP_BBS(1)
@@ -527,56 +533,64 @@
 	bne	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
 	mov	-2, r11 ;\
-	jal	timer_charge ;\
+	shl	ERG_SHIFT, r11 ;\
+	add	r11, ERG_LEFT ;\
 1:
 #define OP_BVS \
 	andi	PFLG_V, ERG_P, r0 ;\
 	be	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
 	mov	-2, r11 ;\
-	jal	timer_charge ;\
+	shl	ERG_SHIFT, r11 ;\
+	add	r11, ERG_LEFT ;\
 1:
 #define OP_BCC \
 	andi	PFLG_C, ERG_P, r0 ;\
 	bne	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
 	mov	-2, r11 ;\
-	jal	timer_charge ;\
+	shl	ERG_SHIFT, r11 ;\
+	add	r11, ERG_LEFT ;\
 1:
 #define OP_BCS \
 	andi	PFLG_C, ERG_P, r0 ;\
 	be	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
 	mov	-2, r11 ;\
-	jal	timer_charge ;\
+	shl	ERG_SHIFT, r11 ;\
+	add	r11, ERG_LEFT ;\
 1:
 #define OP_BNE \
 	andi	PFLG_Z, ERG_P, r0 ;\
 	bne	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
 	mov	-2, r11 ;\
-	jal	timer_charge ;\
+	shl	ERG_SHIFT, r11 ;\
+	add	r11, ERG_LEFT ;\
 1:
 #define OP_BEQ \
 	andi	PFLG_Z, ERG_P, r0 ;\
 	be	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
 	mov	-2, r11 ;\
-	jal	timer_charge ;\
+	shl	ERG_SHIFT, r11 ;\
+	add	r11, ERG_LEFT ;\
 1:
 #define OP_BPL \
 	andi	PFLG_N, ERG_P, r0 ;\
 	bne	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
 	mov	-2, r11 ;\
-	jal	timer_charge ;\
+	shl	ERG_SHIFT, r11 ;\
+	add	r11, ERG_LEFT ;\
 1:
 #define OP_BMI \
 	andi	PFLG_N, ERG_P, r0 ;\
 	be	1f ;\
 	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
 	mov	-2, r11 ;\
-	jal	timer_charge ;\
+	shl	ERG_SHIFT, r11 ;\
+	add	r11, ERG_LEFT ;\
 1:
 
 #define OP_BRA \

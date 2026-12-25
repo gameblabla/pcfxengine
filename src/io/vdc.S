@@ -8,6 +8,7 @@
 	.global	_vdc_reset
 	.global	_vdc_io_r
 	.global	_vdc_io_w
+	.global	_vdc_flags
 
 _vdc_flags:
 	.byte	0
@@ -40,19 +41,24 @@ _vdc_irq_handler:
 	andi	0x3F, r10, r10
 	/* 7up runs in real time. Limit VBlank to one per guest frame
 	 * (1365 master clocks x 263 lines / 3), without delaying other
-	 * sources. A slow interpreter can span many physical refreshes. */
+	 * sources. A slow interpreter can span many physical refreshes.
+	 * If the guest is still inside its frame, latch the VBlank for
+	 * cpu_event to deliver at the frame deadline. */
 	andi	0x20, r10, r0
 	be	1f
-	movhi	hi(_g_cpu+28), r0, r11
-	ld.w	lo(_g_cpu+28)[r11], r12
-	cmp	0, r12
-	ble	3f
+	movhi	hi(_g_cpu), r0, r11
+	movea	lo(_g_cpu), r11, r11
+	mov	1, r12
+	ld.b	36[r11], r13 /* g_cpu.frame_ready */
+	cmp	0, r13
+	movhi	hi(_vdc_flags), r0, r13
+	bne	3f
+	st.b	r12, 38[r11] /* g_cpu.vblank_latched */
 	andi	0x1F, r10, r10
 	be	2f
 	br	1f
-3:	movhi	hi(119665), r0, r12
-	movea	lo(119665), r12, r12
-	st.w	r12, lo(_g_cpu+28)[r11]
+3:	st.b	r0, 36[r11]
+	st.b	r12, 37[r11] /* g_cpu.frame_restart */
 1:	movhi	hi(_g_cpu+0x11), r0, r11
 	ld.b	lo(_g_cpu+0x11)[r11], r12
 	ori	2, r12, r12 /* IRQ_IRQ1 */
