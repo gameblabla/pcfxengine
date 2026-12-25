@@ -10,6 +10,17 @@
 #define BOOT_HUCARD 0
 #endif
 #define CD_GAMES (PCE_CD_MEMORY && !BOOT_HUCARD)
+/* 1 if there is a HuCard in the build */
+#ifndef HUCARD_GAMES
+#define HUCARD_GAMES 1
+#endif
+/* Is this a CD game? Only a build for both has to look. */
+#define CD_OR_HUCARD (CD_GAMES && HUCARD_GAMES)
+#if !CD_OR_HUCARD
+#define g_cd_mode CD_GAMES
+#elif !defined(__ASSEMBLER__)
+extern int g_cd_mode;
+#endif
 #if PCE_CD_MEMORY < 0 || PCE_CD_MEMORY > 2
 #error Invalid PCE_CD_MEMORY
 #endif

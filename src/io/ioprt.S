@@ -7,6 +7,7 @@
 	.balign	16
 
 #include "low.h"
+#include "cdmem.h"
 
 #ifndef PCE_REGION
 #define PCE_REGION 1 /* 1=PCE, 0=TG16 (make REGION=us) */
@@ -69,10 +70,14 @@ _ioprt_io_r:
 
 	movea	IOPRT_DFLT_STATE, r0, r10
 
+#if CD_OR_HUCARD
 	movhi hi(_g_cd_mode), r0, r1
 	ld.w lo(_g_cd_mode)[r1], r13
 	shl 7, r13
 	sub r13, r10
+#elif CD_GAMES
+	addi	-0x80, r10, r10
+#endif
 	andi	2, r11, r0
 	bne	1f
 	andi	1, r11, r0

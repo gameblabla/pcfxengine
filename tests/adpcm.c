@@ -6,7 +6,10 @@
 #include <string.h>
 
 #define FXENG_TOP_H_
-enum { IRQ_IRQ2 = 1, g_cd_mode = 1 };
+#include "../src/cdmem.h"
+#undef g_cd_mode
+#define g_cd_mode 1
+enum { IRQ_IRQ2 = 1 };
 static struct {
   int irq_pend;
   u32 frames;
