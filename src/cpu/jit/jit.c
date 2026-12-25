@@ -35,8 +35,10 @@ extern s32 cpu_tbl_base[256];
 extern u8 *g_hw_write[256];
 
 extern u16 jit_cache[]; /* in rt.S */
+#define UNIT (1 << (JIT_SHIFT - 1))	/* of block addresses, in halfwords */
+#define BLOCK(e) (jit_cache + (e) * UNIT)
 
-/* Entries: > 0 block at jit_cache + 8 * n, 0 not seen, -9 - n seen n times, -8
+/* Entries: > 0 block at BLOCK(n), 0 not seen, -9 - n seen n times, -8
  * translate when reached in any way, -9 leave to the interpreter. */
 #if JIT_SPARSE
 #define CHUNK 0x400
@@ -848,7 +850,7 @@ static void banks_after(const Ins *i)
 static int lasts(int e)
 {
 #if JIT_SPARSE
-  return e > 0 && !(((u32)e * 8 ^ ((u32)out - (u32)jit_cache)) >> JIT_PART);
+  return e > 0 && !(((u32)e << JIT_SHIFT ^ ((u32)out - (u32)jit_cache)) >> JIT_PART);
 #else
   return e > 0;
 #endif
@@ -865,7 +867,7 @@ static void leave(u16 pc, int refund)
     return;
   }
   int e = entry_of(pc);
-  if(lasts(e)) jump(JR, jit_cache + e * 4);
+  if(lasts(e)) jump(JR, BLOCK(e));
   else {
     jump(JAL, rt_exit);
     put16(pc);
@@ -2899,7 +2901,7 @@ void jit_changed(u16 pc, u16 *head)
   int n = JIDX[0xF8 * 8 + 1], few = 0;
   if(n) {
     s16 *e = entry_at(TABLE_BASE(n - 1, 1), pc);
-    if(*e > 0 && jit_cache + *e * 4 == head) *e = 0;
+    if(*e > 0 && BLOCK(*e) == head) *e = 0;
   }
   for(int mark = 0; mark < 2; ++mark) {
     const u32 *d = (u32*)head + 2;
@@ -2998,7 +3000,7 @@ static void emit_block(int n, int end)
       if(idle || calls) canon(F_LIVE);
       else canon_branch(i, i->kind == BBR || i->kind == BBS ? 0 : i->flags & F_ALL);
       int cc = condition(i), e = entry_of(i->target);
-      u16 *to = lasts(e) ? jit_cache + e * 4 : NULL;
+      u16 *to = lasts(e) ? BLOCK(e) : NULL;
       if(idle) branch_stub(cc, ST_IDLE, i->pc, i->target, 0);
       else if(calls) branch_stub(cc, ST_CALLS, i->target, 0, 0);
       else if(to && out - to < 126 && to - out < 126) {
@@ -3111,6 +3113,12 @@ static u32 clear_of_hot(u32 at, u32 size)
   return at + ((hot + len - at) & 1023);
 }
 
+/* Where a block may start from pos on (a multiple of 8 bytes), if it is entered after so many halfwords */
+static u16 *place(u16 *pos, int entry)
+{
+  return pos + ((jit_cache - pos - entry) & (UNIT - 1));
+}
+
 /* Have the instruction after an interpreted one translated when reached. */
 static void mark_next(u16 pc)
 {
@@ -3161,7 +3169,7 @@ static int drop_blocks(int bank, int ofs)
       *entry = 0;
       if(e <= 0) continue;
       u16 *keep = out;
-      out = jit_cache + e * 4;
+      out = BLOCK(e);
       clear_icache_at((u32)out);
       jump(JAL, rt_exit);
       put16(page << 13 | from);
@@ -3183,7 +3191,7 @@ u32 jit_translate(u16 pc)
   u32 tab = JTAB[pc >> 13];
   if(!budget && budget_frame == g_cpu.frames && tab > 2) {
     int e = *entry_at(tab, pc);
-    return e > 0 ? (u32)(jit_cache + e * 4) : 0;
+    return e > 0 ? (u32)BLOCK(e) : 0;
   }
   return translate(pc, tab);
 }
@@ -3243,10 +3251,10 @@ static void make_room(void)
     cache_free = (u32)jit_cache;
     cache_wrapped = 1;
   }
-  int first = (cache_free - (u32)jit_cache) / 8;
+  int first = (cache_free - (u32)jit_cache) >> JIT_SHIFT;
   while((u32)cache_pos > cache_free - 0x1000) cache_free += 1 << JIT_PART;
   if(cache_free > (u32)jit_cache + JIT_CACHE_SIZE) cache_free = (u32)jit_cache + JIT_CACHE_SIZE;
-  const u32 count = (cache_free - (u32)jit_cache) / 8 - first;
+  const u32 count = ((cache_free - (u32)jit_cache) >> JIT_SHIFT) - first;
   for(int i = 0; i < JIT_CHUNKS; ++i) if(chunk_of[i]) {
     int used = 0;
     for(s16 *e = chunks[i]; e < chunks[i] + CHUNK; e += 2) if(*(u32*)e) {	/* few are */
@@ -3296,7 +3304,7 @@ static u32 translate(u16 pc, u32 tab)
     return 0;
   }
 #endif
-  if(*e > 0) return (u32)(jit_cache + *e * 4);
+  if(*e > 0) return (u32)BLOCK(*e);
   if(budget_frame != g_cpu.frames) {
     budget_frame = g_cpu.frames;
     budget = JIT_BLOCKS_PER_FRAME;
@@ -3347,21 +3355,22 @@ static u32 translate(u16 pc, u32 tab)
     mark_next(pc);
     return 0;
   }
-  out = cache_pos;
   if(fixed_bank == -1 && !IS_RAM(g_mprmap_val[7])) fixed_bank = g_mprmap_val[7];
   lz = block_work ? 0 : lz_at(pc);
   if(block_work) kernel = NULL;
   else kernel_at(n);
   const int entry = lz || kernel || block_work ? 0 : 4;	/* after the call to rt_bail */
-  *e = (out + entry - jit_cache) / 4;
+  out = place(cache_pos, entry);
+  *e = (out + entry - jit_cache) / UNIT;
   emit_block(n, end);
   if(copies_to_vdc(n)) {
-    u32 size = (u32)out - (u32)cache_pos;
-    u32 at = clear_of_hot((u32)cache_pos, size);
-    if(at != (u32)cache_pos && at + size < cache_free) {
-      out = cache_pos = (u16*)at;
+    u32 from = (u32)place(cache_pos, entry), size = (u32)out - from;
+    u32 at = clear_of_hot(from, size);
+    if(at != from && at + size < cache_free) {
+      cache_pos = (u16*)at;
+      out = place(cache_pos, entry);
       start = at;
-      *e = (out + entry - jit_cache) / 4;
+      *e = (out + entry - jit_cache) / UNIT;
 #if JIT_AHEAD
       for(int i = 2; i < 8; ++i) banks[i] = banks_known ? banks_known[i - 2] : g_mprmap_val[i];
 #endif
@@ -3394,7 +3403,7 @@ static u32 translate(u16 pc, u32 tab)
     cache_old = 0;
   }
   clear_icache_at(start);
-  return (u32)(jit_cache + *e * 4);
+  return (u32)BLOCK(*e);
 }
 
 #if JIT_AHEAD

@@ -19,14 +19,16 @@ def main():
     sym = games.symbols(path)
     names = {v: k for k, v in sym.items()}
     cache, tables = sym["_jit_cache"], sym["_jit_tables"]
+    size = sym["_jit_cache_end"] - cache
+    unit = 16 if size > 0x40000 else 8	# JIT_SHIFT
     blocks = {}
     for key in range(0x800):
         n = ram[0x4000 + key]
         if n:
             for ofs, e in enumerate(struct.unpack_from("<8192h", ram, tables + (n-1) * 0x4000)):
                 if e > 0:
-                    blocks[key >> 3, (key & 7) << 13 | ofs] = cache + e * 8
-    starts = sorted(blocks.values()) + [cache + 0x30000]
+                    blocks[key >> 3, (key & 7) << 13 | ofs] = cache + e * unit
+    starts = sorted(blocks.values()) + [cache + size]
     if len(sys.argv) == 2:
         banks = {}
         for (bank, pc), host in blocks.items():
