@@ -309,8 +309,8 @@ event_frame:	/* r10 = elapsed cycles */
 	/* The display gets to the next split before the guest does. Interrupt the guest
 	 * now, as a PC Engine would. Its frame goes on where it was. */
 	ld.b	LOW_RP_LATE[r0], r12
-	cmp	0, r12
-	be	1f
+	cmp	1, r12
+	bne	1f
 	st.b	r0, LOW_RP_LATE[r0]
 	ld.w	CPU_RASTER[ERG_CPU], r13
 	movea	RASTER_LEAD*455, r0, r12
@@ -319,11 +319,36 @@ event_frame:	/* r10 = elapsed cycles */
 	movhi	2, r0, r12
 	cmp	r12, r13
 	bge	1f		/* none to come */
-	ld.w	LOW_RP_SKEW[r0], r12
-	add	r13, r12
-	st.w	r12, LOW_RP_SKEW[r0]
-	movhi	0x4000, r0, r13
-	st.w	r13, CPU_RASTER[ERG_CPU]
+	/* The split on display need not be the one that the guest waits for. If a VBlank
+	 * handler took long once, there is one near the top. Then warn again later. */
+	in.h	0x300[r0], r11
+	shl	18, r11
+	ld.h	LOW_RP_BASE[r0], r12
+	shr	23, r11
+	sub	r12, r11
+	ld.h	LOW_VDC+4+12[r0], r12	/* RCR */
+	andi	0x3FF, r12, r12
+	sub	r11, r12		/* lines up to it */
+	bge	2f
+	ld.b	LOW_RP_STARTED[r0], r11
+	cmp	0, r11
+	bne	2f
+	addi	263, r12, r12		/* TETSU still counts the last frame */
+2:	addi	-RASTER_LEAD, r12, r12
+	cmp	15, r12			/* the timer is up to 8 lines early */
+	ble	2f
+	shl	3, r12			/* times 88 as in vdc.S */
+	mov	r12, r11
+	shl	1, r11
+	add	r11, r12
+	shl	2, r11
+	add	r11, r12
+	out.h	r12, TIMER_PERIOD[r0]
+	mov	3, r12
+	out.h	r12, TIMER_CONTROL[r0]
+	br	1f
+2:	mov	2, r12
+	st.b	r12, LOW_RP_LATE[r0]
 	ld.b	LOW_VDC[r0], r12
 	ori	4, r12, r12
 	st.b	r12, LOW_VDC[r0]
@@ -443,10 +468,27 @@ event_irq:
 	ori	CPUV_TIQ, r0, r6
 	andi	0x4, r10, r0
 	bne	2f
-	ori	CPUV_IRQ1, r0, r6
-	andi	0x2, r10, r0
-	bne	2f
 	ori	CPUV_IRQ2, r0, r6
+	andi	0x2, r10, r0
+	be	2f
+	ori	CPUV_IRQ1, r0, r6
+#if !DET
+	/* If this one came early for the display, set the raster clock ahead. The guest may
+	 * have kept it waiting, so not before. */
+	ld.b	LOW_RP_LATE[r0], r12
+	cmp	2, r12
+	bne	2f
+	st.b	r0, LOW_RP_LATE[r0]
+	ld.w	CPU_RASTER[ERG_CPU], r13
+	movhi	2, r0, r12
+	cmp	r12, r13
+	bge	2f		/* it was due meanwhile */
+	ld.w	LOW_RP_SKEW[r0], r12
+	add	r13, r12
+	st.w	r12, LOW_RP_SKEW[r0]
+	movhi	0x4000, r0, r13
+	st.w	r13, CPU_RASTER[ERG_CPU]
+#endif
 2:	jal	_cpu_irq_int
 1:
 	/* Grant time up to the nearest deadline. */

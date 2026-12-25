@@ -54,10 +54,9 @@ typedef struct {	/* offsets known to vdc.S */
 static Split splits[3][LINES+2] __attribute__((aligned(4)));
 static Split *rec;	/* being recorded */
 static int count;	/* entries in it, 0 once it was handed over */
-/* Leading entries of it on the same lines as in the frame at match_live.
+/* How far it was compared with each of the splits[]: entries of it and of the other.
  * Some effects have a split on every line, so do not start over each time. */
-static int match;
-static Split *match_live;
+static struct Match { int rec, l; } match[3];
 /* BYR less the line for the last entry and the one before. A write that only
  * goes on counting from there needs no replay. */
 static int byr_base, byr_prev;
@@ -128,6 +127,57 @@ void vdc_line_reset(void)
   irq_back(psw);
 }
 
+static inline struct Match *match_of(Split *l)
+{
+  return &match[l == splits[0] ? 0 : l == splits[1] ? 1 : 2];
+}
+
+/* An entry after the first that does not scroll. If a VBlank handler takes long, it
+ * enables the display inside the picture, and only in that frame. */
+static inline int still(const Split *s)
+{
+  return (s->byr & NO_BYR) && s->bxr == s[-1].bxr;
+}
+
+/* The entry of frame l for the last one recorded, or 0 if the splits so far are not
+ * the same. */
+static Split *find(Split *l)
+{
+  struct Match *m = match_of(l);
+  int i = m->rec, j = m->l, last = count - 1;
+  Split *found = 0;
+  for(;;) {
+    u32 a = rec[i].rcr, b = l[j].rcr;
+    if(a == b) {
+      if(i == last) {
+        found = &l[j];
+        break;
+      }
+      ++i;
+      ++j;
+    } else if(a < b) {
+      if(i == last || !still(&rec[i])) break;
+      ++i;
+    } else {
+      if(!still(&l[j])) break;
+      ++j;
+    }
+  }
+  m->rec = i;
+  m->l = j;
+  return found;
+}
+
+/* Copy the last entry to frame l, which is on display or comes next. */
+static void update(Split *l)
+{
+  Split *to = find(l);
+  if(!to) return;
+  u32 psw = irq_off();
+  if(RP_LIVE == l || (LOW8(LOW_RP_READY) && RP_SPARE == l)) *to = rec[count-1];
+  irq_back(psw);
+}
+
 /* The guest finished a frame: show its splits from the next VBlank on, or
  * now if the picture has not started yet. */
 void vdc_frame_end(void)
@@ -137,7 +187,16 @@ void vdc_frame_end(void)
   count = 0;
   Split *done = rec;
   u32 psw = irq_off();
-  if(LOW8(LOW_RP_STARTED)) {
+  s32 ahead = done[1].rcr + *(volatile s16*)LOW_RP_BASE - ((in16(0x300) >> 5) & 511);
+  if(LOW8(LOW_RP_STARTED) && !LOW8(LOW_RP_READY) && RP_NEXT == RP_LIVE + 1 && ahead >= 4) {
+    /* The display has not got to a split yet, so it can still take the new ones. */
+    rec = RP_LIVE;
+    RP_LIVE = done;
+    RP_NEXT = done + 1;
+    out16(VDC_PORT, 6);
+    out16(VDC_PORT+4, done[1].rcr);
+    out16(VDC_PORT, SELECT);
+  } else if(LOW8(LOW_RP_STARTED)) {
     rec = RP_SPARE;
     RP_SPARE = done;
     LOW8(LOW_RP_READY) = 1;
@@ -161,13 +220,14 @@ void vdc_frame_start(void)
   LOW8(LOW_RUN) = run;
   rec[0] = (Split){FIRST, CR & DISP, vdc_regbuf[7], vdc_regbuf[8] & 0x1FF};
   count = 1;
-  match_live = 0;
+  for(int i = 0; i < 3; ++i) match[i] = (struct Match){0, 0};
   byr_base = byr_prev = (vdc_regbuf[8] - 1) & 0x1FF;
   if(RP_LIVE[1].rcr == END) RP_LIVE[0] = rec[0];
   /* VSW + VDS, both of which count from zero, after the start of VSYNC. */
   *(volatile s16*)LOW_RP_BASE = (vdc_regbuf[12] & 0x1F) + 1 + (vdc_regbuf[12] >> 8) + 2 - 0x40;
   *(volatile s16*)LOW_RP_TOP = top() - RCR_OF(0) - RASTER_LEAD;
   SKEW = 0;
+  if(LOW8(LOW_RP_LATE) == 2) LOW8(LOW_RP_LATE) = 0;
   schedule(POS);
 }
 
@@ -241,20 +301,13 @@ int vdc_line_write(int reg, s32 left, s32 late)
           if(byr_base == byr_prev) s->byr = NO_BYR;
         }
       }
-      /* Entries of the frame on display are only valid up to its end. */
-      Split *l = RP_LIVE;
-      if(l != match_live) {
-        match_live = l;
-        match = 0;
-      }
-      int i = match;
-      while(i < count-1 && l[i].rcr == rec[i].rcr) ++i;
-      match = i;
-      if(i == count-1 && l[i].rcr == s->rcr) {
-        u32 psw = irq_off();
-        if(RP_LIVE == l) l[i] = *s;
-        irq_back(psw);
-      }
+      /* If the guest is late, the frame before this one may still wait for its
+       * VBlank. The guest has changed VRAM since, so that needs the new values too. */
+      u32 psw = irq_off();
+      Split *live = RP_LIVE, *next = LOW8(LOW_RP_READY) ? RP_SPARE : 0;
+      irq_back(psw);
+      update(live);
+      if(next) update(next);
     }
   }
   if(reg >= 7) return 0;
@@ -288,14 +341,8 @@ int vdc_line_run(s32 elapsed, int rcr, int want, const u8 *table, volatile u8 *i
 
   /* The same place in the frame on display, if that has the same splits so far */
   Split *l = RP_LIVE;
-  if(l != match_live) {
-    match_live = l;
-    match = 0;
-  }
-  int i = match;
-  while(i < count && l[i].rcr == rec[i].rcr) ++i;
-  match = i < count ? i : count - 1;
-  l = i < count ? 0 : l + count - 1;
+  struct Match *m = match_of(l);
+  l = find(l);
 
   u32 y = *index, last = s->bxr, head = RCR_OF(n) | disp << 16;
   for(int left = want; left; --left, ++head) {
@@ -313,7 +360,8 @@ int vdc_line_run(s32 elapsed, int rcr, int want, const u8 *table, volatile u8 *i
       if(l->rcr == (head & 0xFFFF)) {
         ((Word*)l)[1] = x;
         l->disp = disp;
-        ++match;
+        ++m->rec;
+        ++m->l;
       } else l = 0;
     }
   }

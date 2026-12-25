@@ -58,7 +58,19 @@ for a frame, in about 1% of them. So the timer of the PC-FX warns `RASTER_LEAD` 
 gets to the first split. If the guest is further away than that, it gets its raster
 interrupt right then, as on a PC Engine. `LOW_RP_SKEW` holds how far its raster clock is ahead of its frame
 from then on. A late frame that would start just before the split waits until the display
-has passed it. Six random fights of 1500 frames went from about 75 broken frames to 5.
+has passed it.
+
+A late guest has two frames in flight: its writes go to the splits on display and also to the frame
+that waits for the next VBlank, or that one would show old values over new VRAM. `find` ignores
+entries that do not scroll when it compares frames, since a VBlank handler that takes long leaves
+one near the top. The warning also checks which line the guest waits for, so that such an entry does
+not trigger it, and `LOW_RP_SKEW` is set when the guest takes the interrupt, not when it is raised.
+A frame that is done before the display gets to a split is shown at once.
+
+Random fights of 1500 frames in Valis have about 0.4 broken frames each, before these last changes
+it was 1.1. Most of the rest is the first jump, when much new code is translated. This depends on the
+code layout, so compare several (`.space` in the text section) and many fights. Making late frames
+wait for the next VBlank, or not interrupting the guest early in its frame, did not help.
 
 ## Border color
 
