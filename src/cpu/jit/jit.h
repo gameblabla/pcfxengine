@@ -6,7 +6,7 @@
  * drops all translations. */
 #if PCE_CD_MEMORY == 2 && !defined(JIT_CACHE_SIZE)
 /* The Arcade Card probe leaves little room. */
-#define JIT_CACHE_SIZE 0x10000
+#define JIT_CACHE_SIZE 0xF000
 #define JIT_TABLES 4
 #endif
 #ifndef JIT_CACHE_SIZE

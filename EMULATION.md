@@ -269,6 +269,14 @@ the reasoning behind the design. What was built differs in a few points:
 - Two instruction groups that handle the low and high byte of a 16-bit value in
   work RAM (add, subtract, move, shift, clear) become one 16-bit operation.
   `-DNO_PAIRS` turns that off.
+- The translator looks up to six instructions past the end of a block. Flags and
+  A are left wrong if they get overwritten there before anything reads them.
+  An interrupt may save such a value, but nobody uses it. The test mode does
+  without this unless `DET_LOOSE=1`.
+- Adding a carry to the upper bytes of a sum is skipped if there is none.
+- A write to VDC port 2 and one to port 3 soon after become one call.
+- A loop that is left by a branch backward in its middle is one block. Blocks
+  that are a whole loop load through pointers without a call.
 - The interpreter runs everything else, code in work RAM, decimal
   mode, SET, most block transfers and access to the timer, $1402 and CD ports.
   Transfers of up to 4 bytes within work RAM and TIA of 2 bytes to the VDC are
@@ -302,13 +310,13 @@ the Valis opening:
 
 | | asm | jit |
 | --- | ---: | ---: |
-| Bugcatcher | 21.7% | 92.4% |
-| Keith Courage | 33.6% | 97.7% |
+| Bugcatcher | 21.7% | 95.4% |
+| Keith Courage | 33.6% | 97.8% |
 | Reflectron | 37.3% | 98.4% |
-| Super Mario Bros. port | 22.0% | 99.6% |
-| Uwol | 25.7% | 89.8% |
-| Fractal Engine demo | 6.8% | 64.9% |
-| Valis opening, frames | 523 | 380 |
+| Super Mario Bros. port | 22.0% | 99.5% |
+| Uwol | 25.7% | 89.0% |
+| Fractal Engine demo | 6.8% | 73.0% |
+| Valis opening, frames | 523 | 381 |
 
 Keith Courage and Reflectron only fall behind at scene changes. Code in
 work RAM and slow mode is up to 50% slower than with `asm`, since each
@@ -322,13 +330,16 @@ instruction there also looks for translated code.
 | `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves and cross banks. Odd seeds use the memory layout of NES ports. Try `--defs=-DJIT_FLUSH_EVERY=37` |
 | `tests/raster.py` | A split screen stays in place on both cores while the guest is busy, a picture that scrolls every line on its own is right, and interrupts do not change pad reads |
 | `tests/border.py` | The border and the area behind a small picture have their own colors |
+| `tests/palette.py` | Block transfers of colors give the same palette as a model |
 | `tests/waitloop.py` | Skipping wait loops with subroutine calls leaves the same state as running them |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump |
 
 Put headerless HuCards in `tests/roms`, which Git ignores. Lockstep builds
 with `DET=1`: VBlank, raster interrupts and input then follow guest time, and
-a hash of the state is logged each guest frame. The interpreter is slow, so
+a hash of the state is logged each guest frame. With `--loose`, lockstep and
+jitfuzz test the flags left out at the end of blocks, and do not compare A, the
+flags and the stack. The interpreter is slow, so
 compare two builds of the translator to get further into a game:
 `tests/lockstep.py --cores jit,jit --guest 1100 --defs="-DMAXINS=1 -DMAXCYC=90"`. The other suites test the
 interpreter alone with `MAKEFLAGS=CPU_CORE=asm python3 tests/...`.
