@@ -10,7 +10,19 @@ enum { FREE = 0, COMMAND = 0x90, DATA = 0x88, STATUS = 0x98, MESSAGE = 0xb8 };
 enum { DONE = 0x20, READY = 0x40 };
 static u8 port[16], cmd[12], phase, result, sense, used;
 static u32 lba, sectors, pos, length;
-static u8 data[16384] __attribute__((aligned(4)));
+static u8 data[256] __attribute__((aligned(4)));
+/* Sectors read from the disc, valid from disc_lba on. The drive needs about
+ * half a second to start on any command, so read a request in one go and more
+ * than that if it follows on from the last one. The scratch window in KRAM is
+ * as large and ends below the ADPCM blocks. */
+#if PCE_CD_MEMORY == 1
+#define DISC_SECTORS 64
+#else
+#define DISC_SECTORS 8
+#endif
+static u8 disc[DISC_SECTORS * 2048] __attribute__((aligned(4)));
+static u32 disc_lba, disc_count;
+static const u8 *source = data;	/* of the reply */
 static u8 audio_irq;
 /* End of the audio in CD frames, 0 if unknown, and when to look for it. */
 static u32 audio_end, audio_poll;
@@ -53,21 +65,40 @@ static void reply(u32 n)
 {
   pos = 0;
   length = n;
+  source = data;
   phase = DATA;
   port[3] |= READY;
   update_irq();
 }
 
+static int read_disc(u32 n)
+{
+  disc_lba = lba;
+  disc_count = 0;
+  if (!eris_cd_read_dma(lba, disc, n * 2048, 0x8000, DISC_SECTORS * 1024))
+    return 0;
+  disc_count = n;
+  return 1;
+}
+
 static void read_chunk(void)
 {
-  u32 n = sectors > 8 ? 8 : sectors;
-  if (!eris_cd_read_dma(lba, data, n * 2048, 0x8000, 8192)) {
-    finish(3);
-    return;
+  if (lba - disc_lba >= disc_count) {
+    u32 n = sectors > DISC_SECTORS ? DISC_SECTORS : sectors;
+    int ahead = disc_count && lba == disc_lba + disc_count;
+    /* Reading ahead can run into the end of the track. */
+    if (!(ahead && read_disc(DISC_SECTORS)) && !read_disc(n)) {
+      finish(3);
+      return;
+    }
   }
+  u32 first = lba - disc_lba, n = disc_count - first;
+  if (n > sectors)
+    n = sectors;
   lba += n;
   sectors -= n;
   reply(n * 2048);
+  source = disc + first * 2048;
 }
 
 /* PC-FX NEC commands share the PCE address formats. Consume the full
@@ -102,6 +133,9 @@ static void execute(void)
 {
   int n = 0;
   sectors = 0;
+  /* A read also stops audio, and the disc may have been changed. */
+  if (cmd[0] != 3 && cmd[0] != 8)
+    disc_count = 0;
   switch (cmd[0]) {
   case 0:
     if (!drive(cmd, 6, 0) && !drive(cmd, 6, 0))
@@ -216,7 +250,7 @@ static void sample_dma(void)
       if (n > 65536u - write_addr)
         n = 65536u - write_addr;
       u8 *dst = samples + write_addr;
-      const u8 *src = data + pos;
+      const u8 *src = source + pos;
       u32 i = 0;
       if (!((write_addr | pos) & 3))
         for (; i + 4 <= n; i += 4)
@@ -487,7 +521,7 @@ u8 ext1_io_r(u16 adr)
   case 0:
     return phase | (phase && !(port[2] & 128) ? 0x40 : 0);
   case 1:
-    return phase == DATA      ? data[pos]
+    return phase == DATA      ? source[pos]
            : phase == STATUS  ? result
            : phase == MESSAGE ? 0
                               : port[1];
@@ -501,7 +535,7 @@ u8 ext1_io_r(u16 adr)
   case 8:
     if (phase != DATA)
       return 0;
-    value = data[pos];
+    value = source[pos];
     advance();
     return value;
   case 10:
