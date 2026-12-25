@@ -88,6 +88,11 @@ def check():
                         "--swap-disc", "1400", "game.cue", "--frames", "4200",
                         "--wav", "out.wav", "--dump", "ram", "ram"], cwd=tmp, check=True)
         ram = (path / "ram").read_bytes()
+        # A guest that starts anywhere else may still get here by luck.
+        subprocess.run([EMU, "boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
+                        "--frames", "1485", "--dump", "ram", "start"], cwd=tmp, check=True)
+        bios = (path / "syscard3.pce").read_bytes()
+        assert (path / "start").read_bytes()[0x1004:0x1006] == bios[0x1ffe:0x2000], "wrong reset address"
         assert b"CD2-BOOT\x7f\x68\xaa\x03\xffR7C\x01C" in ram
         with wave.open(str(path / "out.wav")) as audio:
             pcm = array.array("h", audio.readframes(audio.getnframes()))[::audio.getnchannels()]

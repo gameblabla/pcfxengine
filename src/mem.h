@@ -8,14 +8,20 @@ void mem_backup_enable(int enabled);
 void mem_init(void);
 void mem_reset(void);
 
-u8 mem_fetch8(u16 adr);
-u8 mem_r8(u16 adr);
-u8 mem_r8_hw(u32 adr);
+/* The assembly returns bytes as ld.b loads them, with the sign in the upper
+ * bits. clang expects a function returning u8 to have cleared those, unlike
+ * GCC, so C code has to go through these. */
+#define MEM_BYTE_FN(name, arg) \
+  u32 name##_raw(arg); \
+  static inline u8 name(arg a) { return (u8)name##_raw(a); }
+MEM_BYTE_FN(mem_fetch8, u16)
+MEM_BYTE_FN(mem_r8, u16)
+MEM_BYTE_FN(mem_r8_hw, u32)
 void mem_w8(u16 adr, u8 dat);
 void mem_w8_hw(u32 adr, u8 dat);
 
 void mem_setmpr(int mpr, int bank);
-u8 mem_getmpr(int mpr);
+MEM_BYTE_FN(mem_getmpr, int)
 
 extern u8 g_io_buf;
 extern u8 g_cpuram[0x2000]; /* Bank F8 */

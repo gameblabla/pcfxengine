@@ -29,10 +29,14 @@ _mem_text:
 
 	.global	_mem_setmpr
 	.global	_mem_getmpr
+/* Under these names for C, see mem.h. */
+	.global	_mem_fetch8_raw, _mem_r8_raw, _mem_r8_hw_raw, _mem_getmpr_raw
 
 /* u8 mem_fetch8(u16 adr); */
 _mem_fetch8:
+_mem_fetch8_raw:
 _mem_r8:
+_mem_r8_raw:
 #if MEM_ARG_MASKING
 	andi	0xFFFF, r6, r6
 #endif
@@ -54,6 +58,7 @@ _mem_r8:
 
 /* u8 mem_r8_hw(u32 adr); */
 _mem_r8_hw:
+_mem_r8_hw_raw:
 	andi	0x1FFF, r6, r10
 	shr	11, r6
 	/* r6 is automatically aligned by the CPU */
@@ -249,6 +254,7 @@ _mem_setmpr:
 
 /* u8 mem_getmpr(int mpr); */
 _mem_getmpr:
+_mem_getmpr_raw:
 #if MEM_ARG_MASKING
 	andi	7, r6, r6
 #endif
