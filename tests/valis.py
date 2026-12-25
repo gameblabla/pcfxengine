@@ -60,7 +60,7 @@ def run(cue, core, frames):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cue", type=Path)
-    parser.add_argument("--core", default="asm")
+    parser.add_argument("--core", default="jit")
     parser.add_argument("--frames", type=int, default=4900, help="PC-FX frames to run")
     args = parser.parse_args()
     run(args.cue, args.core, args.frames)

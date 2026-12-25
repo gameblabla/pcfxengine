@@ -16,7 +16,7 @@ result and its speed. Still open:
 - Phase 2: the average cost of an I/O write was not measured.
 - Phase 3: only Reflectron reached 3,000 lockstep frames. The interpreter build
   got through 611 to 2,654 frames of the others in the time given.
-- Phase 4: Uwol runs at 75%, not 100%. It takes 117 timer interrupts per frame.
+- Phase 4: Uwol runs at 90%, not 100%. It takes 117 timer interrupts per frame.
   k was not measured. Keith Courage and Reflectron lose frames at scene changes.
 - Phase 6: nothing has run on a console yet. `make CPU_CORE=asm` goes back
   to the interpreter. The old

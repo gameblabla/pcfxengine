@@ -217,14 +217,21 @@ translator has only run in the emulator, not on a console. JIT_PLAN.md has
 the reasoning behind the design. What was built differs in a few points:
 
 - A block starts at an address reached four times and runs to the next
-  jump, backward branch or unsupported instruction, at most 24
-  instructions or 90 cycles. Links between blocks of a page are patched in
+  jump, backward branch or unsupported instruction, at most 32
+  instructions or 120 cycles. Links between blocks of a page are patched in
   place. Up to 60 blocks are translated per guest frame.
-- A block subtracts its cycles first and leaves to the interpreter if an
-  event falls inside, so both cores take interrupts at the same instruction.
-  The exception is a wait loop, which translated code finishes first.
-- Translated code runs in fast mode with I/O in page 0 and work RAM in
-  page 1. The interpreter runs everything else, code in work RAM, decimal
+- A block subtracts its cycles first. If a raster interrupt falls inside, it
+  leaves to the interpreter, which takes it at the exact instruction. A block
+  or wait loop finishes before any other event, so a timer interrupt can come
+  up to 120 cycles late. The test mode (`DET=1`) is exact for all of them.
+- Translated code runs in fast mode with work RAM in page 1. It is specialized
+  for the pages that hold I/O. If a guest settles on another layout, as NES
+  ports with work RAM in page 0 do, all code is dropped and translated again
+  for that one. Interrupt handlers may map I/O to page 0 for a moment. That
+  part is interpreted.
+- A is only masked to 8 bits when something needs it, and SAX only swaps the
+  roles of two registers until the block ends.
+- The interpreter runs everything else, code in work RAM, decimal
   mode, SET, block transfers and access to the timer, $1402 and CD ports.
 - A bank of CD RAM with translated code is write protected. A store that
   hits translated bytes drops all code of that bank.
@@ -242,12 +249,13 @@ the Valis opening:
 
 | | asm | jit |
 | --- | ---: | ---: |
-| Bugcatcher | 21.5% | 80.9% |
-| Keith Courage | 33.6% | 97.2% |
-| Reflectron | 37.1% | 98.3% |
-| Uwol | 25.3% | 73.5% |
-| Fractal Engine demo | 7.0% | 54.2% |
-| Valis opening, frames | 546 | 381 |
+| Bugcatcher | 21.7% | 91.1% |
+| Keith Courage | 33.6% | 97.0% |
+| Reflectron | 37.3% | 98.2% |
+| Super Mario Bros. port | 22.0% | 99.6% |
+| Uwol | 25.7% | 90.1% |
+| Fractal Engine demo | 6.8% | 64.4% |
+| Valis opening, frames | 523 | 381 |
 
 Keith Courage and Reflectron only fall behind at scene changes. Code in
 work RAM and slow mode is up to 50% slower than with `asm`, since each
@@ -258,12 +266,14 @@ instruction there also looks for translated code.
 | Command | Checks |
 | --- | --- |
 | `tests/lockstep.py` | Both cores compute the same registers, RAM and VDC state on every card in `tests/roms` |
-| `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves. Try `--defs=-DJIT_FLUSH_EVERY=37` |
+| `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves and cross banks. Odd seeds use the memory layout of NES ports. Try `--defs=-DJIT_FLUSH_EVERY=37` |
 | `tests/raster.py` | A split screen stays in place on both cores while the guest is busy |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump |
 
 Put headerless HuCards in `tests/roms`, which Git ignores. Lockstep builds
 with `DET=1`: VBlank, raster interrupts and input then follow guest time, and
-a hash of the state is logged each guest frame. The other suites test the
+a hash of the state is logged each guest frame. The interpreter is slow, so
+compare two builds of the translator to get further into a game:
+`tests/lockstep.py --cores jit,jit --guest 1100 --defs="-DMAXINS=1 -DMAXCYC=90"`. The other suites test the
 interpreter alone with `MAKEFLAGS=CPU_CORE=asm python3 tests/...`.
