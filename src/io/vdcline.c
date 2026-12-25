@@ -47,7 +47,7 @@ typedef struct {	/* offsets known to vdc.S */
 #define CR vdc_regbuf[5]
 #define VDC_PORT 0x400
 
-static Split splits[3][LINES+2];
+static Split splits[3][LINES+2] __attribute__((aligned(4)));
 static Split *rec;	/* being recorded */
 static int count;	/* entries in it, 0 once it was handed over */
 /* Leading entries of it on the same lines as in the frame at match_live.
@@ -258,5 +258,59 @@ int vdc_line_write(int reg, s32 left, s32 late)
   write_cr();
   irq_back(psw);
   return cut;
+}
+
+/* Up to want interrupts in a row, each of which sets BXR to base plus the next word of
+ * table and RCR to the next line, which is the same as calling vdc_line_write each time.
+ * rcr is the line of the first one, which writes BXR elapsed cycles into the span. Returns
+ * how many were done. RCR itself is left to the caller. */
+int vdc_line_run(s32 elapsed, int rcr, int want, const u8 *table, volatile u8 *index, int size, int base)
+{
+  typedef u32 __attribute__((may_alias)) Word;
+  s32 n = FRAME - g_cpu.frame_left + elapsed - ((top() - 1) * LINE + RASTER_PHASE + LATCH);
+  if(g_cpu.frame_left <= 0 || !count || n < 0 || rcr < 0x40) return 0;
+  n = n / LINE + 1;
+  Split *s = &rec[count-1];
+  u16 disp = CR & DISP;
+  if(s->disp != disp || (count > 1 && s->rcr >= RCR_OF(n))) return 0;
+  s32 room = LINES - top() - 1 - (n > rcr - 0x40 ? n : rcr - 0x40);
+  if(want > room) want = room;
+  if(want <= 0) return 0;
+
+  /* The same place in the frame on display, if that has the same splits so far */
+  Split *l = RP_LIVE;
+  if(l != match_live) {
+    match_live = l;
+    match = 0;
+  }
+  int i = match;
+  while(i < count && l[i].rcr == rec[i].rcr) ++i;
+  match = i < count ? i : count - 1;
+  l = i < count ? 0 : l + count - 1;
+
+  u32 y = *index, last = s->bxr, head = RCR_OF(n) | disp << 16;
+  for(int left = want; left; --left, ++head) {
+    u32 x = (base + (table[y] | table[(y + 1) & 0xFF] << 8)) & 0xFFFF;
+    y = (y + 2) & 0xFF;
+    if(y >= size) y = 0;
+    if(x == last) continue;
+    last = x;
+    x |= (u32)NO_BYR << 16;
+    ++s;
+    ((Word*)s)[0] = head;
+    ((Word*)s)[1] = x;
+    if(l) {
+      ++l;
+      if(l->rcr == (head & 0xFFFF)) {
+        ((Word*)l)[1] = x;
+        l->disp = disp;
+        ++match;
+      } else l = 0;
+    }
+  }
+  if(s != &rec[count-1]) byr_prev = byr_base;
+  count = s - rec + 1;
+  *index = y;
+  return want;
 }
 #endif

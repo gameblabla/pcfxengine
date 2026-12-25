@@ -121,7 +121,7 @@ def check(core, delay):
     return (core, delay, *judge(record(core, rom(delay))[0]))
 
 
-def record(core, image):
+def record(core, image, *options, defs=""):
     """Video of the last frames, guest frames per PC-FX frame and changes of
     the byte at $20 meanwhile."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -130,7 +130,7 @@ def record(core, image):
         card.write_bytes(image * 4)
         work = path / "work"
         work.mkdir()
-        games.build(work, card, f"CPU_CORE={core}")
+        games.build(work, card, f"CPU_CORE={core}", *options, defs=defs)
         os.mkfifo(work / "video")
         frames = []
 

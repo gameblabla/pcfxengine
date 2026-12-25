@@ -45,6 +45,7 @@ static int cache_old;	/* the instruction cache may hold code from before a flush
 #endif
 u32 jit_generation; /* counts flushes and invalidations */
 static s32 budget;
+static int line_handlers;	/* found since the last flush, see lines_at */
 static u32 budget_frame;
 
 /* May flags that nobody reads be wrong, and the stack below its pointer? The
@@ -159,6 +160,7 @@ static void jit_flush(void)
 {
   memset32((void*)LOW_JIT_IDX, 0, LOW_JIT_IDX_SIZE);
   tables_used = 0;
+  line_handlers = 0;
   cache_pos = jit_cache + JIT_PAD / 2;
   cache_old = 1;
   ++jit_generation;
@@ -552,7 +554,7 @@ extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt
   rt_ldind(void), rt_stiy(void), rt_stind(void), rt_tam1(void),
   rt_pull(void), rt_ld_io(void), rt_ldy(void), rt_ldwy(void), rt_sty(void), rt_jmpw(void),
   rt_diff(void), rt_diffx(void), rt_lz(void), rt_lz_copy(void),
-  rt_text(void), rt_mask(void), rt_words(void);
+  rt_text(void), rt_mask(void), rt_words(void), rt_lines(void);
 extern void vdc_w_sel(void), vdc_w_lo(void), vdc_w_hi(void), vdc_w_pair(void), vdc_w_both(void);
 extern void vce_w_ctrl(void), vce_w_alo(void), vce_w_ahi(void), vce_w_dlo(void), vce_w_dhi(void);
 
@@ -2403,6 +2405,112 @@ static int words_at(u16 pc)
 }
 #endif
 
+/* The interrupt handler of Valis. On a raster interrupt it sets BXR from a table and asks
+ * for the next line, which moves the title logo and other pictures line by line. The
+ * same code is in 20 programs on the disc, with variables at two places. */
+typedef struct {
+  u16 pc;
+  u16 wait, status, select, index, table, base, bxr, line, end, start, rcr, count;
+  u16 cost, cost_wrap, cost_rcr, cost_bxr;	/* the latter two up to the end of the write */
+} Lines;
+#define LINE_HANDLERS 4
+static Lines lines[LINE_HANDLERS];
+
+#if PCE_CD_MEMORY && JIT_EXIT_FLAGS && !NO_KERNELS
+/* PHA / PHX / PHY / STZ wait / LDA $0000 / STA status / LDA status / AND #VBlank /
+ * BNE +3 / JMP. The bit is $20 or, in some programs, $08. */
+#define HEAD 20
+/* What the JMP leads to. Entries above 255 are parts of addresses. */
+#define LO(var, ofs) (0x100 | __builtin_offsetof(Lines, var) << 2 | (ofs))
+#define HI(var, ofs) (LO(var, ofs) | 2)
+#define AD(var, ofs) LO(var, ofs), HI(var, ofs)
+#define AT(ofs) 0x1000 | (ofs), 0x2000 | (ofs)
+static const u16 lines_code[] = {
+  /* 00 */ 0xA5, LO(status, 0), 0x29, 0x04, 0xF0, 0x03, 0x20, AT(0x12),
+  /* 09 */ 0xA5, LO(select, 0), 0x8D, 0x00, 0x00, 0x7A, 0xFA, 0x68, 0x40,
+  /* 12 */ 0x20, AT(0x29), 0x03, 0x07, 0xE3, AD(bxr, 0), 0x02, 0x00, 0x02, 0x00, 0x60,
+  /* 1F */ 0x03, 0x06, 0xE3, AD(rcr, 0), 0x02, 0x00, 0x02, 0x00, 0x60,
+  /* 29 */ 0xAC, AD(index, 0), 0xB1, LO(table, 0), 0x18, 0x6D, AD(base, 0), 0x85, LO(bxr, 0),
+  /* 34 */ 0xC8, 0xB1, LO(table, 0), 0x6D, AD(base, 1), 0x85, LO(bxr, 1),
+  /* 3C */ 0xAD, AD(line, 0), 0x38, 0xED, AD(end, 0), 0xAD, AD(line, 1), 0xED, AD(end, 1), 0x90, 0x0E,
+  /* 4B */ 0x73, AD(start, 0), AD(line, 0), 0x02, 0x00, 0x73, AD(base, 0), AD(bxr, 0), 0x02, 0x00,
+  /* 59 */ 0x73, AD(line, 0), AD(rcr, 0), 0x02, 0x00, 0x44, 0xBD,
+  /* 62 */ 0xEE, AD(line, 0), 0xD0, 0x03, 0xEE, AD(line, 1),
+  /* 6A */ 0x98, 0x1A, 0xCD, AD(count, 0), 0x90, 0x01, 0x62, 0x8D, AD(index, 0), 0x60};
+
+/* Cycles of the code from offset a to b, with no branch taken */
+static int cost_of(int a, int b)
+{
+  int cost = 0;
+  while(a < b) {
+    int op = block_code[a];
+    cost -= cpu_tbl_base[op] >> 24;
+    if(op == 0x73 || op == 0xE3) {
+      cost += 6 * block_code[a + 5];
+      a += 7;
+    } else a += modelen[optab[op][1]];
+  }
+  return cost;
+}
+
+/* Returns 1 + the number of the handler at pc, or 0 if it is not one. */
+static int lines_at(u16 pc)
+{
+  static const u8 head[HEAD] = {0x48, 0xDA, 0x5A, 0x9C, 0, 0, 0xAD, 0, 0, 0x85, 0, 0xA5, 0, 0x29, 0, 0xD0, 3, 0x4C};
+  int ofs = pc & 0x1FFF;
+  const u8 *b = block_code + ofs;
+  if(*b != 0x48 || io_pages != 1 || ofs + HEAD > 0x2000) return 0;
+  for(int i = 0; i < HEAD - 2; ++i)
+    if(patched(ofs + i) || (b[i] != head[i] && i != 4 && i != 5 && i != 10 && i != 12 && i != 14)) return 0;
+  if(b[10] != b[12] || (b[14] != 0x20 && b[14] != 0x08)) return 0;
+  u16 to = b[18] | b[19] << 8;
+  int far = to & 0x1FFF;
+  if(to >> 13 != block_page || far + 0x80 > 0x2000) return 0;
+  const u8 *c = block_code + far;
+#define W(i) (c[i] | c[(i) + 1] << 8)
+  Lines l = {
+    .pc = pc, .wait = b[4] | b[5] << 8, .status = 0x2000 | b[10], .select = 0x2000 | c[0x0A], .index = W(0x2A),
+    .table = 0x2000 | c[0x2D], .base = W(0x30), .bxr = W(0x18), .line = W(0x3D), .end = W(0x41),
+    .start = W(0x4C), .rcr = W(0x22), .count = W(0x6D)};
+#undef W
+  for(const u16 *v = &l.wait; v <= &l.count; ++v) if(*v < 0x2000 || *v >= 0x3FFF) return 0;
+  if(l.bxr >= 0x20FF || l.table >= 0x20FF) return 0;
+  for(int i = 0; i < (int)(sizeof(lines_code) / 2); ++i) {
+    int want = lines_code[i];
+    if(want & 0x3000) {
+      int a = to + (want & 0xFF);
+      want = want & 0x1000 ? a & 0xFF : a >> 8;
+    } else if(want & 0x100) {
+      int a = *(u16*)((u8*)&l + (want >> 2 & 0x3E)) + (want & 1);
+      want = want & 2 ? a >> 8 : a & 0xFF;
+    }
+    if(c[i] != want || patched(far + i)) return 0;
+  }
+  /* Up to the end of each write to the VDC, and all of it. Three branches are taken. */
+  int begin = cost_of(ofs, ofs + HEAD) + cost_of(far, far + 9) + cost_of(far + 0x12, far + 0x15);
+  int calc = cost_of(far + 0x29, far + 0x4B) + 2 + cost_of(far + 0x59, far + 0x62);
+  l.cost_rcr = begin + calc + cost_of(far + 0x1F, far + 0x28);
+  l.cost_bxr = l.cost_rcr + cost_of(far + 0x28, far + 0x29) + cost_of(far + 0x62, far + 0x67) + 2
+    + cost_of(far + 0x6A, far + 0x71) + 2 + cost_of(far + 0x72, far + 0x76) + cost_of(far + 0x15, far + 0x1E);
+  l.cost = l.cost_bxr + cost_of(far + 0x1E, far + 0x1F) + cost_of(far + 9, far + 0x12);
+  l.cost_wrap = cost_of(far + 0x4B, far + 0x59) - 2;
+  int n = 0;
+  while(n < line_handlers && memcmp8(&lines[n], &l, sizeof(l))) ++n;
+  if(n == LINE_HANDLERS) return 0;
+  memcpy8(&l, &lines[n], sizeof(l));	/* source first, unlike what std.h says */
+  if(n == line_handlers) ++line_handlers;
+  /* A change to any of it has to drop the block. */
+  if(block_ram) {
+    u8 *map = code_map[block_bank - RAM_FIRST];
+    for(int i = ofs; i < ofs + HEAD; ++i) map[i >> 3] |= 1 << (i & 7);
+    for(int i = far; i < far + (int)(sizeof(lines_code) / 2); ++i) map[i >> 3] |= 1 << (i & 7);
+  }
+  return n + 1;
+}
+#else
+static int lines_at(u16 pc) { return 0; }
+#endif
+
 /* Is the block (n decoded instructions) one of the loops in rt.S? */
 static void kernel_at(int n)
 {
@@ -2411,6 +2519,13 @@ static void kernel_at(int n)
   const Ins *i = ins;
   if(words_at(block_pc)) {
     kernel = rt_words;
+    return;
+  }
+  int handler = lines_at(block_pc);
+  if(handler) {
+    kernel = rt_lines;
+    kernel_data[0] = handler - 1;
+    kernel_data[1] = 0;
     return;
   }
 #define IS(k, m) (i->kind == (k) && i->mode == (m))
@@ -2766,10 +2881,27 @@ static u32 translate(u16 pc, u32 tab)
 #endif
 static struct { u16 adr; u8 val; } wlog[TRY_LOG];
 static int nlog, logged_code, try_bad;
+/* An interrupt since the last iteration leaves other bytes below the stack pointer
+ * than the loop does. The loop writes them again before it reads them, so that is
+ * no change. They have to be written if an iteration is skipped, see put_stack. */
+static int stack_differs;
+static const Lines *try_lines;	/* the loop must not touch what this handler writes */
+
+#define DEAD_STACK(a) ((a) >> 8 == 0x21 && ((a) & 0xFF) <= g_cpu.s)
+
+static int line_variable(u16 a)
+{
+  const Lines *l = try_lines;
+#define WORD(v) ((u16)(a - (v)) < 2)
+  return a == l->wait || a == l->status || a == l->index || WORD(l->line) || WORD(l->bxr) || WORD(l->rcr)
+    || (a >> 13 != 1 && g_mprmap_val[a >> 13] == 0xF8);
+#undef WORD
+}
 
 static u8 try_read(u16 a)
 {
   for(int i = 0; i < nlog; ++i) if(wlog[i].adr == a) return wlog[i].val;
+  if(DEAD_STACK(a) || (try_lines && line_variable(a))) try_bad = 1;
   u8 *p = g_mprmap[a >> 13];
   if(p) return p[a & 0x1FFF];
   /* The bus phase of the CD drive only changes on a write to it or between
@@ -2791,7 +2923,8 @@ static void try_write(u16 a, u8 v)
   int i = 0;
   while(i < nlog && wlog[i].adr != a) ++i;
   /* A page mapped twice would get past the log. */
-  if(i == TRY_LOG || !g_mprmap[a >> 13] || (a >> 13 != 1 && g_mprmap_val[a >> 13] == 0xF8)) {
+  if(i == TRY_LOG || !g_mprmap[a >> 13] || (a >> 13 != 1 && g_mprmap_val[a >> 13] == 0xF8)
+     || (try_lines && line_variable(a))) {
     try_bad = 1;
     return;
   }
@@ -2807,7 +2940,7 @@ static int try_loop(u16 start)
   int c = g_cpu.p & 1, z = !(g_cpu.p & PFLG_Z), n = g_cpu.p & PFLG_N, v = g_cpu.p & PFLG_V;
   int cost = 0;
   u16 pc = start;
-  nlog = logged_code = try_bad = 0;
+  nlog = logged_code = try_bad = stack_differs = 0;
 #define NZ8(r) (z = n = (r))
 #define PUSH(b) (try_write(0x2100 | s, (b)), --s)
 #define PULL() (++s, try_read(0x2100 | s))
@@ -2937,11 +3070,19 @@ static int try_loop(u16 start)
          || c != (g_cpu.p & 1) || !z != !!(g_cpu.p & PFLG_Z)
          || !(n & 0x80) != !(g_cpu.p & PFLG_N) || !v != !(g_cpu.p & PFLG_V)) return 0;
       for(int i = 0; i < nlog; ++i)
-        if(g_mprmap[wlog[i].adr >> 13][wlog[i].adr & 0x1FFF] != wlog[i].val) return 0;
+        if(g_mprmap[wlog[i].adr >> 13][wlog[i].adr & 0x1FFF] != wlog[i].val) {
+          if(!DEAD_STACK(wlog[i].adr)) return 0;
+          stack_differs = 1;
+        }
       return cost;
     }
   }
   return 0;
+}
+
+static void put_stack(void)
+{
+  for(int i = 0; i < nlog; ++i) if(DEAD_STACK(wlog[i].adr)) g_cpuram[wlog[i].adr & 0x1FFF] = wlog[i].val;
 }
 
 /* Called by _rt_idle_call with the registers in g_cpu. Returns the new
@@ -2969,5 +3110,136 @@ s32 jit_idle_call(s32 left, s16 *data)
     return left;
   }
   data[2] = 1;
+  if(stack_differs && (!DET || left > cost)) put_stack();
+#if DET
   return idle_spend(left, cost, 0, g_cpu.p);
+#else
+  /* Take the event on time and at the start of the loop, where jit_lines can tell that
+   * the guest is waiting. */
+  left = idle_spend(left, cost, 0, g_cpu.p);
+  return g_cpu.frame_left > 0 && left > 0 ? 0 : left;
+#endif
+}
+
+/* ---- raster interrupt on every line ---- */
+
+/* The handler described by lines[n], called at its start with the registers in g_cpu.
+ * If the guest was in a wait loop, the interrupts of the following lines
+ * are done here as well, up to the next event of another kind. Returns the new
+ * countdown at the RTI, or NOT_LINES if the translated code has to do it. */
+#define NOT_LINES ((s32)0x80000000)
+#define IRQ_COST 8
+#define LINE_CYCLES 455
+#define M(a) (*(volatile u8*)(u32)(a))	/* work RAM is at its guest address */
+#define M16(a) (M(a) | M((a) + 1) << 8)
+
+static inline void put_m16(u16 a, int v)
+{
+  M(a) = v;
+  M(a + 1) = v >> 8;
+}
+
+s32 jit_lines(s32 left, int n)
+{
+  const Lines *l = &lines[n];
+  const int longest = l->cost + l->cost_wrap + 5;	/* for a carry */
+  u16 table = M16(l->table);
+  const u8 *from = g_mprmap[table >> 13];
+  if(vdc_flags != 4 || left <= longest || !from || (table & 0x1FFF) > 0x1F00 || g_cpu.s > 0xFC || !g_cpu.speed)
+    return NOT_LINES;
+  from += table & 0x1FFF;
+#if !DET
+  static int skip;	/* interrupts until the next look for a wait loop */
+  int waiting = 0;
+  if(skip) --skip;
+  else if(!(g_cpu.irq_pend & ~g_cpu.irq_mask & 5) && !(g_cpu.irq_mask & 2)) {
+    u16 frame = 0x2100 | g_cpu.s;
+    u8 p = g_cpu.p;
+    g_cpu.p = M(frame + 1);
+    g_cpu.s += 3;
+    try_lines = l;
+    waiting = !(g_cpu.p & PFLG_I) && try_loop(M16(frame + 2));
+    try_lines = 0;
+    g_cpu.s -= 3;
+    g_cpu.p = p;
+    if(!waiting) skip = 31;
+  }
+  const s32 span = g_cpu.span;	/* up to the next event */
+#endif
+  /* Reading the status takes the interrupt back. */
+  u32 psw;
+  __asm__ volatile("stsr psw, %0\n\tori 0x1000, %0, r10\n\tldsr r10, psw" : "=r"(psw) : : "r10", "memory");
+  int now = vdc_flags == 4;
+  if(now) {
+    vdc_flags = 0;
+    g_cpu.irq_pend &= ~2;
+  }
+  __asm__ volatile("ldsr %0, psw" : : "r"(psw) : "memory");
+  if(!now) return NOT_LINES;	/* a VBlank just came */
+
+  for(;;) {
+    int cost = l->cost, late = 0;
+    M(l->wait) = 0;
+    M(l->status) = 4;
+    u8 y = M(l->index);
+    int x = from[y];
+    x |= from[++y] << 8;
+    put_m16(l->bxr, x + M16(l->base));
+    int line = M16(l->line);
+    if(line >= M16(l->end)) {
+      line = M16(l->start);
+      put_m16(l->bxr, M16(l->base));
+      late = l->cost_wrap;
+    }
+    put_m16(l->rcr, line);
+    put_m16(l->line, line + 1);
+    const int bxr = M16(l->bxr);
+    const s32 at_rcr = left - l->cost_rcr - late;
+    if((line & 0xFF) == 0xFF) late += 5;
+    if(++y >= M(l->count)) y = 0;	/* takes as long as the branch */
+    M(l->index) = y;
+    vdc_regbuf[6] = line;
+    vdc_regbuf[7] = bxr;
+#if DET
+    (void)at_rcr;
+    out16(0x400, 6);
+    out16(0x404, line);
+    out16(0x400, 7);
+    out16(0x404, bxr);
+    left -= cost + late;
+    break;
+#else
+    s32 cut = vdc_line_write(6, at_rcr, 0);
+    if(cut < 0) {	/* the next one is due already */
+      vdc_line_write(7, left - l->cost_bxr - late, 0);
+      left -= cost + late;
+      g_cpu.span -= left;
+      left = 0;
+      break;
+    }
+    left -= cut;
+    vdc_line_write(7, left - l->cost_bxr - late, 0);
+    left -= cost + late;
+    if(!waiting || LOW8(LOW_KICK) || g_cpu.span != g_cpu.raster_left) break;
+    s32 next = span - g_cpu.raster_left;	/* countdown at the next interrupt */
+    if(left < 0) next += left;
+    next -= IRQ_COST;
+    if(next <= longest) break;
+    /* All but the last of the lines before that event */
+    int many = (next - longest - 1) / LINE_CYCLES, to_end = M16(l->end) - M16(l->line);
+    if(many > to_end) many = to_end;
+    if(many > 0) {
+      many = vdc_line_run(span - next + l->cost_bxr, M16(l->line), many, from, &M(l->index), M(l->count), M16(l->base));
+      put_m16(l->line, M16(l->line) + many);
+      next -= many * LINE_CYCLES;
+    }
+    g_cpu.raster_left = 0x40000000;	/* as cpu_event does */
+    g_cpu.span = span;
+    left = next;
+#endif
+  }
+  u8 select = M(l->select) & 0x1F;
+  ((volatile u8*)&vdc_flags)[1] = select;	/* first, for the 7up handler */
+  out16(0x400, select);
+  return left;
 }

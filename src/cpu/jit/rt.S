@@ -1215,6 +1215,30 @@ _rt_mask:
 	bne	1b
 	br	2b
 
+/* Raster interrupt handler, see jit_lines. Data: its number, 0. */
+	.global	_rt_lines
+	.balign	4
+_rt_lines:
+	add	-4, sp
+	st.w	lp, 0[sp]
+	st.b	ERG_S, 0x08[ERG_CPU]
+	st.b	ERG_A, 0x0A[ERG_CPU]
+	st.b	ERG_X, 0x0C[ERG_CPU]
+	st.b	ERG_Y, 0x0D[ERG_CPU]
+	mov	ERG_LEFT, r6
+	ld.h	0[lp], r7
+	jal	_jit_lines
+	movhi	0x8000, r0, r11
+	cmp	r11, r10
+	be	1f
+	add	4, sp
+	mov	r10, ERG_LEFT
+	jr	_rt_rti			/* the handler restores all registers */
+1:	jal	_cpu_kick_check
+	ld.w	0[sp], lp
+	add	4, sp
+	jr	kernel_not
+
 /* Copy words to VRAM, setting the address each time. See words_at. Data: p, d,
  * cost. The last word before Y wraps is left to the block. */
 	.balign	4

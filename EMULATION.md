@@ -43,8 +43,10 @@ middle of the picture remains approximate.
 
 Writes that change nothing are dropped early, and so are BYR writes that only
 continue the count. A game that writes a register on every line is still
-slow, see `tests/raster.py`. The title of Valis moves its logo like this and runs
-at 25 to 50% meanwhile.
+slow, see `tests/raster.py`. The title of Valis moves its logo like this. Its interrupt
+handler has a native version, `jit_lines` in `jit.c`. If the guest was in a wait loop, that does
+the interrupts of all lines up to the next event of another kind at once, and
+`vdc_line_run` records their splits. This takes the title from 22% to full speed.
 
 In Valis stage 1 the status bar is drawn 16 lines too low in about 1% of
 frames. The cause is not known.
@@ -238,6 +240,8 @@ The translator also handles wait loops that call subroutines, like the title
 screen of Valis. It tries one iteration and logs its writes. If registers
 and memory end up as they were, whole iterations are skipped up to the next
 event. Loops that never qualify are tried less and less often, then no more.
+Bytes below the stack pointer may differ, since an interrupt leaves its own there. Without
+that the title of Valis stayed at 25% even when the logo stood still.
 `tests/waitloop.py` compares such loops with the interpreter.
 
 These figures compare 004aa42 with the event scheduler using the same
@@ -300,7 +304,8 @@ the reasoning behind the design. What was built differs in a few points:
   without `DET_LOOSE=1`.
 - `kernel_at` does the same for three small loops: the one that prints the menu of
   the System Card, and two in Valis that cut a shape out of a picture and copy it
-  to VRAM. `-DNO_KERNELS` turns them off.
+  to VRAM. It also finds the raster interrupt handler of Valis (`lines_at`), which is in 20
+  programs on the disc with variables at different addresses. `-DNO_KERNELS` turns all of them off.
 - A write to VDC port 2 and one to port 3 soon after become one call.
 - A short subroutine in the same bank becomes part of the block that calls it,
   if it is straight code but for branches forward and leaves the stack alone.
@@ -370,6 +375,7 @@ instruction there also looks for translated code.
 | `tests/waitloop.py` | Skipping wait loops with subroutine calls leaves the same state as running them |
 | `tests/unpack.py` | The native decompressor for Valis leaves the same state as the guest code, on random data with interrupts in between |
 | `tests/kernels.py` | The same for the loops in `kernel_at` |
+| `tests/lines.py` | The native raster interrupt handler leaves the same state as the guest code, and the lines it does together show the same picture |
 | `tests/cdcopy.py` | The bulk copies of the System Card's loops move the right data, and take the guest as long as the loops |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump, with `v810-objdump` |
