@@ -1,4 +1,5 @@
 #include "low.h"
+#include "cdmem.h"
 	.section .text
 	.balign	16
 
@@ -223,17 +224,19 @@ _arcade_io_w:
 	.global	_cd_io_r
 	.global	_cd_io_w
 _cd_io_r:
-#if PCE_CD_MEMORY == 2
+#if PCE_CD_MEMORY == 2 && CD_GAMES
 	andi	0x300, r6, r10		/* the Arcade Card, for the interpreter */
 	addi	-0x200, r10, r0
 	bne	cd_io_r_c
+#if CD_OR_HUCARD
 	movhi	hi(_g_cd_mode), r0, r10
 	ld.b	lo(_g_cd_mode)[r10], r10
 	cmp	0, r10
 	be	cd_io_r_c
-	jr	_arcade_io_r
-cd_io_r_c:
 #endif
+	jr	_arcade_io_r
+#endif
+cd_io_r_c:
 	add	-8, sp
 	ld.b	LOW_RUN[r0], r10
 	st.w	lp, 0[sp]
@@ -254,17 +257,19 @@ cd_io_r_c:
 #endif
 	br	1f
 _cd_io_w:
-#if PCE_CD_MEMORY == 2
+#if PCE_CD_MEMORY == 2 && CD_GAMES
 	andi	0x300, r6, r10		/* the Arcade Card, for the interpreter */
 	addi	-0x200, r10, r0
 	bne	cd_io_w_c
+#if CD_OR_HUCARD
 	movhi	hi(_g_cd_mode), r0, r10
 	ld.b	lo(_g_cd_mode)[r10], r10
 	cmp	0, r10
 	be	cd_io_w_c
-	jr	_arcade_io_w
-cd_io_w_c:
 #endif
+	jr	_arcade_io_w
+#endif
+cd_io_w_c:
 	add	-8, sp
 	ld.b	LOW_RUN[r0], r10
 	st.w	lp, 0[sp]

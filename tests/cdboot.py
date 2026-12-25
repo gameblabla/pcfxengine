@@ -70,7 +70,7 @@ def check():
         shutil.copy(ROOT / "Makefile", path)
         (path / "cdlink.txt").write_text((ROOT / "cdlink.txt").read_text().replace("./out.bin", "./fxeng.bin"))
         make_disc(path)
-        subprocess.run(["make", "-sj4", "HUCARD="], cwd=tmp, check=True)
+        subprocess.run(["make", "-sj4"], cwd=tmp, check=True)
         subprocess.run(["pcfx-cdlink", "cdlink.txt", "boot"], cwd=tmp, check=True)
         (path / "pad").write_text("""1300 0x01
 1330 NONE

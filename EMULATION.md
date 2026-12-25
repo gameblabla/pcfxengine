@@ -97,15 +97,17 @@ Assembly functions that return `u8` or `u16` to C must clear the upper bits for
 clang, or be called through a wrapper as in `mem.h`.
 ld.lld warns about the alignment of `.bss`, which has no effect.
 CD games need no System Card, and there is no support for one, see below. ROMs stay local and
-are ignored by Git. The PC-FX boot executable embeds the HuCard, so it is in RAM before the swap.
+are ignored by Git. The PC-FX boot executable embeds the HuCard, if any, so it is in RAM before the swap.
 
 | Command | Boot options |
 | --- | --- |
-| `make cd` | CD-ROM² and Super CD-ROM², plus HuCard if `src/rom/shanghai.pce` exists |
-| `make cd HUCARD=game.pce` | Include a headerless HuCard of your choice |
-| `make cd HUCARD=` | Show only CD-ROM² |
+| `make cd` | Only CD-ROM² and Super CD-ROM² |
+| `make cd HUCARD=game.pce` | The same plus this headerless HuCard, in a menu |
 | `make cd CD_MEMORY=2` | The same with the Arcade Card. Its games need this one, others run better without it |
-| `make cd CD_MEMORY=0 HUCARD=game.pce` | Only HuCards: start it directly |
+| `make cd CD_MEMORY=0 HUCARD=game.pce` | Only this HuCard, which starts at once. Without `HUCARD`, `src/rom/shanghai.pce` |
+
+HuCards are not in the default build to leave its RAM to CD games (`src/cdmem.h`): the test for the kind of
+game, `g_cd_mode`, is then a constant.
 
 Boot `fxeng_cd.cue`. Use Up or Down and button I. At the swap prompt,
 replace the boot disc with a PC Engine game disc without resetting.
@@ -189,12 +191,12 @@ same ports in banks $40-$43, and the shifter. The memory is in pages of 8 KiB at
 
 | Place | KiB |
 | --- | ---: |
-| Main RAM, including the space of the HuCard (256 KiB), which nobody needs once a CD was chosen | 1088 |
+| Main RAM, including the space of a HuCard if there is one, which nobody needs once a CD was chosen | 1088 |
 | KRAM page 1 | 512 |
 | KRAM page 0, between the menu, the disc buffer and ADPCM | 320 |
 | VRAM of 7up-B, which shows nothing | 128 |
 
-A HuCard still starts from the menu of this build. To make room, the disc buffer has 16 sectors, not 64, the translator has a cache of 156 KiB and does without `jit_ahead`, and the bytes that a guest changes in its own
+To make room, the disc buffer has 16 sectors, not 64, the translator has a cache of 156 KiB and does without `jit_ahead`, and the bytes that a guest changes in its own
 code are in a hash table. The block tables are sparse: 2 KiB for each KiB of the guest with code in it, instead of 16 KiB for
 a bank.
 

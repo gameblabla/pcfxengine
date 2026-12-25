@@ -4,8 +4,10 @@ DEBUG = 0
 CPU_CORE       = jit
 # 0 = HuCard, 1 = Super CD-ROM2, 2 = that and the Arcade Card
 CD_MEMORY     ?= 1
-HUCARD        ?= $(wildcard src/rom/shanghai.pce)
+# HuCard support needs the card in the build: HUCARD=game.pce. CD builds go without it by
+# default, which leaves more room and shorter code for CD games.
 ifeq ($(CD_MEMORY),0)
+HUCARD        ?= $(wildcard src/rom/shanghai.pce)
 ifeq ($(HUCARD),)
 $(error CD_MEMORY=0 needs a HuCard: HUCARD=game.pce)
 endif
@@ -13,10 +15,17 @@ else ifeq ($(CPU_CORE),c)
 $(error CDs require CPU_CORE=asm or jit)
 endif
 ifneq ($(HUCARD),)
-ASFLAGS       += -DHUCARD='"$(HUCARD)"'
+ASFLAGS       += -DHUCARD='"$(HUCARD)"' -DHUCARD_GAMES=1
+CFLAGS        += -DHUCARD_GAMES=1
+else
+ASFLAGS       += -DHUCARD_GAMES=0
+CFLAGS        += -DHUCARD_GAMES=0
 endif
 # For tests: start the HuCard without a menu, with the CD RAM in place
 BOOT_HUCARD   ?= 0
+ifeq ($(BOOT_HUCARD)$(HUCARD),1)
+$(error BOOT_HUCARD=1 needs HUCARD=game.pce)
+endif
 CFLAGS        += -DBOOT_HUCARD=$(BOOT_HUCARD)
 ASFLAGS       += -DBOOT_HUCARD=$(BOOT_HUCARD)
 CFLAGS        += -DPCE_CD_MEMORY=$(CD_MEMORY)
@@ -92,8 +101,8 @@ OBJCOPY        = $(V810_LLVM)/bin/llvm-objcopy
 CFLAGS        += -Wno-deprecated-non-prototype -Wno-constant-conversion
 GAMEFX_TOOLS   = V810_LLVM=$(V810_LLVM)
 # An undefined name in #if is 0, which would leave things out without a word.
-CFLAGS        += -Wundef-prefix=CD_,PCE_,BOOT_ -Werror=undef-prefix
-ASFLAGS       += -Wundef-prefix=CD_,PCE_,BOOT_ -Werror=undef-prefix
+CFLAGS        += -Wundef-prefix=CD_,PCE_,BOOT_,HUCARD_ -Werror=undef-prefix
+ASFLAGS       += -Wundef-prefix=CD_,PCE_,BOOT_,HUCARD_ -Werror=undef-prefix
 else
 CC             = v810-gcc
 AS             = v810-gcc
@@ -139,7 +148,7 @@ $(GAMEFX_BUILD)/libgamefx.a: .FORCE
 %.elf: $(OBJECTS) $(GAMEFX_BUILD)/libgamefx.a
 	$(LD) $(LDFLAGS) $(OBJECTS) $(LIBS) -o $@
 	@end=$$($(NM) $@ | awk '$$3=="__end" {print "0x"$$1}'); \
-	test $$((end)) -le $$((0x1fc000)) || { echo "Image exceeds RAM with 16 KiB stack reserve. Try HUCARD="; exit 1; }
+	test $$((end)) -le $$((0x1fc000)) || { echo "Image exceeds RAM with 16 KiB stack reserve. Leave HUCARD out"; exit 1; }
 %.bin: %.elf
 	$(OBJCOPY) -O binary $< $@
 cd: $(TARGETS)

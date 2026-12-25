@@ -1,11 +1,12 @@
 #include "top.h"
-#include "cdmem.h"
 
 extern u8 *g_cpurom;
 extern size_t g_romsize;
 
 extern u8 g_tmprom[];
+#if CD_OR_HUCARD
 int g_cd_mode;
+#endif
 
 void rom_load(void)
 {
