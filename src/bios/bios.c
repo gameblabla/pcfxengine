@@ -62,7 +62,8 @@ enum {
   EX_JOYSNS, EX_JOYREP, EX_SCRSIZ, EX_DOTMOD, EX_SCRMOD, EX_IMODE, EX_VMODE, EX_HMODE, EX_VSYNC, EX_RCRON,
   EX_RCROFF, EX_IRQON, EX_IRQOFF, EX_BGON, EX_BGOFF, EX_SPRON, EX_SPROFF, EX_DSPON, EX_DSPOFF, EX_DMAMOD,
   EX_SPRDMA, EX_SATCLR, EX_SPRPUT, EX_SETRCR, EX_SETRED, EX_SETWRT, EX_SETDMA, EX_BINBCD, EX_BCDBIN, EX_RND,
-  EX_MEMOPEN = 74, PSG_DRIVER, EX_COLORCMD, RESET = 81, CALLS,
+  MA_MUL8U, MA_MUL8S, MA_MUL16U, MA_DIV16S, MA_DIV16U, MA_SQRT, MA_SIN, MA_COS, MA_ATNI, PSG_BIOS, GRP_BIOS,
+  EX_MEMOPEN, PSG_DRIVER, EX_COLORCMD, MA_MUL16S = 79, MA_DIV8U, RESET, CALLS,
   /* Not for games */
   IRQ1 = CALLS, IRQ1_PSG, IRQ1_VSYNC, IRQ1_RCR, IRQ2, TIMER, CD_MORE, AD_MORE, BOOT_DISC, BOOT_LOADED,
   BOOT_COLORS, BOOT_MAP, BOOT_PICTURE, BOOT_GO, TRAPS,
@@ -78,14 +79,14 @@ enum {
 #define CARD_PSG 0xE6CF	/* the driver of the card */
 #define CARD_TIMER 0xE6B6
 
-/* Backup RAM, arithmetic, the PSG and graphics drivers and the calls after them. Counts
+/* The PSG and graphics drivers and two calls after them. Counts
  * calls that a game made without a card to do them. */
 u8 bios_missing[CALLS];
 static u8 have_card;
 
 static int native(int n)
 {
-  return n <= AD_STAT || (n >= EX_GETVER && n <= EX_RND) || n == EX_MEMOPEN || n == EX_COLORCMD || n == RESET;
+  return n <= BM_FILES || (n >= EX_GETVER && n <= MA_ATNI) || n == EX_MEMOPEN || n == EX_COLORCMD || n >= MA_MUL16S;
 }
 
 void bios_install(u8 *bank, int card)
@@ -1571,6 +1572,507 @@ static void boot_program(void)
 /* ---- calls ---- */
 
 /* Calls that return at once. Returns 0 for the others. */
+/* ---- arithmetic ----
+ *
+ * As the card does it, step by step, since games may look at what is left in the
+ * registers and flags. Binary mode only. */
+
+#define P g_cpu.p
+static u8 op_adc(u8 a, u8 m)
+{
+  u32 r = a + m + (P & PFLG_C);
+  P &= ~(PFLG_C | PFLG_V);
+  P |= r >> 8 & 1;
+  if (~(a ^ m) & (a ^ r) & 0x80)
+    P |= PFLG_V;
+  set_nz(r);
+  return r;
+}
+static u8 op_sbc(u8 a, u8 m) { return op_adc(a, ~m); }
+static void op_cmp(u8 r, u8 m) { set_c(r >= m); set_nz(r - m); }
+static u8 op_asl(u8 v) { set_c(v >> 7); v <<= 1; set_nz(v); return v; }
+static u8 op_rol(u8 v) { int c = P & 1; set_c(v >> 7); v = v << 1 | c; set_nz(v); return v; }
+static u8 op_ror(u8 v) { int c = P & 1; set_c(v & 1); v = v >> 1 | c << 7; set_nz(v); return v; }
+static void bit80(void) { P = (P & ~(PFLG_Z | PFLG_V)) | PFLG_N | (A & 0x80 ? 0 : PFLG_Z); }
+#define LD(r, v) (set_nz(r = (v)), r)
+#define SWAP() do { u8 t_ = A; A = X; X = t_; } while (0)
+/* 0 less the word at zero page z */
+static void negate(u8 z, int bytes)
+{
+  set_c(1);
+  for (int i = 0; i < bytes; ++i)
+    A = Z(z + i) = op_sbc(0, Z(z + i));
+}
+
+static void mul8(void)
+{
+  Z(CL) = A;
+  A = 0;
+  Y = 8;
+  do {
+    A = op_asl(A);
+    SWAP();
+    A = op_rol(A);
+    SWAP();
+    if (P & PFLG_C) {
+      set_c(0);
+      A = op_adc(A, Z(CL));
+      if (P & PFLG_C)
+        set_nz(++X);
+    }
+    set_nz(--Y);
+  } while (Y);
+  Z(CH) = X;
+  Z(CL) = A;
+}
+
+static void mul16(void)
+{
+  Z(CL) = Z(CH) = Z(DL) = Z(DH) = 0;
+  Z(0xEC) = LD(A, Z(AL));
+  Z(0xED) = LD(A, Z(AH));
+  LD(X, 16);
+  do {
+    Z(0xED) = op_ror(Z(0xED));
+    Z(0xEC) = op_ror(Z(0xEC));
+    if (P & PFLG_C) {
+      set_c(0);
+      A = Z(DL) = op_adc(LD(A, Z(DL)), Z(BL));
+      A = Z(DH) = op_adc(LD(A, Z(DH)), Z(BH));
+    }
+    for (int z = DH; z >= CL; --z)
+      Z(z) = op_ror(Z(z));
+    set_nz(--X);
+  } while (X);
+}
+
+/* CX by $EC, the quotient in CX and the rest in DX */
+static void div16(void)
+{
+  Z(DL) = Z(DH) = 0;
+  LD(X, 16);
+  do {
+    Z(DL) = op_rol(Z(DL));
+    Z(DH) = op_rol(Z(DH));
+    op_cmp(LD(A, Z(DH)), Z(0xED));
+    if (P & PFLG_Z)
+      op_cmp(LD(A, Z(DL)), Z(0xEC));
+    if (P & PFLG_C) {
+      A = Z(DL) = op_sbc(LD(A, Z(DL)), Z(0xEC));
+      A = Z(DH) = op_sbc(LD(A, Z(DH)), Z(0xED));
+    }
+    Z(CL) = op_rol(Z(CL));
+    Z(CH) = op_rol(Z(CH));
+    set_nz(--X);
+  } while (X);
+}
+
+static void sqrt_digits(void)
+{
+  Y = 4;
+  do {
+    Z(CL) = op_asl(Z(CL));
+    Z(0xEF) = op_asl(Z(0xEF));
+    Z(0xF0) = op_rol(Z(0xF0));
+    for (int i = 0; i < 2; ++i) {
+      Z(0xEC) = op_asl(Z(0xEC));
+      Z(0xED) = op_rol(Z(0xED));
+      Z(0xEE) = op_rol(Z(0xEE));
+    }
+    set_nz(++Z(0xEF));
+    set_c(1);
+    A = op_sbc(LD(A, Z(0xED)), Z(0xEF));
+    A = op_sbc(LD(A, Z(0xEE)), Z(0xF0));
+    if (!(P & PFLG_C))
+      set_nz(--Z(0xEF));
+    else {
+      set_c(1);
+      A = Z(0xED) = op_sbc(LD(A, Z(0xED)), Z(0xEF));
+      A = Z(0xEE) = op_sbc(LD(A, Z(0xEE)), Z(0xF0));
+      set_nz(++Z(0xEF));
+      set_nz(++Z(CL));
+    }
+    set_nz(--Y);
+  } while (Y);
+}
+
+/* 256 times the sine of 0 to 86 degrees, and the arctangent of 0/64 to 64/64 in degrees */
+static const u8 sines[87] = {
+  0, 4, 9, 13, 18, 22, 27, 31, 36, 40, 44, 49, 53, 58, 62, 66,
+  71, 75, 79, 83, 88, 92, 96, 100, 104, 108, 112, 116, 120, 124, 128, 132,
+  136, 139, 143, 147, 150, 154, 158, 161, 165, 168, 171, 175, 178, 181, 184, 187,
+  190, 193, 196, 199, 202, 204, 207, 210, 212, 215, 217, 219, 222, 224, 226, 228,
+  230, 232, 234, 236, 237, 239, 241, 242, 243, 245, 246, 247, 248, 249, 250, 251,
+  252, 253, 254, 254, 255, 255, 255
+};
+static const u8 arctangents[65] = {
+  0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 11, 11, 12, 13,
+  14, 15, 16, 17, 17, 18, 19, 20, 21, 21, 22, 23, 24, 24, 25, 26,
+  27, 27, 28, 29, 29, 30, 31, 31, 32, 33, 33, 34, 35, 35, 36, 36,
+  37, 37, 38, 39, 39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 45,
+  45
+};
+
+static void math(int n)
+{
+  R(0x22BB) = g_mprmap_val[6];
+  set_nz(A);
+  switch (n) {
+  case MA_MUL8U:
+    LD(A, Z(AL));
+    LD(X, Z(BL));
+    mul8();
+    charge(200);
+    break;
+  case MA_MUL8S: {
+    LD(A, Z(AL));
+    Y = 0;
+    bit80();
+    if (A & 0x80) {
+      set_nz(A = -A);
+      set_nz(++Y);
+    }
+    LD(X, A);
+    LD(A, Z(BL));
+    bit80();
+    if (A & 0x80) {
+      set_nz(A = -A);
+      set_nz(++Y);
+    }
+    SWAP();
+    u8 signs = Y;
+    mul8();
+    A = op_ror(LD(A, signs));
+    if (P & PFLG_C) {
+      A = 0;
+      negate(CL, 2);
+    }
+    charge(250);
+    break;
+  }
+  case MA_MUL16U:
+    mul16();
+    charge(700);
+    break;
+  case MA_MUL16S: {
+    Y = 0;
+    for (int z = AL; z <= BL; z += 2)
+      if (Z(z + 1) & 0x80) {
+        negate(z, 2);
+        set_nz(++Y);
+      }
+    mul16();
+    A = op_ror(LD(A, Y));
+    if (P & PFLG_C)
+      negate(CL, 4);
+    charge(800);
+    break;
+  }
+  case MA_DIV8U:
+    X = 0;
+    LD(Y, 8);
+    LD(A, Z(AL));
+    do {
+      A = op_asl(A);
+      SWAP();
+      A = op_rol(A);
+      op_cmp(A, Z(BL));
+      if (P & PFLG_C) {
+        A = op_sbc(A, Z(BL));
+        set_nz(++X);
+      }
+      SWAP();
+      set_nz(--Y);
+    } while (Y);
+    Z(CL) = A;
+    Z(DL) = X;
+    charge(250);
+    break;
+  case MA_DIV16S: {
+    u8 p1 = (LD(A, Z(AH)), P);
+    Z(CH) = A;
+    set_nz(A ^= Z(BH));
+    u8 p2 = P;
+    Z(CL) = LD(A, Z(AL));
+    if (LD(A, Z(AH)) & 0x80) {
+      A = 0;
+      set_c(1);
+      A = Z(CL) = op_sbc(0, Z(AL));
+      A = Z(CH) = op_sbc(0, Z(AH));
+    }
+    Z(0xEC) = LD(A, Z(BL));
+    Z(0xED) = LD(A, Z(BH));
+    if (A & 0x80) {
+      set_c(1);
+      A = Z(0xEC) = op_sbc(0, Z(BL));
+      A = Z(0xED) = op_sbc(0, Z(BH));
+    }
+    Z(CL) = op_asl(Z(CL));
+    Z(CH) = op_rol(Z(CH));
+    div16();
+    P = p2;
+    if (P & PFLG_N) {
+      A = 0;
+      negate(CL, 2);
+    }
+    P = p1;
+    if (P & PFLG_N) {
+      A = 0;
+      negate(DL, 2);
+    }
+    charge(800);
+    break;
+  }
+  case MA_DIV16U:
+    set_nz(A = Z(BL) | Z(BH));
+    if (!A) {
+      Z(CL) = Z(CH) = 0;
+      break;
+    }
+    Z(0xEC) = LD(A, Z(BL));
+    Z(0xED) = LD(A, Z(BH));
+    Z(CL) = A = op_asl(LD(A, Z(AL)));
+    Z(CH) = A = op_rol(LD(A, Z(AH)));
+    div16();
+    charge(800);
+    break;
+  case MA_SQRT:
+    Z(0xED) = Z(0xEE) = Z(0xEF) = Z(0xF0) = Z(CL) = 0;
+    Z(0xEC) = LD(A, Z(AH));
+    sqrt_digits();
+    Z(0xEC) = LD(A, Z(AL));
+    sqrt_digits();
+    charge(700);
+    break;
+  case MA_COS:
+    set_nz(A = ~A);
+    set_c(1);
+    A = op_adc(A, 0x5A);
+    /* fall through */
+  case MA_SIN:
+    op_cmp(A, 0x57);
+    if (!(P & PFLG_C)) {
+      LD(X, A);
+      LD(A, sines[X]);
+      set_c(0);
+    }
+    charge(30);
+    break;
+  case MA_ATNI:
+    Z(AH) = op_ror(Z(AH));
+    Z(AL) = op_ror(Z(AL));
+    Z(AL) = op_ror(Z(AL));
+    LD(A, arctangents[X < 64 ? X : 64]);
+    charge(30);
+    break;
+  }
+}
+#undef SWAP
+
+/* ---- backup RAM ----
+ *
+ * At $8000 in bank $F7: "HUBM", the end and the first free byte, and from $8010 on
+ * files of a word for the length with this header, a word that makes the sum of
+ * the bytes from the name on zero, 12 bytes of name and the data. A length of 0
+ * ends the list. The card's loops for this are copied, down to their quirks. */
+
+#define BRAM(a) g_backup[(a) & 0x1FFF]
+static u16 bram_word(u16 at) { return BRAM(at) | BRAM(at + 1) << 8; }
+static void bram_set(u16 at, u16 v)
+{
+  BRAM(at) = v;
+  BRAM(at + 1) = v >> 8;
+}
+static u16 zword(u8 at) { return Z(at) | Z(at + 1) << 8; }
+static void zset(u8 at, u16 v)
+{
+  Z(at) = v;
+  Z(at + 1) = v >> 8;
+}
+static void poke(u16 at, u8 v) { store(at, &v, 1); }
+
+/* The card waits for a VBlank with the interrupt of the VDC on and returns with
+ * interrupts allowed in fast mode. */
+static void bm_done(u8 value, int c)
+{
+  io_w(0, 5);
+  io_w(2, Z(CR_LOW) | 8);
+  io_r(0);
+  io_w(2, Z(CR_LOW));
+  io_w(0, Z(VDC_SELECT));
+  g_cpu.speed = 1;
+  P &= ~PFLG_I;
+  result(value);
+  set_c(c);
+  charge(20000);
+}
+
+static int bm_open(void)
+{
+  static const char magic[4] = "HUBM";
+  for (int i = 3; i >= 0; --i)
+    if (BRAM(0x8000 + i) != (u8)magic[i]) {
+      bm_done(0xFF, BRAM(0x8000 + i) >= (u8)magic[i]);
+      return 0;
+    }
+  return 1;
+}
+
+/* The file named at AX, or the end of the list, at $F0 */
+static int bm_find(void)
+{
+  u16 name = zword(AL), at = 0x8010;
+  for (int tries = 0; tries < 0x800; ++tries) {
+    u16 n = bram_word(at);
+    zset(0xF0, at);
+    if (!n)
+      return 0;
+    int i = 0;
+    while (i < 12 && fetch(name + i) == BRAM(at + 4 + i))
+      ++i;
+    if (i == 12)
+      return 1;
+    at += n;
+  }
+  return 0;
+}
+
+static u16 bm_sum(u16 at)
+{
+  u16 sum = 0, n = bram_word(at) - 4;
+  at += 4;
+  do
+    sum += BRAM(at++);
+  while (--n);
+  return sum;
+}
+
+static void backup(int n)
+{
+  if (n == BM_FORMAT) {
+    static const char key[11] = "!BM FORMAT!";
+    for (int i = 10; i >= 0; --i) {
+      u8 v = fetch(zword(AL) + i);
+      if (v != (u8)key[i]) {
+        result(1);
+        set_c((u8)key[i] >= v);
+        return;
+      }
+    }
+    /* The card writes zeros until one does not stay. */
+    memset32(g_backup, 0, sizeof g_backup);
+    copy(g_backup, (const u8*)"HUBM", 4);
+    bram_set(0x8004, 0x8000 + sizeof g_backup);
+    bram_set(0x8006, 0x8010);
+    bram_set(0x8010, 0);
+    bm_done(0, 1);
+    return;
+  }
+  if (!bm_open())
+    return;
+  switch (n) {
+  case BM_FREE: {
+    u16 left = bram_word(0x8004) - bram_word(0x8006), free = left - 0x12;
+    zset(CL, free & 0x8000 ? 0 : free);
+    bm_done(0, left >= 0x12);
+    break;
+  }
+  case BM_READ: {
+    if (!bm_find()) {
+      bm_done(1, 1);
+      break;
+    }
+    u16 at = zword(0xF0), size = bram_word(at), from = zword(DL), count = zword(CL);
+    if (from >= size) {
+      zset(CL, 0);
+      bm_done(0, 1);
+      break;
+    }
+    int bad = (u16)(bram_word(at + 2) + bm_sum(at)) != 0;
+    u16 over = from + count + 16 - size;
+    if (!(over & 0x8000))
+      count -= over;
+    zset(CL, count);
+    for (u16 i = 0, to = zword(BL); i < count; ++i)
+      poke(to + i, BRAM(at + 16 + from + i));
+    charge(count * 40);
+    bm_done(bad ? 2 : 0, 0);
+    break;
+  }
+  case BM_WRITE: {
+    if (!bm_find()) {
+      u16 at = bram_word(0x8006);
+      zset(0xF0, at);
+      for (int i = 0; i < 12; ++i)
+        BRAM(at + 4 + i) = fetch(zword(AL) + i);
+      bram_set(0x8006, at + 16);
+      bram_set(at, 16);
+    }
+    u16 at = zword(0xF0), from = zword(DL), count = zword(CL);
+    u16 over = from + count + 16 - bram_word(at);
+    if (!(over & 0x8000)) {
+      u16 next = bram_word(0x8006) + over;
+      if (bram_word(0x8004) < (u16)(next + 2)) {
+        bm_done(1, 0);
+        break;
+      }
+      bram_set(0x8006, next);
+      u16 end = at + bram_word(at);
+      bram_set(at, bram_word(at) + over);
+      for (u16 i = next - end; i--;)
+        BRAM(end + over + i) = BRAM(end + i);
+      bram_set(next, 0);
+    }
+    for (u16 i = 0, src = zword(BL); i < count; ++i)
+      BRAM(at + 16 + from + i) = fetch(src + i);
+    bram_set(at + 2, -bm_sum(at));
+    charge(count * 60);
+    bm_done(0, 0);
+    break;
+  }
+  case BM_DELETE: {
+    if (!bm_find()) {
+      bm_done(1, 1);
+      break;
+    }
+    u16 at = zword(0xF0), size = bram_word(at), next = bram_word(0x8006) - size;
+    u16 count = bram_word(0x8006) - (u16)(at + size);
+    bram_set(0x8006, next);
+    for (u16 i = 0; i < count; ++i)
+      BRAM(at + i) = BRAM(at + size + i);
+    bram_set(next, 0);
+    bm_done(0, 1);
+    break;
+  }
+  case BM_FILES: {
+    u16 at = 0x8010;
+    u8 left = Z(AL);
+    Z(AL) = 0;
+    for (int tries = 0;; ++tries) {
+      u16 size = bram_word(at);
+      if (!size || tries >= 0x800) {
+        zset(0xF0, at);
+        bm_done(1, 1);
+        return;
+      }
+      ++Z(AL);
+      if (!--left)
+        break;
+      at += size;
+    }
+    u16 size = bram_word(at) - 16, to = zword(BL);
+    zset(0xF0, at + 4);
+    for (int i = 0; i < 12; ++i)
+      poke(to + i, BRAM(at + 4 + i));
+    poke(to + 12, size);
+    poke(to + 13, size >> 8);
+    bm_done(0, 1);
+    break;
+  }
+  }
+}
+#undef P
+
 static int simple(int n)
 {
   u8 a = A;
@@ -1720,6 +2222,9 @@ static int simple(int n)
     set_c(0);
     break;
   case EX_COLORCMD: color_command(); break;
+  case MA_MUL8U: case MA_MUL8S: case MA_MUL16U: case MA_DIV16S: case MA_DIV16U: case MA_SQRT: case MA_SIN:
+  case MA_COS: case MA_ATNI: case MA_MUL16S: case MA_DIV8U: math(n); break;
+  case BM_FORMAT: case BM_FREE: case BM_READ: case BM_WRITE: case BM_DELETE: case BM_FILES: backup(n); break;
   default: return 0;
   }
   rts();
@@ -1738,8 +2243,11 @@ void bios_trap(void)
   switch (n) {
   case RESET: boot(); break;
   case CD_BASE: {
+    int sector = !Z(BH), c = g_cpu.p & PFLG_C;
     int error = set_base();
     finished(error ? error : Z(BL));
+    if (sector)
+      set_c(c);	/* nothing to convert */
     break;
   }
   case CD_READ:
@@ -1831,8 +2339,7 @@ void bios_trap(void)
   default:
     if (n < CALLS && bios_missing[n] < 255)
       ++bios_missing[n];
-    /* Backup RAM: not formatted. Else: as if it had nothing to do. */
-    result(n >= BM_FORMAT && n <= BM_FILES ? 0xFF : 0);
+    result(0);	/* as if it had nothing to do */
     rts();
   }
 done:

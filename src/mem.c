@@ -21,18 +21,18 @@ MmioW8 g_iowmap[0x8]; /* Every 0x400 */
 
 u8 g_io_buf;
 
-/* The System Card unlocks backup RAM with $1807. A read of $1803
+/* The System Card unlocks g_backup RAM with $1807. A read of $1803
  * closes it again, including any MPR already pointing at bank F7. */
-static u8 backup[8192] __attribute__((aligned(4))) =
+u8 g_backup[8192] __attribute__((aligned(4))) =
   {'H','U','B','M',0,0x88,0x10,0x80};
 static u8 unmapped[8192] __attribute__((aligned(4)));
 
 void mem_backup_enable(int enabled)
 {
-  u8 *ptr = enabled ? backup : unmapped;
+  u8 *ptr = enabled ? g_backup : unmapped;
   if(g_hwmap[0xf7] == ptr) return;
   g_hwmap[0xf7] = ptr;
-  g_hw_write[0xf7] = enabled ? backup : g_rom_sink;
+  g_hw_write[0xf7] = enabled ? g_backup : g_rom_sink;
   for(int i=0; i<8; ++i)
     if(g_mprmap_val[i]==0xf7) mem_setmpr(i,0xf7);
 }
@@ -79,7 +79,7 @@ void mem_reset(void)
 
   if(g_cd_mode) {
     memset32(unmapped, ~0u, sizeof(unmapped));
-    memset32(backup+2048, ~0u, sizeof(backup)-2048);
+    memset32(g_backup+2048, ~0u, sizeof(g_backup)-2048);
     mem_backup_enable(0);
   }
 

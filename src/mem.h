@@ -24,6 +24,7 @@ void mem_setmpr(int mpr, int bank);
 MEM_BYTE_FN(mem_getmpr, int)
 
 extern u8 g_io_buf;
+extern u8 g_backup[8192]; /* Bank F7 */
 extern u8 g_cpuram[0x2000]; /* Bank F8 */
 
 extern u8 *g_hwmap[0x100]; /* Every 0x2000 */

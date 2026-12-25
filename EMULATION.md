@@ -104,8 +104,8 @@ a fifth of the time that the card takes, plus a frame per access to the drive.
 - Kanji come from the ROM of the PC-FX. Of the 16x16 characters that both have at $8140-$98FF, 76% are the same as
   on the card, the rest and most of the 12x12 ones are drawn a little differently. Codes
   that the PC-FX lacks are blank.
-- These run on the card, and do nothing without one: the PSG driver (`psg_bios`),
-  `grp_bios`, arithmetic (`ma_*`) and backup RAM (`bm_*`, which report an error).
+- These run on the card, and do nothing without one: the PSG driver (`psg_bios`) and
+  `grp_bios`.
   `bios_missing` counts such calls. Valis made none of them so far.
 - Bank 1 has only the routine at $C950 that prints tiles, since Valis calls it. Other
   games may use more of the card's insides, and would need the card or an addition.

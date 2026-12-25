@@ -42,17 +42,22 @@ def program():
         put(a, v)
         put(a + 1, v >> 8)
 
+    # Saves the registers and variables to the next record: JSR here right after a call
+    SAVER, PAGE, BANK = 0x4003, 0x3FF0, 0x3FF1
+    emit(0x4C, 0, 0)
+    emit(0x08, 0x78, 0x48, 0xAD, *W16(BANK), 0x53, 0x40, 0xAD, *W16(PAGE), 0x85, 0x13, 0x64, 0x12)
+    emit(0x98, 0xA0, 2, 0x91, 0x12, 0x8A, 0x88, 0x91, 0x12, 0x68, 0x88, 0x91, 0x12)
+    emit(0x68, 0xA0, 3, 0x91, 0x12, 0xBA, 0x8A, 0x18, 0x69, 2, 0xC8, 0x91, 0x12)
+    emit(0xA0, 16, 0xA2, 0, 0xB5, 0xF0, 0x91, 0x12, 0xC8, 0xE8, 0xE0, 16, 0xD0, 0xF6)
+    emit(0xA2, 0, 0xBD, 0, 0x22, 0x91, 0x12, 0xC8, 0xE8, 0xE0, 0xC0, 0xD0, 0xF5)
+    emit(0xEE, *W16(PAGE), 0xAD, *W16(PAGE), 0xC9, 0xC0 + PER_BANK, 0xD0, 8, 0xA9, 0xC0, 0x8D, *W16(PAGE), 0xEE, *W16(BANK))
+    emit(0x60)
+    b[1:3] = W16(0x4000 + len(b))
+
     def save(name, p=0xC3, regs="AXYPS"):
-        n = len(names)
         names.append(name)
         flags.append((p, regs))
-        to = 0xC000 + n % PER_BANK * RECORD
-        emit(0x08, 0x78, 0x48)	# PHP / SEI / PHA
-        emit(0xA9, LOG_BANK + n // PER_BANK, 0x53, 0x40)
-        emit(0x68, 0x8D, *W16(to), 0x8E, *W16(to + 1), 0x8C, *W16(to + 2))
-        emit(0x68, 0x8D, *W16(to + 3), 0xBA, 0x8E, *W16(to + 4))
-        emit(0x73, 0xF0, 0x20, *W16(to + 16), 16, 0)
-        emit(0x73, 0x00, 0x22, *W16(to + VARS), 0xC0, 0)
+        emit(0x20, *W16(SAVER))
 
     def call(name, n, a=0, x=0, y=0, ax=None, bx=None, cx=None, dx=None, p=0xC3, regs=None):
         for at, v in ((0x20F8, ax), (0x20FA, bx), (0x20FC, cx), (0x20FE, dx)):
@@ -68,6 +73,8 @@ def program():
         emit(0x13, 0, 0x23, 0, 0x88, 0xD0, 0xF9, 0xCA, 0xD0, 0xF6)
 
     emit(0x78)
+    put(PAGE, 0xC0)
+    put(BANK, LOG_BANK)
     fill_vram()
     # All colors, which the card has set for its title
     put16(0x402, 0)
@@ -181,17 +188,43 @@ def program():
     call("pause again", 8)
     call("play on", 6, ax=0, bx=0xC000, cx=2, dx=0x8300)
     call("search", 7, ax=1, bx=0x8000)
+    # ---- arithmetic ----
+    for i, (v, w) in enumerate(((0x1234, 0x0056), (0xFFFF, 0xFFFF), (0x8001, 0x0003), (0x00C8, 0x2710), (0x7FFF, 0x8000), (0x0090, 0x0000))):
+        for n, name in ((63, "mul8u"), (64, "mul8s"), (65, "mul16u"), (66, "div16s"), (67, "div16u"), (68, "sqrt"), (79, "mul16s"), (80, "div8u")):
+            if n == 80 and not w & 255: continue	# the card divides by zero for ever
+            call(f"{name} {i}", n, ax=v, bx=w, cx=w, dx=0, p=0xC3)
+    for v in (0, 1, 0x40, 0x56, 0x57, 0x99): call(f"sin {v}", 69, v, p=0xC3)
+    for v in (0x21, 0, 0x5A, 0x5B): call(f"cos {v}", 70, v, p=0xC3)
+    for x in (0, 7, 64): call(f"atni {x}", 71, 0, x, ax=0x1234, p=0xC3)
+    # ---- backup RAM ----
+    for i, c in enumerate(b"!BM FORMAT!"): put(0x3340 + i, c)
+    for i, c in enumerate(b"FIRST FILE 1SECOND FILE2THIRD FILE 3"): put(0x3300 + i, c)
+    for i in range(0x40): put(0x3400 + i, i * 7 + 3)
+    for i in range(0x60): put(0x3500 + i, 0)
+    bm = dict(p=0x82)
+    call("bm_free", 25, **bm)
+    call("bm_format wrong", 24, ax=0x3300, **bm)
+    call("bm_format", 24, ax=0x3340, **bm)
+    call("bm_free formatted", 25, **bm)
+    call("bm_files none", 29, 0, ax=1, bx=0x3580, **bm)
+    call("bm_write new", 27, ax=0x3300, bx=0x3400, cx=0x20, dx=0, **bm)
+    call("bm_write second", 27, ax=0x330C, bx=0x3410, cx=0x10, dx=0, **bm)
+    call("bm_write grow", 27, ax=0x3300, bx=0x3420, cx=0x20, dx=0x18, **bm)
+    call("bm_write inside", 27, ax=0x3300, bx=0x3430, cx=4, dx=4, **bm)
+    call("bm_write too big", 27, ax=0x3318, bx=0x3400, cx=0x7F00, dx=0, **bm)
+    call("bm_free used", 25, **bm)
+    call("bm_read", 26, ax=0x3300, bx=0x3500, cx=0x40, dx=2, **bm)
+    call("bm_read past", 26, ax=0x3300, bx=0x3500, cx=4, dx=0x60, **bm)
+    call("bm_read missing", 26, ax=0x3324, bx=0x3500, cx=4, dx=0, **bm)
+    for k in range(1, 5): call(f"bm_files {k}", 29, ax=k, bx=0x3580 + k * 16, **bm)
+    call("bm_delete", 28, ax=0x3300, **bm)
+    call("bm_delete missing", 28, ax=0x3300, **bm)
+    call("bm_files after delete", 29, ax=1, bx=0x3580, **bm)
+    call("bm_read after delete", 26, ax=0x330C, bx=0x3540, cx=0x10, dx=0, **bm)
+    call("bm_free at the end", 25, **bm)
     # ---- what src/bios leaves to the card ----
     CARD.clear()
     first = len(names)
-    for i, (v, w) in enumerate(((0x1234, 0x0056), (0xFFFF, 0xFFFF), (0x8001, 0x0003), (0x00C8, 0x2710))):
-        for n, name in ((63, "mul8u"), (64, "mul8s"), (65, "mul16u"), (66, "div16u"), (67, "div16s"), (68, "sqrt")):
-            call(f"{name} {i}", n, ax=v, bx=w, cx=w, dx=0, p=0)
-    for v in (0, 1, 0x40, 0x99): call(f"sin {v}", 69, v, p=0)
-    call("cos", 70, 0x21, p=0)
-    call("bm_free", 25)
-    call("bm_format", 24, bx=0x3180)
-    call("bm_free again", 25)
     put(0x20E7, 0x80)
     call("psg off", 72, dx=0x0100, p=0)
     call("psg on", 72, ax=1, dx=0x0000, p=0)
@@ -270,6 +303,8 @@ def compare(kind, runs, verbose):
     for name, a, b in (("VDC registers", ram[0x1144:0x116C], ram2[0x1144:0x116C]), ("VRAM", runs[0][1][0], runs[1][1][0]),
                        ("colors", runs[0][1][1], runs[1][1][1]),
                        ("ADPCM RAM", ram[sym["_samples"]:][:65536], ram2[sym2["_samples"]:][:65536]),
+                       ("backup RAM", ram[sym["_g_backup"]:][:0x2000], ram2[sym2["_g_backup"]:][:0x2000]),
+                       ("RAM at $3300", ram[sym["_g_cpuram"] + 0x1300:][:0x300], ram2[sym2["_g_cpuram"] + 0x1300:][:0x300]),
                        *((f"bank {i:02x}", bank(i), bank2(i)) for i in range(0x74, 0x88))):
         d = [i for i in range(len(a)) if a[i] != b[i]]
         if d:
