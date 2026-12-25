@@ -1,7 +1,7 @@
 #ifndef FXENG_CDMEM_H
 #define FXENG_CDMEM_H
 
-/* CD_MEMORY=1 supplies the Super CD banks. Mode 2 is a storage probe. */
+/* 0 = HuCards only, 1 = Super CD-ROM2, 2 = that and the Arcade Card */
 #ifndef PCE_CD_MEMORY
 #define PCE_CD_MEMORY 0
 #endif
@@ -9,9 +9,29 @@
 #error Invalid PCE_CD_MEMORY
 #endif
 
+/* KRAM in words: the disc is read by way of the scratch area, which has to start here,
+ * and ADPCM playback has the end of the first page. */
+#define ARCADE_SCRATCH 0x8000
 #if PCE_CD_MEMORY == 2
-/* Byte offsets into the Arcade Card's 21-bit address space. */
+#define DISC_SECTORS 16
+#define ARCADE_SCRATCH_END (ARCADE_SCRATCH + DISC_SECTORS * 1024)
+#define ARCADE_ADPCM 0x30000	/* 64 KiB of samples take less than 0x10000 words */
+/* Main RAM for the Arcade Card in bytes, what KRAM and 7up-B do not hold of 2 MiB */
+#define ARCADE_MAIN (0x200000 - 0x80000 - (0x8000 - 0x4000 + ARCADE_ADPCM - ARCADE_SCRATCH_END) * 2 - 0x20000)
+#else
+#define DISC_SECTORS (PCE_CD_MEMORY ? 64 : 8)
+#define ARCADE_ADPCM 0x20000
+#endif
+
+#if PCE_CD_MEMORY == 2 && !defined(__ASSEMBLER__)
+void arcade_init(void);
+void arcade_reset(void);
+/* Byte offsets into the Arcade Card's 21-bit address space */
 u8 arcade_ram_read(u32 offset);
 void arcade_ram_write(u32 offset, u8 value);
+u8 arcade_r(u32 adr);
+void arcade_w(u32 adr, u8 v);
+void arcade_put(int port, const u8 *from, u32 n);
+int arcade_block(u32 from, u32 to, u32 n, int kind);
 #endif
 #endif

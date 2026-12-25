@@ -70,7 +70,30 @@ u8 code_map[RAM_BANKS][0x400];
  * translated. The latter are operands of self-modifying code: blocks read
  * them when they run, or leave the instruction to the interpreter. Otherwise
  * each store would drop the bank. */
+#if PCE_CD_MEMORY == 2
+/* There is no room for two more bits per byte, and only a few bytes need them: a hash table of
+ * address * 2 + 2, + 1 if changed again */
+#define MARKS 1024
+static u32 marks[MARKS];
+static int marks_used;
+
+/* After a load or if there are many. Otherwise they outlast a flush, or the guest
+ * would have to change each byte twice again, and that drops its bank. */
+static void clear_marks(void)
+{
+  memset32(marks, 0, sizeof(marks));
+  marks_used = 0;
+}
+
+static u32 *mark_of(int bank, int ofs)
+{
+  u32 key = ((bank - RAM_FIRST) << 13 | ofs) * 2 + 2, i = (ofs ^ bank << 5) % MARKS;
+  while(marks[i] && (marks[i] & ~1) != key) i = (i + 1) % MARKS;
+  return &marks[i];
+}
+#else
 static u8 hit_map[RAM_BANKS][0x400], patch_map[RAM_BANKS][0x400];
+#endif
 #define IS_RAM(bank) ((u32)((bank) - RAM_FIRST) < RAM_BANKS && g_hw_write[bank] == g_hwmap[bank])
 #else
 #define IS_RAM(bank) 0
@@ -173,8 +196,12 @@ static void jit_flush(void)
   }
 #if PCE_CD_MEMORY
   memset32(code_map, 0, sizeof(code_map));
+#if PCE_CD_MEMORY == 2
+  if(marks_used > MARKS / 2) clear_marks();
+#else
   memset32(hit_map, 0, sizeof(hit_map));
   memset32(patch_map, 0, sizeof(patch_map));
+#endif
 #endif
   update_tables();
 }
@@ -201,7 +228,12 @@ void jit_poll(void)
    * it does not happen later in the game. */
   if(jit_loaded) {
     jit_loaded = 0;
-    if((u32)cache_pos - (u32)jit_cache > JIT_CACHE_SIZE / 2) jit_flush();
+    if((u32)cache_pos - (u32)jit_cache > JIT_CACHE_SIZE / 2) {
+#if PCE_CD_MEMORY == 2
+      clear_marks();
+#endif
+      jit_flush();
+    }
   }
   int now = layout();
   if(now < 0 || now == io_pages || now != last) seen = 0;
@@ -213,6 +245,9 @@ void jit_poll(void)
 
 void jit_reset(void)
 {
+#if PCE_CD_MEMORY == 2
+  clear_marks();
+#endif
   io_pages = 1;
   fixed_bank = -1;
   jit_flush();
@@ -228,9 +263,18 @@ void jit_store(u16 adr, u8 val)
 #if PCE_CD_MEMORY
   u8 *map = code_map[bank - RAM_FIRST];
   if(!(map[ofs >> 3] & (1 << (ofs & 7)))) return;
+#if PCE_CD_MEMORY == 2
+  u32 *mark = mark_of(bank, ofs);
+  if(*mark) *mark |= 1;
+  else if(marks_used < MARKS * 3 / 4) {
+    *mark = ((bank - RAM_FIRST) << 13 | ofs) * 2 + 2;
+    ++marks_used;
+  }
+#else
   u8 *hit = &hit_map[bank - RAM_FIRST][ofs >> 3], bit = 1 << (ofs & 7);
   if(*hit & bit) patch_map[bank - RAM_FIRST][ofs >> 3] |= bit;
   *hit |= bit;
+#endif
   /* Forget the whole bank. Its code stays in the cache until the next
    * flush, but no lookup or link outside the bank leads there. */
   ++jit_generation;
@@ -411,6 +455,9 @@ static int io_ok(const Ins *i)
   u16 a = i->arg & 0x1FFF;
   if(i->kind == TSB || i->kind == TRB || (i->kind >= ASL && i->kind <= INC)) return 0;
   if(a < 0xC00) return 1;
+#if PCE_CD_MEMORY == 2
+  if((a & 0x1F00) == 0x1A00) return g_cd_mode;	/* the Arcade Card does not depend on time */
+#endif
   if(a >= 0x1000 && a < 0x1400) return 1;
   if(a >= 0x1400 && a < 0x1800) return i->kind != STA && i->kind != STX && i->kind != STY && i->kind != STZ ?
     1 : (a & 3) == 3;
@@ -679,7 +726,7 @@ static int entry_of(u16 pc)
  * lead that do not exist yet, for jit_ahead. That is often a page whose bank the guest
  * changes several times per frame, so note the banks as well. */
 #ifndef JIT_AHEAD
-#define JIT_AHEAD (DET || PCE_CD_MEMORY == 2 ? 0 : 2048)	/* a power of 2 */
+#define JIT_AHEAD (DET || PCE_CD_MEMORY == 2 ? 0 : 2048)	/* a power of 2. The Arcade build needs the room for its cache. */
 #endif
 #define NO_BANK 0xFF	/* not known. I/O has no code either. */
 #if JIT_AHEAD
@@ -859,10 +906,21 @@ static void address(const Ins *i)
   }
 }
 
+#if PCE_CD_MEMORY == 2
+extern u8 arcade_io_r(u16);	/* in io/ext2.S */
+extern void arcade_io_w(u16, u8);
+#endif
+
 static void io_read(u16 a)
 {
   static u8 (*const handler[])(u16) = {vdc_io_r, vce_io_r, psg_io_r, tmr_io_r, ioprt_io_r, intctrl_io_r_jit};
   li(a & 0x3FF, 6);
+#if PCE_CD_MEMORY == 2
+  if((a & 0x1F00) == 0x1A00) {
+    jump(JAL, arcade_io_r);
+    return;
+  }
+#endif
   jump(JAL, handler[(a & 0x1FFF) >> 10]);
 }
 
@@ -894,6 +952,13 @@ static int hoistable(const Ins *i)
   return i->mode == ZP || i->mode == ZPREL || i->mode == IMZP || (i->mode == AB && work_ram(i->arg));
 }
 
+/* Can a bank of the Arcade Card be there? Then it takes a check, as in _rt_ld. */
+#if PCE_CD_MEMORY == 2
+#define MAY_BE_PORT(a) (!work_ram(a) && (a) >> 13 != block_page && (a) >> 13 != 7 && ram_exists)
+#else
+#define MAY_BE_PORT(a) 0
+#endif
+
 static void load(const Ins *i)
 {
   u16 a = i->arg;
@@ -915,6 +980,7 @@ static void load(const Ins *i)
     return;
   case AB: case IMAB:
     if(is_io(a)) io_read(a);
+    else if(MAY_BE_PORT(a)) break;
     else if(work_ram(a)) r3(LDB, work_ram(a), 0, load_reg);
     else if(a >> 13 == block_page) {
       u32 h = (u32)block_code + (a & 0x1FFF);
@@ -927,7 +993,7 @@ static void load(const Ins *i)
     return;
   case ABY: idx = Y;
   case ABX: case IMABX:
-    if(is_io(a) || !PAGE_OK(a)) break;
+    if(is_io(a) || !PAGE_OK(a) || MAY_BE_PORT(a)) break;
     if(work_ram(a)) r3(LDB, work_ram(a), idx, load_reg);
     else if(a >> 13 == block_page) {
       u32 h = (u32)block_code + (a & 0x1FFF);
@@ -1023,6 +1089,12 @@ static void store(const Ins *i, int reg)
       } else {
         mov(reg, 7);
         li(a & 0x3FF, 6);
+#if PCE_CD_MEMORY == 2
+        if(a >= 0x1A00) {
+          jump(JAL, arcade_io_w);
+          return;
+        }
+#endif
         jump(JAL, a < 0xC00 ? psg_io_w : a < 0x1400 ? ioprt_io_w : intctrl_io_w_jit);
       }
       return;
@@ -1327,7 +1399,11 @@ static void do_rmw(const Ins *i)
     store(i, 10);
     return;
   }
+#if PCE_CD_MEMORY == 2
+  if(i->kind == TSB || i->kind == TRB) load_signed(i);	/* MAY_BE_PORT: rt_ld does not extend the sign */
+#else
   if(i->kind == TSB || i->kind == TRB) load(i);
+#endif
   if(i->kind == TSB) {
     /* Z covers the whole result, N only the old byte. */
     mov(10, NZ);
@@ -1347,6 +1423,12 @@ static void do_rmw(const Ins *i)
     v = 7;
   } else {
     mov(load_to(i, NZ), NZ);
+#if PCE_CD_MEMORY == 2
+    if(ext8 && (i->kind == ASL || i->kind == ROL)) {	/* do_shift needs the sign, see above */
+      r2(SHLI, 24, NZ);
+      r2(SARI, 24, NZ);
+    }
+#endif
     fl.nz = NZ;
     junk = do_shift(i, NZ);
   }
@@ -2010,7 +2092,9 @@ static int emit(const Ins *i, int n)
 /* Does the guest keep changing this byte of the page being translated? */
 static int patched(int ofs)
 {
-#if PCE_CD_MEMORY
+#if PCE_CD_MEMORY == 2
+  if(block_ram) return *mark_of(block_bank, ofs) & 1;
+#elif PCE_CD_MEMORY
   if(block_ram) return patch_map[block_bank - RAM_FIRST][ofs >> 3] >> (ofs & 7) & 1;
 #endif
   return 0;
@@ -2834,14 +2918,37 @@ u32 jit_translate(u16 pc)
   return translate(pc, tab);
 }
 
+#if PCE_CD_MEMORY == 2
+/* Fewer tables fit beside the Arcade Card, and Sapphire uses code in ten banks at a time. Take the
+ * oldest table of a bank that is not mapped. Its code stays in the cache until the next
+ * flush, as in jit_store. Others only link to page 7. */
+static int reuse_table(void)
+{
+  static int next;
+  for(int i = 0; i < JIT_TABLES; ++i) {
+    int t = next++ % JIT_TABLES, key = table_key[t];
+    if(g_mprmap_val[key & 7] == key >> 3 || (key & 7) == 7) continue;
+    JIDX[key] = 0;
+    ++jit_generation;
+    return t;
+  }
+  jit_flush();
+  return tables_used++;
+}
+#endif
+
 static u32 translate(u16 pc, u32 tab)
 {
   int page = pc >> 13, bank = g_mprmap_val[page], end;
   if(!tab) return 0;
   if(tab == 2) {
     /* First visit to this bank: only count. */
+#if PCE_CD_MEMORY == 2
+    int t = tables_used == JIT_TABLES ? reuse_table() : tables_used++;
+#else
     if(tables_used == JIT_TABLES) jit_flush();
     int t = tables_used++;
+#endif
     memset32(jit_tables[t], 0, 0x4000);
     table_key[t] = bank * 8 + page;
     JIDX[bank * 8 + page] = t + 1;

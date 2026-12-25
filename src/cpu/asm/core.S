@@ -655,6 +655,19 @@ event_step:
 
 /* A byte for a block transfer. The chips from $0800 to $17FF are only on the bus
  * in time for normal reads, so zeros are copied. */
+#if PCE_CD_MEMORY == 2
+/* C code, so an interrupt may have left a note, see _cpu_live_end. */
+arcade_block_kick:
+	add	-8, sp
+	st.w	lp, 0[sp]
+	jal	_arcade_block
+	st.w	r10, 4[sp]
+	jal	_cpu_kick_check
+	ld.w	4[sp], r10
+	ld.w	0[sp], lp
+	add	8, sp
+	jmp	[lp]
+#endif
 _blk_r8:
 	mov	r6, r10
 	shr	13, r10
@@ -663,7 +676,16 @@ _blk_r8:
 	cmp	0, r10
 	be	1f
 2:	jr	_mem_r8
-1:	andi	0x1FFF, r6, r10
+1:
+#if PCE_CD_MEMORY == 2
+	/* The ports of the Arcade Card have no memory mapped either. */
+	mov	r6, r10
+	shr	13, r10
+	ld.b	LOW_MPRVAL[r10], r10
+	cmp	-1, r10
+	bne	2b
+#endif
+	andi	0x1FFF, r6, r10
 	addi	-0x800, r10, r10
 	movea	0x1000, r0, r11
 	cmp	r11, r10

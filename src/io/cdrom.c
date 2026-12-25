@@ -16,12 +16,7 @@ static u8 data[256] __attribute__((aligned(4)));
 /* Sectors read from the disc, valid from disc_lba on. The drive needs about
  * half a second to start on any command, so read a request in one go and more
  * than that if it follows on from the last one. The scratch window in KRAM is
- * as large and ends below the ADPCM blocks. */
-#if PCE_CD_MEMORY == 1
-#define DISC_SECTORS 64
-#else
-#define DISC_SECTORS 8
-#endif
+ * as large, see cdmem.h. */
 static u8 disc[DISC_SECTORS * 2048] __attribute__((aligned(4)));
 static u32 disc_lba, disc_count;
 static const u8 *source = data;	/* of the reply */
@@ -94,7 +89,7 @@ static int read_disc(u32 n)
 #if JIT
   jit_loaded = 1;
 #endif
-  if (!eris_cd_read_dma(lba, disc, n * 2048, 0x8000, DISC_SECTORS * 1024))
+  if (!eris_cd_read_dma(lba, disc, n * 2048, ARCADE_SCRATCH, DISC_SECTORS * 1024))
     return 0;
   disc_count = n;
   return 1;
@@ -309,7 +304,7 @@ static void sample_dma(void)
 /* Two source blocks at most. KING's intermediate flag retires the first.
  * Extend the end address only after upload, so a slow poll or blocking
  * disc read can cause a gap but cannot play stale KRAM. */
-enum { BASE = 0x20000, BLOCK = 1024 };
+enum { BASE = ARCADE_ADPCM, BLOCK = 1024 };
 static struct converter codec, before_tail;
 static u32 head, tail, next_word;
 static int divisor, rate;
@@ -644,6 +639,32 @@ static u32 fitting(s32 left, u32 cost, u32 carries)
 
 static void charge(u32 cycles) { cd_cycles += cycles << (g_cpu.speed ? 0 : 2); }
 
+#if PCE_CD_MEMORY == 2
+/* LDA $1808 / STA $1A00 / some NOPs / DEY or DEX / BNE back: how games fill the Arcade
+ * Card. The NOPs wait for the drive, which is not needed here, so charge less. */
+#define TO_ARCADE_CYCLES 10
+static int copy_to_arcade(u32 pc, s32 left)
+{
+  static const u8 load[] = {0xad, 0x08, 0x18, 0x8d};
+  if (g_mprmap_val[0] != 0xff || !code_is(pc, load, sizeof(load)) || mem_r8(pc + 5) != 0x1a)
+    return 0;
+  u32 to = mem_r8(pc + 4), at = pc + 6;
+  if (to & 0x8e)
+    return 0;
+  while (at < pc + 24 && mem_r8(at) == 0xea)
+    ++at;
+  u8 op = mem_r8(at), *count = op == 0x88 ? &g_cpu.y : op == 0xca ? &g_cpu.x : 0;
+  if (!count || mem_r8(at + 1) != 0xd0 || ((at + 3 + (s8)mem_r8(at + 2)) & 0xffff) != pc)
+    return 0;
+  u32 n = least(least((*count - 1) & 0xff, length - pos - 1), fitting(left, TO_ARCADE_CYCLES, 0));
+  arcade_put(to >> 4 & 3, source + pos, n);
+  pos += n;
+  *count -= n;
+  charge(n * TO_ARCADE_CYCLES);
+  return 1;
+}
+#endif
+
 /* LDA $1808 of a read to memory at ($FA),Y or to VRAM. pc is that of the next
  * instruction, left the cycles to the next event. */
 static void copy_data(u32 pc, s32 left)
@@ -664,6 +685,10 @@ static void copy_data(u32 pc, s32 left)
   if (!g_cpu.speed)
     left >>= 2;
   pc = (pc - 3) & 0xffff;
+#if PCE_CD_MEMORY == 2
+  if (copy_to_arcade(pc, left))
+    return;
+#endif
   const u8 *from = source + pos;
   u32 count = WORD(zp, 0xf8);
   n = (count - 1) & 0xffff;
@@ -807,6 +832,10 @@ u8 ext1_io_r(u16 adr, u32 pc, s32 left)
 {
   if (!g_cd_mode)
     return 0xff;
+#if PCE_CD_MEMORY == 2
+  if ((adr & 0x300) == 0x200)
+    return arcade_r(adr & 0xff);
+#endif
   if ((adr & 0xc0) == 0xc0) {
     static const u8 id[8] = {0xff, 0xaa, 0x55, 0, 0xff, 0xaa, 0x55, 3};
     return adr & 8 ? 0xff : id[adr & 7];
@@ -866,6 +895,10 @@ void ext1_io_w(u16 adr, u8 dat, u32 pc, s32 left)
 {
   if (!g_cd_mode)
     return;
+#if PCE_CD_MEMORY == 2
+  if ((adr & 0x300) == 0x200)
+    return arcade_w(adr & 0xff, dat);
+#endif
   adr &= 15;
   u8 old = port[adr];
   if (adr == 3 || adr == 12)

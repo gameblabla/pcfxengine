@@ -103,6 +103,7 @@ embeds the HuCard and the card, so both are in RAM before the swap.
 | `make cd HUCARD=` | Show only CD-ROM² |
 | `make cd SYSCARD=` | Leave the System Card out even if there is one |
 | `make cd BIOS=card` | Run the CD BIOS of the System Card, which is required then |
+| `make cd CD_MEMORY=2` | The same with the Arcade Card. Its games need this one, others run better without it |
 | `make cd CD_MEMORY=0 HUCARD=game.pce` | Boot the HuCard directly without a System Card |
 
 Boot `fxeng_cd.cue`. Use Up or Down and button I. At the swap prompt,
@@ -178,12 +179,37 @@ metering remain incomplete. The guest runs slower than the drive, so
 audio can finish well before an opening sequence does.
 
 The assembly interpreter services audio between CPU slices.
-The diagnostic profiles `CD_MEMORY=1 BIOS=card SYSCARD=` and `CD_MEMORY=2` keep
-the CD RAM mapped for HuCard probes. Profile 2 also reserves 1040 KiB
-of main RAM and 1008 KiB of KING KRAM for the Arcade storage accessors.
-This conflicts with the disc buffers. Arcade Card registers are
-unimplemented. The link check reserves 16 KiB for the stack within
+The diagnostic profiles `BIOS=card SYSCARD=` with `CD_MEMORY=1` or `CD_MEMORY=2` keep
+the CD RAM mapped for HuCard probes. The link check reserves 16 KiB for the stack within
 the 2 MiB RAM budget.
+
+### Arcade Card
+
+`CD_MEMORY=2` adds the card (`src/io/arcade.c`): its 2 MiB, four ports with their address registers, the
+same ports in banks $40-$43, and the shifter. The memory is in pages of 8 KiB at four places
+(`src/cdmem.h`):
+
+| Place | KiB |
+| --- | ---: |
+| Main RAM, including the space of the HuCard (256 KiB), which nobody needs once a CD was chosen | 1088 |
+| KRAM page 1 | 512 |
+| KRAM page 0, between the menu, the disc buffer and ADPCM | 320 |
+| VRAM of 7up-B, which shows nothing | 128 |
+
+A HuCard still starts from the menu of this build. To make room, the disc buffer has 16 sectors, not 64, only the
+first 32 KiB of a System Card are included (for its sound and graphics drivers, so `BIOS=card` is not possible),
+the translator has a cache of 128 KiB and 11 block tables and does without `jit_ahead`, and the bytes that a guest changes in its own code are in a
+hash table.
+
+Block transfers between the card and RAM or VRAM are done at once, also through two pages, and so are the
+loops that copy from the disc to a port. Translated code reaches the ports through `ext2.S`.
+
+With 8 tables, Ginga Fukei Densetsu Sapphire ran out of them several times per second in stage 1, and dropped
+all its code each time: 32% speed. Now only the oldest table of a bank that is not mapped is dropped, and what is
+known about code that changes itself outlasts a flush. A calm part of stage 1 ran at 95%, but with a bomb on screen it
+is 50 to 75%, and lowest right after the stage was loaded, while its code is translated. The middle of the
+bomb then shows wrong patterns for single frames (1 to 3% of them), as the guest is late. Mednafen does not show
+these. Later stages were not tried, nor other Arcade Card games.
 
 ## Regression test
 
@@ -400,7 +426,7 @@ The most used runtime routines are next to each other and end where those of
 in the cache. The Fractal Engine demo is 2% slower if the latter moves by half
 the cache.
 
-The cache takes 192 KiB and the block tables 256 KiB (see `jit.h`).
+The cache takes 192 KiB and the block tables 256 KiB (see `jit.h`), less with the Arcade Card.
 
 ### Speed
 
@@ -428,7 +454,7 @@ instruction there also looks for translated code.
 | --- | --- |
 | `tests/turbo.py` | Results of the turbo-tests in `rom_tests`, which compare with a real console, against the list of known failures |
 | `tests/lockstep.py` | Both cores compute the same registers, RAM and VDC state on every card in `tests/roms` |
-| `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves and cross banks. Odd seeds use the memory layout of NES ports. Try `--defs=-DJIT_FLUSH_EVERY=37` |
+| `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves and cross banks. Odd seeds use the memory layout of NES ports. Try `--defs=-DJIT_FLUSH_EVERY=37`, and `--memory 2 --defs=-DJIT_TABLES=5` for the Arcade build |
 | `tests/raster.py` | A split screen stays in place on both cores while the guest is busy, a picture that scrolls every line on its own is right, and interrupts do not change pad reads |
 | `tests/border.py` | The border and the area behind a small picture have their own colors |
 | `tests/palette.py` | Block transfers of colors give the same palette as a model |
@@ -438,6 +464,7 @@ instruction there also looks for translated code.
 | `tests/lines.py` | The native raster interrupt handler leaves the same state as the guest code, and the lines it does together show the same picture |
 | `tests/cdcopy.py` | The bulk copies of the System Card's loops move the right data, and take the guest as long as the loops |
 | `tests/bios.py` | About 200 calls leave the same registers, variables, VRAM, colors and ADPCM RAM with the native BIOS as with the System Card. What the card's loops leave behind by chance is listed there and skipped |
+| `tests/arcade.py` | Random use of the ports, registers and shifter of the Arcade Card gives the same as a model, with addresses around the borders between its kinds of memory |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump, with `v810-objdump` |
 

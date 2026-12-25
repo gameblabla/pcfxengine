@@ -429,6 +429,7 @@ def main():
     p.add_argument("--frames", type=int, default=2000)
     p.add_argument("--defs", default="", help="extra defines for the second core")
     p.add_argument("--loose", action="store_true", help="see lockstep.py")
+    p.add_argument("--memory", type=int, default=1, help="CD_MEMORY, 2 = the Arcade build with its few tables")
     args = p.parse_args()
     ok = True
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(5) as pool:
@@ -436,7 +437,7 @@ def main():
         for seed in range(args.first, args.first + args.seeds):
             roms.append(Path(tmp) / f"seed{seed}.pce")
             roms[-1].write_bytes(card(seed))
-        for good, text in pool.map(lambda r: lockstep.check(r, args, "CD_MEMORY=1", "BIOS=card", "SYSCARD="), roms):
+        for good, text in pool.map(lambda r: lockstep.check(r, args, f"CD_MEMORY={args.memory}", "BIOS=card", "SYSCARD="), roms):
             print(text, flush=True)
             ok &= good
     sys.exit(not ok)
