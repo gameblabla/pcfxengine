@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import struct
 import tempfile
+import threading
 
 import cdcopy
 from cdcopy import DATA_SECTOR, STEP, W16
@@ -29,7 +30,15 @@ IGNORE = {0x2241, 0x2247, 0x2248, 0x2249, 0x227A, 0x227B, 0x2268, 0x2280, 0x2281
           *range(0x22B3, 0x22C0), 0x226F, 0x2270, 0x2271, 0x225C, 0x225F}
 
 
+lock = threading.Lock()
+
+
 def program():
+    with lock:	# three discs are made at once, and names and flags are global
+        return make_program()
+
+
+def make_program():
     b = bytearray()
     names.clear()
     flags.clear()

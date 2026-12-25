@@ -32,6 +32,7 @@ _jit_cache_end:
 	ld.w	LOW_JTAB[r10], r11
 	cmp	2, r11
 	bnh	\none
+	JIT_CHUNK r29
 	add	r12, r11
 	ld.h	0[r11], r13
 	.endm
@@ -187,6 +188,14 @@ jit_miss:
 	br	4f
 3:	cmp	0, r13
 	bne	1f
+#if JIT_SPARSE
+	movhi	hi(_jit_no_chunk), r0, r10
+	movea	lo(_jit_no_chunk), r10, r10
+	mov	r11, r12
+	sub	r10, r12
+	shr	11, r12
+	be	1f			/* shared, translate makes one */
+#endif
 	mov	-10, r13
 4:	st.h	r13, 0[r11]
 8:	mov	0, r13
@@ -422,7 +431,31 @@ _rt_exit:
 	cmp	r1, r12
 	be	3f
 	jmp	[r13]		/* flushed: the exit is gone */
-3:	mov	r13, r10
+3:
+#if JIT_SPARSE
+	/* Not if the target is dropped before this exit, see make_room: both have to be in
+	 * the same part, or the target further on from cache_pos around the ring. */
+	movhi	hi(_jit_cache), r0, r10
+	movea	lo(_jit_cache), r10, r10
+	mov	r13, r11
+	sub	r10, r11
+	mov	r19, r12
+	sub	r10, r12
+	xor	r11, r12
+	shr	JIT_PART, r12
+	be	4f
+	movhi	hi(_cache_pos), r0, r10
+	ld.w	lo(_cache_pos)[r10], r10
+	mov	r13, r11
+	sub	r10, r11
+	mov	r19, r12
+	sub	r10, r12
+	cmp	r11, r12
+	bl	4f
+	jmp	[r13]
+4:
+#endif
+	mov	r13, r10
 	sub	r19, r10
 	st.h	r10, 2[r19]
 	shr	16, r10
@@ -573,10 +606,16 @@ _rt_tam1:
 	andi	0xFF, r13, r13
 	be	3f
 	add	-1, r13
+#if JIT_SPARSE
+	shl	5, r13
+	addi	LOW_JIT_SPARSE, r13, r13
+	shl	5, r15
+#else
 	shl	14, r13
 	movhi	hi(_jit_tables), r13, r13
 	movea	lo(_jit_tables), r13, r13
 	shl	14, r15
+#endif
 	sub	r15, r13
 	mov	r13, r17
 3:	/* indexed by page 0-7, as is the lookup */
@@ -1258,6 +1297,46 @@ _rt_lines:
 	ld.w	0[sp], lp
 	add	4, sp
 	jr	kernel_not
+
+#if PCE_CD_MEMORY == 2
+/* A block of code in work RAM starts here. Is the code still the same? See emit_same. */
+	.global	_rt_same
+	.balign	4
+_rt_same:
+	addi	-4, lp, r7
+	add	4, lp
+1:	ld.h	0[lp], r9
+	ld.h	2[lp], r12
+	add	4, lp
+	cmp	0, r9
+	be	9f
+	cmp	0, r12
+	blt	3f
+2:	ld.w	0[r9], r10
+	ld.w	0[lp], r11
+	add	4, r9
+	add	4, lp
+	cmp	r10, r11
+	bne	8f
+	add	-1, r12
+	bne	2b
+	br	1b
+3:	ld.w	0[r9], r10
+	ld.w	4[lp], r12
+	ld.w	0[lp], r11
+	and	r12, r10
+	add	8, lp
+	cmp	r10, r11
+	be	1b
+8:	ld.h	4[r7], r29
+	andi	0xFFFF, r29, r29
+	mov	r29, r6
+	jal	_jit_changed
+	jal	_cpu_kick_check
+	jr	jit_leave
+9:	add	8, lp			/* skip the call to rt_bail */
+	jmp	[lp]
+#endif
 
 /* Copy words to VRAM, setting the address each time. See words_at. Data: p, d,
  * cost. The last word before Y wraps is left to the block. */

@@ -1,4 +1,5 @@
 #include "low.h"
+#include "../jit/jit.h"
 #define REG_BOUNDS_CHECKING 0
 
 #define CPUV_RESET 0xFFFE
@@ -157,6 +158,7 @@ opcode_end_skip_T:
 	ld.w	LOW_JTAB[r10], r11
 	cmp	2, r11
 	bnh	cpu_fetch
+	JIT_CHUNK ERG_PC
 	add	r12, r11
 	ld.h	0[r11], r13
 	cmp	0, r13

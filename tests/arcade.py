@@ -128,8 +128,8 @@ def program(seed):
     emit(0xA9, 0x6C, 0x53, 0x10, 0xA9, 0x6D, 0x53, 0x20)
     emit(0xAD, 0xFF, 0x1A)
     keep(0x51)
-    while len(code) < 0x1D00 and len(out) < ROOM - 600:
-        n, kind = rng.randrange(4), rng.randrange(9)
+    while len(code) < 0x1B00 and len(out) < ROOM - 600:
+        n, kind = rng.randrange(4), rng.randrange(10)
         a = max(0, min(0x1FFE00, rng.choice(BORDERS) + rng.randrange(-300, 200)))
         control = rng.choice((0x11, 0x13, 0x03, 0x01 | 2, 0x1B, 0x0B))
         if kind < 5:	# write a block in one way, read it in another
@@ -175,6 +175,28 @@ def program(seed):
                 emit(0xAD, n << 4 | r, 0x1A)
                 keep(card.get(n, r))
             reg(n, 9, 0)
+        elif kind == 9:	# words to VRAM in a loop, which gets translated, and back
+            words, turns = rng.choice(((1, 9), (2, 7), (4, 5), (5, 5), (8, 4)))
+            step = rng.choice((1, 1, 1, 2))
+            size = 2 * words * turns * step
+            setup(n, a, 1, 0x11)
+            at = rng.randrange(512 - size + 1)
+            for i in range(size):
+                card.write(n, data[at + i])
+            block(0xD3, source + at, 0x1A00 | n << 4, size)
+            setup(n, a, step, rng.choice((0x11, 0x13, 0x03, 0x02)))
+            emit(0x03, 0, 0x13, 0, 0x23, 0x60, 0x03, 2, 0xA0, turns)
+            loop = len(code)
+            for _ in range(words):
+                for to in 2, 3:
+                    emit(0xAD, n << 4, 0x1A, 0x8D, to, 0)
+            emit(0x88, 0xF0, 3, 0x4C, loop & 255, 0x40 + (loop >> 8))	# only a jump gets the loop translated
+            got = [card.read(n) for _ in range(2 * words * turns)]
+            emit(0x03, 1, 0x13, 0, 0x23, 0x60, 0x03, 2)
+            keep(got[-1])	# A still has the last byte
+            for i, v in enumerate(got):
+                emit(0xAD, 2 + (i & 1), 0)
+                keep(v)
         elif kind == 8:	# through two pages with a port each
             m = (n + rng.randrange(4)) % 4
             size = rng.choice((2, 33, 256, 300))

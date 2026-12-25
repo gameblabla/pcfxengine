@@ -15,7 +15,10 @@
  * for work RAM in page 1, plus page 0 if that is not I/O. It only runs in fast
  * mode with that layout. Otherwise the page tables are hidden from the lookup
  * (jit_update). If the guest settles on another layout, jit_poll starts over
- * with that one. Work RAM is never translated.
+ * with that one.
+ *
+ * Only the Arcade build translates code in work RAM, for Sapphire. Stores there are
+ * not checked, so each of these blocks compares its code first (rt_same).
  */
 #include "top.h"
 #include "low.h"
@@ -35,10 +38,32 @@ extern u16 jit_cache[]; /* in rt.S */
 
 /* Entries: > 0 block at jit_cache + 8 * n, 0 not seen, -9 - n seen n times, -8
  * translate when reached in any way, -9 leave to the interpreter. */
+#if JIT_SPARSE
+#define CHUNK 0x400
+static s16 chunks[JIT_CHUNKS][CHUNK];
+s16 jit_no_chunk[CHUNK] __attribute__((aligned(4)));	/* always 0, where there is no code */
+static u8 chunk_of[JIT_CHUNKS];	/* number of its table, + 1, or 0 */
+#define SPARSE ((u32 (*)[8])LOW_JIT_SPARSE)	/* where the entries of each KiB would start if they began at address 0 */
+#define TABLE_BASE(t, page) ((u32)SPARSE[t] - (page) * 32)
+/* tab: as in JTAB */
+static inline s16 *entry_at(u32 tab, u16 pc) { return (s16*)(((u32*)tab)[pc >> 10] + pc * 2); }
+#define NO_CHUNK(e) ((u32)(e) - (u32)jit_no_chunk < sizeof(jit_no_chunk))
+#else
 s16 jit_tables[JIT_TABLES][0x2000];
+#define TABLE_BASE(t, page) ((u32)jit_tables[t] - (page) * 0x4000)
+static inline s16 *entry_at(u32 tab, u16 pc) { return (s16*)(tab + pc * 2); }
+#define NO_CHUNK(e) 0
+#endif
 static u16 table_key[JIT_TABLES]; /* bank * 8 + page */
 static int tables_used;
-static u16 *cache_pos;
+u16 *cache_pos;	/* rt.S reads it too */
+#if JIT_SPARSE
+static u32 cache_free;	/* the room for new blocks ends here, see make_room */
+static int cache_wrapped;
+#else
+#define cache_free ((u32)jit_cache + JIT_CACHE_SIZE)
+#define cache_wrapped 0
+#endif
 static int cache_old;	/* the instruction cache may hold code from before a flush */
 #ifndef JIT_PAD
 #define JIT_PAD 0	/* bytes, a multiple of 8. Benchmarks vary it, since it decides what shares cache lines. */
@@ -74,14 +99,14 @@ u8 code_map[RAM_BANKS][0x400];
 /* There is no room for two more bits per byte, and only a few bytes need them: a hash table of
  * address * 2 + 2, + 1 if changed again */
 #define MARKS 1024
-static u32 marks[MARKS];
+#define marks ((u32*)LOW_JIT_MARKS)
 static int marks_used;
 
 /* After a load or if there are many. Otherwise they outlast a flush, or the guest
  * would have to change each byte twice again, and that drops its bank. */
 static void clear_marks(void)
 {
-  memset32(marks, 0, sizeof(marks));
+  memset32(marks, 0, MARKS * 4);
   marks_used = 0;
 }
 
@@ -91,6 +116,16 @@ static u32 *mark_of(int bank, int ofs)
   while(marks[i] && (marks[i] & ~1) != key) i = (i + 1) % MARKS;
   return &marks[i];
 }
+
+static void set_mark(int bank, int ofs)
+{
+  u32 *mark = mark_of(bank, ofs);
+  if(*mark) *mark |= 1;
+  else if(marks_used < MARKS * 3 / 4) {
+    *mark = ((bank - RAM_FIRST) << 13 | ofs) * 2 + 2;
+    ++marks_used;
+  }
+}
 #else
 static u8 hit_map[RAM_BANKS][0x400], patch_map[RAM_BANKS][0x400];
 #endif
@@ -99,6 +134,19 @@ static u8 hit_map[RAM_BANKS][0x400], patch_map[RAM_BANKS][0x400];
 #define IS_RAM(bank) 0
 #endif
 u8 bank_protected[256];
+#define WORK_CODE (PCE_CD_MEMORY == 2)	/* see jit_changed */
+#ifndef NO_WORK
+#define NO_WORK 0	/* for tests: leave it to the interpreter */
+#endif
+
+#if PCE_CD_MEMORY
+/* One bit per 32 bytes of CD RAM: blocks that start elsewhere depend on them, see drop_blocks. */
+#define FAR_MAP ((u8*)LOW_JIT_FAR)
+static void depends_far(int bank, int from, int to)
+{
+  for(int i = from >> 5; i <= to >> 5 && i < 0x100; ++i) FAR_MAP[(bank - RAM_FIRST) * 32 + (i >> 3)] |= 1 << (i & 7);
+}
+#endif
 
 static void clear_icache(void)
 {
@@ -154,8 +202,8 @@ static int layout(void)
 static void update_table(int i)
 {
   int bank = g_mprmap_val[i], n = JIDX[bank*8 + i];
-  if(!mode_ok || bank >= 0xF7) JTAB[i] = 0;
-  else JTAB[i] = n ? (u32)jit_tables[n-1] - i*0x4000 : 2;
+  if(!mode_ok || (bank >= 0xF7 && !(WORK_CODE && !NO_WORK && i == 1))) JTAB[i] = 0;	/* page 1 is F8 then */
+  else JTAB[i] = n ? TABLE_BASE(n - 1, i) : 2;
 }
 
 /* Point the lookup at the tables of the mapped banks, if code may run. */
@@ -166,6 +214,17 @@ static void update_tables(void)
 }
 
 static void jit_flush(void);
+
+/* Forget all entries of table t, which belongs to this page. */
+static void clear_table(int t, int page)
+{
+#if JIT_SPARSE
+  for(int i = 0; i < JIT_CHUNKS; ++i) if(chunk_of[i] == t + 1) chunk_of[i] = 0;
+  for(int i = 0; i < 8; ++i) SPARSE[t][i] = (u32)jit_no_chunk - (page * 8 + i) * CHUNK * 2;
+#else
+  memset32(jit_tables[t], 0, 0x4000);
+#endif
+}
 
 /* After an MPR or the CPU speed changed (page < 0). */
 void jit_update(int page)
@@ -183,8 +242,15 @@ static void jit_flush(void)
 {
   memset32((void*)LOW_JIT_IDX, 0, LOW_JIT_IDX_SIZE);
   tables_used = 0;
+#if JIT_SPARSE
+  memset32(chunk_of, 0, sizeof(chunk_of));
+#endif
   line_handlers = 0;
   cache_pos = jit_cache + JIT_PAD / 2;
+#if JIT_SPARSE
+  cache_free = (u32)jit_cache + JIT_CACHE_SIZE;
+  cache_wrapped = 0;
+#endif
   cache_old = 1;
   ++jit_generation;
   for(int b = 0; b < 256; ++b) if(bank_protected[b]) {
@@ -196,6 +262,7 @@ static void jit_flush(void)
   }
 #if PCE_CD_MEMORY
   memset32(code_map, 0, sizeof(code_map));
+  memset32(FAR_MAP, 0, LOW_JIT_FAR_SIZE);
 #if PCE_CD_MEMORY == 2
   if(marks_used > MARKS / 2) clear_marks();
 #else
@@ -228,7 +295,7 @@ void jit_poll(void)
    * it does not happen later in the game. */
   if(jit_loaded) {
     jit_loaded = 0;
-    if((u32)cache_pos - (u32)jit_cache > JIT_CACHE_SIZE / 2) {
+    if(cache_wrapped || (u32)cache_pos - (u32)jit_cache > JIT_CACHE_SIZE / 2) {
 #if PCE_CD_MEMORY == 2
       clear_marks();
 #endif
@@ -255,39 +322,52 @@ void jit_reset(void)
   update_tables();
 }
 
+#if PCE_CD_MEMORY
+static int drop_blocks(int bank, int ofs);
+#endif
+
 /* Store to a bank with translated code in it. */
 void jit_store(u16 adr, u8 val)
 {
   int bank = g_mprmap_val[adr >> 13], ofs = adr & 0x1FFF;
-  g_hwmap[bank][ofs] = val;
+  /* Nothing changes. Sapphire mostly sets up its code with the values that it has already. */
+  u8 old = g_hwmap[bank][ofs];
+  if(old == val) return;
 #if PCE_CD_MEMORY
   u8 *map = code_map[bank - RAM_FIRST];
-  if(!(map[ofs >> 3] & (1 << (ofs & 7)))) return;
-#if PCE_CD_MEMORY == 2
-  u32 *mark = mark_of(bank, ofs);
-  if(*mark) *mark |= 1;
-  else if(marks_used < MARKS * 3 / 4) {
-    *mark = ((bank - RAM_FIRST) << 13 | ofs) * 2 + 2;
-    ++marks_used;
+  if(!(map[ofs >> 3] & (1 << (ofs & 7)))) {
+    g_hwmap[bank][ofs] = val;
+    return;
   }
+#if PCE_CD_MEMORY == 2
+  set_mark(bank, ofs);
 #else
   u8 *hit = &hit_map[bank - RAM_FIRST][ofs >> 3], bit = 1 << (ofs & 7);
   if(*hit & bit) patch_map[bank - RAM_FIRST][ofs >> 3] |= bit;
   *hit |= bit;
 #endif
+  ++jit_generation;
+  int few = drop_blocks(bank, ofs);	/* looks at the old code */
+  g_hwmap[bank][ofs] = val;
+  if(few) {
+    map[ofs >> 3] &= ~(1 << (ofs & 7));
+    return;
+  }
   /* Forget the whole bank. Its code stays in the cache until the next
    * flush, but no lookup or link outside the bank leads there. */
-  ++jit_generation;
   memset32(map, 0, 0x400);
+  memset32(FAR_MAP + (bank - RAM_FIRST) * 32, 0, 32);
   bank_protected[bank] = 0;
   for(int i = 0; i < 8; ++i) {
     int n = JIDX[bank*8 + i];
-    if(n) memset32(jit_tables[n-1], 0, 0x4000);
+    if(n) clear_table(n - 1, i);
     if(g_mprmap_val[i] == bank) {
       g_mpr_write[i] = g_hw_write[bank];
       update_page(i);
     }
   }
+#else
+  g_hwmap[bank][ofs] = val;
 #endif
 }
 
@@ -544,6 +624,11 @@ static u16 block_pc;
 static u16 *block_host;
 static int block_page, block_bank, block_ram, block_cost, ram_exists;
 static u8 *block_code;	/* host address of the bank being translated */
+#if WORK_CODE
+static int block_work;	/* it is work RAM */
+#else
+#define block_work 0
+#endif
 
 /* Do the host flags still hold what they did at from? Only looks at the code
  * emitted since when somebody asks. */
@@ -608,6 +693,7 @@ static void bcc_to(u16 *site, int cc, u16 *to)
   *site = 0x8000 | (cc << 9) | ((u32)((to - site) * 2) & 0x1FE);
 }
 
+extern void rt_same(void), rt_card_words(void);
 extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt_cli(void),
   rt_tam(void), rt_push16(void), rt_rts(void), rt_php(void), rt_ld(void), rt_st(void),
   rt_stx(void), rt_jmpi(void), rt_idle(void), rt_idle_n(void), rt_idle_c(void), rt_idle_call(void),
@@ -718,7 +804,7 @@ static int linkable(int page)
 static int entry_of(u16 pc)
 {
   int page = pc >> 13;
-  return linkable(page) && JTAB[page] > 2 ? *(s16*)(JTAB[page] + pc * 2) : 0;
+  return linkable(page) && JTAB[page] > 2 ? *entry_at(JTAB[page], pc) : 0;
 }
 
 /* New code comes in bursts, for example the first time a game shows an enemy, and a
@@ -739,7 +825,7 @@ static void comes(u16 pc)
 {
   int page = pc >> 13, bank = banks[page];
   if(page < 2 || bank >= 0xF7) return;
-  int n = JIDX[bank * 8 + page], e = n ? jit_tables[n - 1][pc & 0x1FFF] : 0;
+  int n = JIDX[bank * 8 + page], e = n ? *entry_at(TABLE_BASE(n - 1, page), pc) : 0;
   if(e > 0 || e == -9) return;
   Coming *c = &coming[coming_in % JIT_AHEAD];
   c->pc = pc;
@@ -758,6 +844,16 @@ static void banks_after(const Ins *i)
 #define banks_after(i)
 #endif
 
+/* May the code being emitted jump straight to entry e? Not if that is dropped earlier. */
+static int lasts(int e)
+{
+#if JIT_SPARSE
+  return e > 0 && !(((u32)e * 8 ^ ((u32)out - (u32)jit_cache)) >> JIT_PART);
+#else
+  return e > 0;
+#endif
+}
+
 /* Leave to guest address pc with canonical flags. */
 static void leave(u16 pc, int refund)
 {
@@ -769,7 +865,7 @@ static void leave(u16 pc, int refund)
     return;
   }
   int e = entry_of(pc);
-  if(e > 0) jump(JR, jit_cache + e * 4);
+  if(lasts(e)) jump(JR, jit_cache + e * 4);
   else {
     jump(JAL, rt_exit);
     put16(pc);
@@ -1839,6 +1935,35 @@ static int hold_low(const Ins *i, int n)
   return 0;
 }
 
+/* LDA $1A00 / STA $0002 / LDA $1A00 / STA $0003, once or more. Sapphire copies the patterns
+ * of its large sprites like that. */
+static int card_words(const Ins *i, int n)
+{
+#if PCE_CD_MEMORY == 2
+  int k = 0;
+  if(i->mode != AB || !is_io(i->arg) || (i->arg & 0x1F8E) != 0x1A00) return 0;
+  for(const Ins *j = i; j-- > ins;) if(j->kind == ST0) {
+    if(j->arg != 2) return 0;	/* see vdc_late */
+    break;
+  }
+  for(; k + 3 <= n; k += 4) {
+    const Ins *w = i + k;
+    if(w[0].kind != LDA || w[0].mode != AB || w[0].arg != i->arg || w[1].kind != STA || w[2].kind != LDA || w[2].mode != AB
+       || w[2].arg != i->arg || w[3].kind != STA || w[1].mode != AB || w[3].mode != AB || !is_io(w[1].arg) || !is_io(w[3].arg)
+       || (w[1].arg & 0x1C03) != 2 || (w[3].arg & 0x1C03) != 3 || (k && w->label) || !unbroken(w, 4)) break;
+  }
+  if(!k) return 0;
+  jump(JAL, rt_card_words);
+  put16(i->arg & 0x3FF);
+  put16(k / 4);
+  mov(10, A);
+  set_a(0);
+  return k - 1;
+#else
+  return 0;
+#endif
+}
+
 /* Emit a pair that starts here. Returns how many more instructions it took. */
 static int emit_pair(const Ins *i, int n)
 {
@@ -1849,7 +1974,7 @@ static int emit_pair(const Ins *i, int n)
   if(hoisted) return 0;
   switch(i->kind) {
   case LDA:
-    if((k = pair_add(i, n)) || (k = table_diff(i, n))) return k;
+    if((k = pair_add(i, n)) || (k = table_diff(i, n)) || (k = card_words(i, n))) return k;
     return pair_move(i, n);
   case ASL: case ROL: case LSR: case ROR: return pair_shift(i, n);
   case STZ: {
@@ -2093,7 +2218,7 @@ static int emit(const Ins *i, int n)
 static int patched(int ofs)
 {
 #if PCE_CD_MEMORY == 2
-  if(block_ram) return *mark_of(block_bank, ofs) & 1;
+  if(block_ram || block_work) return *mark_of(block_bank, ofs) & 1;
 #elif PCE_CD_MEMORY
   if(block_ram) return patch_map[block_bank - RAM_FIRST][ofs >> 3] >> (ofs & 7) & 1;
 #endif
@@ -2162,13 +2287,17 @@ static int tam_inside(const Ins *i)
 /* Which flags may the code at pc need, and does it need A? It is reached from
  * the block being translated. Interrupts save and restore all of them, so what
  * gets overwritten first can be wrong. */
+static u16 block_end;	/* guest address after the block */
 static int needed_at(u16 pc)
 {
 #if JIT_EXIT_FLAGS
   const int page = pc >> 13, in_ram = page == block_page && block_ram;
-  if(!linkable(page)) return F_LIVE;
+  if(!linkable(page) || (block_work && page == block_page)) return F_LIVE;
   const u8 *code = page == block_page ? block_code : g_hwmap[fixed_bank];
   int need = 0, open = F_LIVE, ofs = pc & 0x1FFF;
+#if PCE_CD_MEMORY
+  const int far = pc < block_pc || pc > block_end;
+#endif
   /* In RAM, everything looked at has to stay as it is. */
   for(int count = in_ram ? 6 : LOOK_AHEAD; count > 0; --count) {
     if(ofs >= 0x1FF8) break;
@@ -2178,7 +2307,10 @@ static int needed_at(u16 pc)
     if(cls & OP_ENDS && !is_branch(kind) && kind != TAM) break;
 #if PCE_CD_MEMORY
     /* A change to this instruction has to drop the block. */
-    if(in_ram) code_map[block_bank - RAM_FIRST][ofs >> 3] |= 1 << (ofs & 7);
+    if(in_ram) {
+      code_map[block_bank - RAM_FIRST][ofs >> 3] |= 1 << (ofs & 7);
+      if(far) depends_far(block_bank, ofs, ofs);
+    }
 #endif
     need |= flags & open;
     open &= ~(flags >> 4) & ~flags;
@@ -2219,6 +2351,7 @@ static int leaf(u16 pc, int *count)
 #if NO_LEAF
   return 0;
 #endif
+  if(block_work) return 0;
   for(int n = 1; n < MAXINS - 1 && ofs < 0x1FF8; ++n) {
     const u8 *b = block_code + ofs;
     int cls = op_class[*b], kind = optab[*b][0], len = cls & OP_LEN;
@@ -2256,6 +2389,28 @@ static Ins *before_diff(Ins *i)
   return i;
 }
 
+/* May this instruction change work RAM in the 256 bytes from offset ofs on, the code after
+ * it? Then the block ends here and the next one compares its code. This does not cover
+ * a second page with work RAM. */
+static int hits_next(const Ins *i, int ofs)
+{
+  int k = i->kind, a = i->arg, len = 1;
+  if(i->mode == BLK) {
+    a = i->target;
+    len = i->imm;
+  } else if(!(k == STA || k == STX || k == STY || k == STZ || k == TSB || k == TRB || (k >= ASL && k <= INC && i->mode != IMP)))
+    return 0;
+  switch(i->mode) {
+  case ZP: case ZPX: case ZPY: return 0;
+  case ABX: case ABY: len = 256;
+  case AB: case BLK:
+    if(is_io(a) || !work_ram(a)) return 0;
+    a &= 0x1FFF;
+    return a + len > ofs && a < ofs + 256;
+  }
+  return 1;
+}
+
 static int loop_calls(const Ins *i);
 static int calls;	/* the last instruction repeats a loop with calls, see jit_idle_call */
 
@@ -2263,7 +2418,7 @@ static int decode(u16 pc, int *end)
 {
   Ins *i = ins, *const stop = ins + MAXINS;
   const u8 *const code = block_code;
-  const int in_ram = block_ram;
+  const int in_ram = block_ram || block_work;
   int cyc = 0, ofs = pc & 0x1FFF;
   Ins *call = NULL, *plain = NULL;	/* the call being inlined, one that cannot be */
   *end = END_FALL;
@@ -2362,6 +2517,10 @@ undo:   /* Not this subroutine, then. Start over at the call. */
         break;
       }
     }
+    if(block_work && hits_next(i, ofs)) {
+      ++i;
+      break;
+    }
   }
   if(*end == END_FALL && i[-1].kind != RET) {
     Ins *cut = before_diff(i);
@@ -2377,6 +2536,7 @@ undo:   /* Not this subroutine, then. Start over at the call. */
   i->label = 0;
   /* Go back once for the flags that are needed later and local branches. */
   int live = F_LIVE, n = i - ins;
+  block_end = pc;
   calls = 0;
   if(n) {
     const Ins *l = i - 1;
@@ -2435,7 +2595,7 @@ static int loop_calls(const Ins *i)
   return 0;
 #endif
   u16 pc = i->target;
-  if(pc >> 13 != block_page || i->pc < pc || i->pc - pc > 64) return 0;
+  if(block_work || pc >> 13 != block_page || i->pc < pc || i->pc - pc > 64) return 0;
   while(pc < i->pc) {
     int op = block_code[pc & 0x1FFF];
     if(op == 0x20 || op == 0x44) return 1;
@@ -2492,6 +2652,7 @@ static int lz_at(u16 pc)
     if(b[i] != want || patched(ofs + i)) return 0;
   }
   /* A change to any of it has to drop the block. */
+  depends_far(block_bank, ofs, ofs + sizeof(lz_code) - 1);
   for(int i = ofs; i < ofs + (int)sizeof(lz_code); ++i)
     if(i != ofs + LZ_BYTE) code_map[block_bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
   return copy + 1;
@@ -2535,8 +2696,10 @@ static int words_at(u16 pc)
   for(int i = 0; i < (int)sizeof(code); i += op_class[code[i]] & OP_LEN)
     if(i != 32) cost -= cpu_tbl_base[code[i]] >> 24;
   /* A change to any of it has to drop the block. */
-  if(block_ram) for(int i = ofs; i < ofs + (int)sizeof(code); ++i)
-    code_map[block_bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
+  if(block_ram) {
+    depends_far(block_bank, ofs, ofs + sizeof(code) - 1);
+    for(int i = ofs; i < ofs + (int)sizeof(code); ++i) code_map[block_bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
+  }
   kernel_data[0] = p | d << 8;
   kernel_data[1] = cost + 2;	/* and so is the one over the INC */
   return 1;
@@ -2640,6 +2803,8 @@ static int lines_at(u16 pc)
   /* A change to any of it has to drop the block. */
   if(block_ram) {
     u8 *map = code_map[block_bank - RAM_FIRST];
+    depends_far(block_bank, ofs, ofs + HEAD - 1);
+    depends_far(block_bank, far, far + sizeof(lines_code) / 2 - 1);
     for(int i = ofs; i < ofs + HEAD; ++i) map[i >> 3] |= 1 << (i & 7);
     for(int i = far; i < far + (int)(sizeof(lines_code) / 2); ++i) map[i >> 3] |= 1 << (i & 7);
   }
@@ -2703,6 +2868,73 @@ static void kernel_at(int n)
 #endif
 }
 
+#if WORK_CODE
+/* Compare the code with what it was, except for operands that are read when they are
+ * needed. Data for rt_same, all aligned: PC, 0, then runs of address, count and words, or
+ * address, -1, word and mask, then 0 as the address. */
+static void put32(u32 w)
+{
+  put16(w);
+  put16(w >> 16);
+}
+
+static void emit_same(int n)
+{
+  int from = block_pc & 0x1FFF, end = from + (u16)(ins[n].pc - block_pc);
+  u16 *count = NULL;
+  jump(JAL, rt_same);
+  put32(block_pc);
+  for(int a = from & ~3; a < end; a += 4) {
+    u32 mask = 0, word = *(u32*)(block_code + a);
+    for(int i = 0; i < 4; ++i) if(a + i >= from && a + i < end && !patched(a + i)) mask |= 0xFFu << i * 8;
+    if(!mask) count = NULL;
+    else if(mask != ~0u) {
+      put32(0xFFFF0000 | 0x2000 | a);
+      put32(word & mask);
+      put32(mask);
+      count = NULL;
+    } else {
+      if(!count) {
+        put32(0x2000 | a);
+        count = out - 1;
+      }
+      ++*count;
+      put32(word);
+    }
+  }
+  put32(0);
+}
+
+/* rt_same found other code: drop the block at pc, which starts at head. If only a few bytes
+ * differ and did so before, the guest keeps changing them, see patched. */
+void jit_changed(u16 pc, u16 *head)
+{
+  int n = JIDX[0xF8 * 8 + 1], few = 0;
+  if(n) {
+    s16 *e = entry_at(TABLE_BASE(n - 1, 1), pc);
+    if(*e > 0 && jit_cache + *e * 4 == head) *e = 0;
+  }
+  for(int mark = 0; mark < 2; ++mark) {
+    const u32 *d = (u32*)head + 2;
+    while(*d) {
+      const u8 *at = (u8*)(*d & 0xFFFF);
+      int words = (s32)*d++ >> 16, part = words < 0;
+      u32 mask = part ? d[1] : ~0u;
+      for(int i = 0; i < (part ? 4 : words * 4); ++i) if(mask >> (i & 3) * 8 & 0xFF && ((u8*)d)[i] != at[i]) {
+        if(!mark) ++few;
+        else if(few <= 4) set_mark(0xF8, (u32)(at + i) & 0x1FFF);
+      }
+      d += part ? 2 : words;
+    }
+  }
+  /* Others may jump here. */
+  out = head;
+  clear_icache_at((u32)head);
+  jump(JAL, rt_exit);
+  put16(pc);
+}
+#endif
+
 static void emit_block(int n, int end)
 {
   Ins *last = &ins[n - 1];
@@ -2726,6 +2958,9 @@ static void emit_block(int n, int end)
     put16(kernel_data[0]);
     put16(kernel_data[1]);
   }
+#if WORK_CODE
+  if(block_work) emit_same(n);
+#endif
   jump(JAL, rt_bail);
   put16(block_pc);
   put16(block_cost);
@@ -2776,7 +3011,7 @@ static void emit_block(int n, int end)
       if(idle || calls) canon(F_LIVE);
       else canon_branch(i, i->kind == BBR || i->kind == BBS ? 0 : i->flags & F_ALL);
       int cc = condition(i), e = entry_of(i->target);
-      u16 *to = e > 0 ? jit_cache + e * 4 : NULL;
+      u16 *to = lasts(e) ? jit_cache + e * 4 : NULL;
       if(idle) branch_stub(cc, ST_IDLE, i->pc, i->target, 0);
       else if(calls) branch_stub(cc, ST_CALLS, i->target, 0, 0);
       else if(to && out - to < 126 && to - out < 126) {
@@ -2897,10 +3132,58 @@ static void mark_next(u16 pc)
   len = (op & 0x1F) == 0x13 && op >= 0x73 && op != 0x83 && op != 0x93 && op != 0xA3 && op != 0xB3 ? 7
     : op == 0x73 ? 7 : modelen[optab[op][1]];
   if((pc & 0x1FFF) + len >= 0x2000) return;
-  s16 *e = (s16*)(JTAB[block_page] + (pc + len) * 2);
-  if(*e <= 0 && *e != -9) *e = -8;
+  s16 *e = entry_at(JTAB[block_page], pc + len);
+  if(!NO_CHUNK(e) && *e <= 0 && *e != -9) *e = -8;
   comes(pc + len);
 }
+
+#if PCE_CD_MEMORY
+/* The guest changes a byte that was translated. Drop the blocks that depend on it: their
+ * first instruction becomes an unlinked exit to the same address, for those that jump
+ * there. Returns 0 if the whole bank has to go, since others may depend on it as
+ * well, or because the guest seems to load something. */
+#ifndef DROPS_PER_FRAME
+#define DROPS_PER_FRAME 8
+#endif
+static int drop_blocks(int bank, int ofs)
+{
+  static u32 frame;
+  static int left;
+  if(frame != g_cpu.frames) {
+    frame = g_cpu.frames;
+    left = DROPS_PER_FRAME;
+  }
+  if(!left || FAR_MAP[(bank - RAM_FIRST) * 32 + (ofs >> 8)] >> (ofs >> 5 & 7) & 1) return 0;
+  --left;
+  const u8 *code = g_hwmap[bank];
+  const int reach = MAXINS + LOOK_AHEAD;	/* instructions, see decode and needed_at */
+  for(int page = 0; page < 8; ++page) {
+    int n = JIDX[bank * 8 + page];
+    if(!n) continue;
+    const u32 tab = TABLE_BASE(n - 1, page);
+    for(int from = ofs > reach * 7 ? ofs - reach * 7 : 0; from <= ofs; ++from) {
+      s16 *entry = entry_at(tab, page << 13 | from);
+      int e = *entry, at = from;
+      if(!e) continue;
+      for(int k = 0; k < reach && at <= ofs; ++k) {
+        int op = code[at], kind = optab[op][0];
+        at += op_class[op] & OP_LEN;
+        if(kind == BRA || kind == JMP || kind == JMI || kind == RTS || kind == RTI) break;
+      }
+      if(at <= ofs) continue;	/* it ends before */
+      *entry = 0;
+      if(e <= 0) continue;
+      u16 *keep = out;
+      out = jit_cache + e * 4;
+      clear_icache_at((u32)out);
+      jump(JAL, rt_exit);
+      put16(page << 13 | from);
+      out = keep;
+    }
+  }
+  return 1;
+}
+#endif
 
 static u32 __attribute__((noinline)) translate(u16 pc, u32 tab);
 #if JIT_AHEAD
@@ -2912,28 +3195,87 @@ u32 jit_translate(u16 pc)
 {
   u32 tab = JTAB[pc >> 13];
   if(!budget && budget_frame == g_cpu.frames && tab > 2) {
-    int e = *(s16*)(tab + pc * 2);
+    int e = *entry_at(tab, pc);
     return e > 0 ? (u32)(jit_cache + e * 4) : 0;
   }
   return translate(pc, tab);
 }
 
-#if PCE_CD_MEMORY == 2
-/* Fewer tables fit beside the Arcade Card, and Sapphire uses code in ten banks at a time. Take the
- * oldest table of a bank that is not mapped. Its code stays in the cache until the next
- * flush, as in jit_store. Others only link to page 7. */
-static int reuse_table(void)
+#if JIT_SPARSE
+/* Free the oldest table of a bank that is not mapped. Its code stays in the cache until
+ * the next flush, as in jit_store. Others only link to page 7. Returns 0 if there is none. */
+static int free_table(void)
 {
   static int next;
   for(int i = 0; i < JIT_TABLES; ++i) {
     int t = next++ % JIT_TABLES, key = table_key[t];
-    if(g_mprmap_val[key & 7] == key >> 3 || (key & 7) == 7) continue;
+    if(JIDX[key] != t + 1 || g_mprmap_val[key & 7] == key >> 3 || (key & 7) == 7) continue;
     JIDX[key] = 0;
+    clear_table(t, key & 7);
     ++jit_generation;
-    return t;
+    return 1;
   }
+  return 0;
+}
+
+static int new_table(void)
+{
+  if(tables_used < JIT_TABLES) return tables_used++;
+  do {
+    for(int t = 0; t < JIT_TABLES; ++t) if(JIDX[table_key[t]] != t + 1) return t;
+  } while(free_table());
   jit_flush();
   return tables_used++;
+}
+
+/* Make room for the entries around pc in table t, which is mapped, and count the first
+ * visit. If it takes a flush, that has to wait for the next one. */
+static void new_chunk(int t, u16 pc)
+{
+  do {
+    for(int i = 0; i < JIT_CHUNKS; ++i) if(!chunk_of[i]) {
+      memset32(chunks[i], 0, sizeof(chunks[i]));
+      chunk_of[i] = t + 1;
+      SPARSE[t][pc >> 10 & 7] = (u32)chunks[i] - (pc >> 10) * CHUNK * 2;
+      chunks[i][pc % CHUNK] = -10;
+      return;
+    }
+  } while(free_table());
+  jit_flush();
+}
+#endif
+
+#if JIT_SPARSE
+/* The cache is a ring of parts. Drop the blocks that start in the next one, the oldest, so
+ * that Sapphire does not have to wait for all of its code at once. A block only jumps
+ * straight to others that are dropped with it or later, see lasts and _rt_exit. */
+static void make_room(void)
+{
+  if((u32)cache_pos > (u32)jit_cache + JIT_CACHE_SIZE - 0x1000) {
+    cache_pos = jit_cache + JIT_PAD / 2;
+    cache_free = (u32)jit_cache;
+    cache_wrapped = 1;
+  }
+  int first = (cache_free - (u32)jit_cache) / 8;
+  while((u32)cache_pos > cache_free - 0x1000) cache_free += 1 << JIT_PART;
+  if(cache_free > (u32)jit_cache + JIT_CACHE_SIZE) cache_free = (u32)jit_cache + JIT_CACHE_SIZE;
+  const u32 count = (cache_free - (u32)jit_cache) / 8 - first;
+  for(int i = 0; i < JIT_CHUNKS; ++i) if(chunk_of[i]) {
+    int used = 0;
+    for(s16 *e = chunks[i]; e < chunks[i] + CHUNK; e += 2) if(*(u32*)e) {	/* few are */
+      for(int k = 0; k < 2; ++k) if(e[k] > 0) {
+        if((u32)(e[k] - first) < count) e[k] = 0;
+        else used = 1;
+      }
+    }
+    if(used) continue;
+    int t = chunk_of[i] - 1;
+    for(int k = (table_key[t] & 7) * 8, end = k + 8; k < end; ++k)
+      if(SPARSE[t][k & 7] == (u32)chunks[i] - k * CHUNK * 2) SPARSE[t][k & 7] = (u32)jit_no_chunk - k * CHUNK * 2;
+    chunk_of[i] = 0;
+  }
+  cache_old = 1;
+  ++jit_generation;
 }
 #endif
 
@@ -2944,19 +3286,29 @@ static u32 translate(u16 pc, u32 tab)
   if(tab == 2) {
     /* First visit to this bank: only count. */
 #if PCE_CD_MEMORY == 2
-    int t = tables_used == JIT_TABLES ? reuse_table() : tables_used++;
+    int t = new_table();
 #else
     if(tables_used == JIT_TABLES) jit_flush();
     int t = tables_used++;
 #endif
-    memset32(jit_tables[t], 0, 0x4000);
+    clear_table(t, page);
     table_key[t] = bank * 8 + page;
     JIDX[bank * 8 + page] = t + 1;
-    JTAB[page] = (u32)jit_tables[t] - page * 0x4000;
-    jit_tables[t][pc & 0x1FFF] = -10;
+    JTAB[page] = TABLE_BASE(t, page);
+#if JIT_SPARSE
+    new_chunk(t, pc);
+#else
+    *entry_at(JTAB[page], pc) = -10;
+#endif
     return 0;
   }
-  s16 *e = (s16*)(tab + pc * 2);
+  s16 *e = entry_at(tab, pc);
+#if JIT_SPARSE
+  if(NO_CHUNK(e)) {
+    new_chunk(JIDX[bank * 8 + page] - 1, pc);
+    return 0;
+  }
+#endif
   if(*e > 0) return (u32)(jit_cache + *e * 4);
   if(budget_frame != g_cpu.frames) {
     budget_frame = g_cpu.frames;
@@ -2973,9 +3325,20 @@ static u32 translate(u16 pc, u32 tab)
     return 0;
   }
 #endif
+#if WORK_CODE
+  block_work = page == 1;
+  if(block_work && (pc & 0x1FFF) < 0x200) {	/* zero page and stack */
+    *e = -9;
+    return 0;
+  }
+#endif
   /* The largest block fits in 4 KiB. */
-  if((u32)cache_pos > (u32)jit_cache + JIT_CACHE_SIZE - 0x1000) {
+  if((u32)cache_pos > cache_free - 0x1000) {
+#if JIT_SPARSE
+    make_room();
+#else
     jit_flush();
+#endif
     return 0;
   }
 
@@ -2999,15 +3362,16 @@ static u32 translate(u16 pc, u32 tab)
   }
   out = cache_pos;
   if(fixed_bank == -1 && !IS_RAM(g_mprmap_val[7])) fixed_bank = g_mprmap_val[7];
-  lz = lz_at(pc);
-  kernel_at(n);
-  const int entry = lz || kernel ? 0 : 4;	/* after the call to rt_bail */
+  lz = block_work ? 0 : lz_at(pc);
+  if(block_work) kernel = NULL;
+  else kernel_at(n);
+  const int entry = lz || kernel || block_work ? 0 : 4;	/* after the call to rt_bail */
   *e = (out + entry - jit_cache) / 4;
   emit_block(n, end);
   if(copies_to_vdc(n)) {
     u32 size = (u32)out - (u32)cache_pos;
     u32 at = clear_of_hot((u32)cache_pos, size);
-    if(at != (u32)cache_pos && at + size < (u32)jit_cache + JIT_CACHE_SIZE) {
+    if(at != (u32)cache_pos && at + size < cache_free) {
       out = cache_pos = (u16*)at;
       start = at;
       *e = (out + entry - jit_cache) / 4;
@@ -3027,9 +3391,11 @@ static u32 translate(u16 pc, u32 tab)
     if(to < from) to = 0x2000;
     for(int i = from; i < to && i < 0x2000; ++i)
       if(!patched(i)) code_map[bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
-    for(const Ins *c = ins; c < ins + n; ++c) if(c->kind == CALL)
+    for(const Ins *c = ins; c < ins + n; ++c) if(c->kind == CALL) {
+      depends_far(bank, c->target & 0x1FFF, c[c->imm].pc & 0x1FFF);
       for(int i = c->target & 0x1FFF, to = c[c->imm].pc & 0x1FFF; i <= to; ++i)
         if(!patched(i)) code_map[bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
+    }
     if(!bank_protected[bank]) {
       bank_protected[bank] = 1;
       for(int i = 0; i < 8; ++i) if(g_mprmap_val[i] == bank) update_page(i);
