@@ -1260,7 +1260,7 @@ _cpu_tbl_base:
 	.long	cpuop_sbc_aby + (-5 << 24) /* F9 */
 	.long	cpuop_plx + (-4 << 24) /* FA */
 	.long	cpuop_BAD + (-2 << 24) /* FB */
-#if BIOS_HLE
+#if CD_GAMES
 	.long	cpuop_bios + (-2 << 24) /* FC */
 #else
 	.long	cpuop_BAD + (-2 << 24) /* FC */

@@ -9,7 +9,7 @@
 #include "top.h"
 #include "cdmem.h"
 
-#if BIOS_HLE || defined(PSG_TEST)
+#if CD_GAMES || defined(PSG_TEST)
 #include "bios/psgdata.h"
 
 #define Z(a) g_cpuram[a]

@@ -96,31 +96,25 @@ translated code, so games run at the same speed with both.
 Assembly functions that return `u8` or `u16` to C must clear the upper bits for
 clang, or be called through a wrapper as in `mem.h`.
 ld.lld warns about the alignment of `.bss`, which has no effect.
-CD games need no System Card, see below. If there is a raw 256 KiB `syscard3.pce`
-at the project root, it is embedded and serves the calls that the native
-BIOS lacks. ROMs stay local and are ignored by Git. The PC-FX boot executable
-embeds the HuCard and the card, so both are in RAM before the swap.
+CD games need no System Card, and there is no support for one, see below. ROMs stay local and
+are ignored by Git. The PC-FX boot executable embeds the HuCard, so it is in RAM before the swap.
 
 | Command | Boot options |
 | --- | --- |
 | `make cd` | CD-ROM² and Super CD-ROM², plus HuCard if `src/rom/shanghai.pce` exists |
 | `make cd HUCARD=game.pce` | Include a headerless HuCard of your choice |
 | `make cd HUCARD=` | Show only CD-ROM² |
-| `make cd SYSCARD=` | Leave the System Card out even if there is one |
-| `make cd BIOS=card` | Run the CD BIOS of the System Card, which is required then |
 | `make cd CD_MEMORY=2` | The same with the Arcade Card. Its games need this one, others run better without it |
-| `make cd CD_MEMORY=0 HUCARD=game.pce` | Boot the HuCard directly without a System Card |
+| `make cd CD_MEMORY=0 HUCARD=game.pce` | Only HuCards: start it directly |
 
 Boot `fxeng_cd.cue`. Use Up or Down and button I. At the swap prompt,
 replace the boot disc with a PC Engine game disc without resetting.
-Press I after closing the drive, or II to go back. The game starts at once. With
-`BIOS=card`, press RUN at the System Card title.
+Press I after closing the drive, or II to go back. The game starts at once.
 
 ### The native CD BIOS
 
 `src/bios/bios.c` does the calls of the System Card 3 in C, as well as its interrupt
-handlers and the start of the disc. `BIOS=hle` is the default, except for
-`CPU_CORE=c`. Each entry point in bank 0 is an unused opcode (`FC`), the number of
+handlers and the start of the disc. `CPU_CORE=c` cannot run CD games. Each entry point in bank 0 is an unused opcode (`FC`), the number of
 the call and an RTS. The interpreter passes it to `bios_trap` with the registers of the
 guest in `g_cpu`. The variables stay where the card has them, as games
 use them directly. Reads from the disc and copies to and from ADPCM RAM stop for each
@@ -130,15 +124,17 @@ a fifth of the time that the card takes, plus a frame per access to the drive.
 - Kanji come from the ROM of the PC-FX. Of the 16x16 characters that both have at $8140-$98FF, 76% are the same as
   on the card, the rest and most of the 12x12 ones are drawn a little differently. Codes
   that the PC-FX lacks are blank.
-- These run on the card, and do nothing without one: the PSG driver (`psg_bios`) and
-  `grp_bios`.
-  `bios_missing` counts such calls. Valis made none of them so far.
-- Bank 1 has only the routine at $C950 that prints tiles, since Valis calls it. Other
-  games may use more of the card's insides, and would need the card or an addition.
+- `src/bios/psg.c` is the sound driver (`psg_bios` and `psg_driver`), with all commands of songs. Sapphire and
+  Fray use it for sound effects. Songs choose the default waveforms and envelopes by number, so
+  `psgdata.h` has the tables of the card (1.7 KB).
+- The graphics driver (`grp_bios`) is missing and does nothing. `bios_missing` counts such calls. None of
+  the four games below made any so far.
+- Of the card's insides, there is only the routine at $C950 in bank 1 that prints tiles, since Valis calls it. All
+  other places are an RTS. Other games may need more.
 - There is no title screen, and the CD player and backup RAM menu of the card are missing.
 - Errors of the drive end a call after 8 attempts. The card tries some of them for good.
 
-Only Valis has been tried, up to the first stage and the continue screen.
+Valis, Asuka 120% Maxima, Fray and Sapphire (`CD_MEMORY=2`) have been tried, only their first stages.
 
 A command to the drive may take several seconds because of long seeks. If the
 SCSI bus is still busy after that, `src/io/cdrom.c` resets it. Valis
@@ -151,13 +147,10 @@ survive a power cycle. The guest issues SCSI commands at $1800–$180F.
 READ(6) uses synchronous READ(10) commands via KING KRAM word 0x8000. The
 drive takes about half a second to start, so a command fetches the whole
 request, up to 64 sectors, and that many ahead if it follows on from the
-last one. With `BIOS=card`, the loops of the System Card that copy from the disc to RAM or VRAM and
-between RAM and ADPCM RAM are recognized by their code. `cdrom.c` does as many of
-their iterations at once as fit before the next event. They are still charged
-their time, since games run
-scripts in the VBlank during a load. `-DNO_BULK=1` turns this off. Valis keeps the
-pictures of its cutscenes in ADPCM RAM, and stood still for ten seconds when it
-fetched them a byte at a time. The V810 waits for the drive, so each
+last one. The BIOS copies as many bytes at once as fit before the next event, and charges some
+time for them, since games run scripts in the VBlank during a load. The loop with which games
+fill the Arcade Card is recognized by its code and gets the same treatment (`copy_to_arcade`,
+`-DNO_BULK=1` turns it off). The V810 waits for the drive, so each
 access also takes the guest a frame, and it sees a VBlank like during a real
 seek. Without that Valis could hang with a black screen after START in the
 intro. The drive handles CD audio, TOC and
@@ -184,8 +177,8 @@ metering remain incomplete. The guest runs slower than the drive, so
 audio can finish well before an opening sequence does.
 
 The assembly interpreter services audio between CPU slices.
-The diagnostic profiles `BIOS=card SYSCARD=` with `CD_MEMORY=1` or `CD_MEMORY=2` keep
-the CD RAM mapped for HuCard probes. The link check reserves 16 KiB for the stack within
+`BOOT_HUCARD=1` with `CD_MEMORY=1` or `CD_MEMORY=2` is for tests: it starts the HuCard without a menu and
+with the CD RAM mapped, but leaves out the BIOS. The link check reserves 16 KiB for the stack within
 the 2 MiB RAM budget.
 
 ### Arcade Card
@@ -201,9 +194,7 @@ same ports in banks $40-$43, and the shifter. The memory is in pages of 8 KiB at
 | KRAM page 0, between the menu, the disc buffer and ADPCM | 320 |
 | VRAM of 7up-B, which shows nothing | 128 |
 
-A HuCard still starts from the menu of this build. To make room, the disc buffer has 16 sectors, not 64, only the
-first 32 KiB of a System Card are included (for its sound and graphics drivers, so `BIOS=card` is not possible),
-the translator has a cache of 156 KiB and does without `jit_ahead`, and the bytes that a guest changes in its own
+A HuCard still starts from the menu of this build. To make room, the disc buffer has 16 sectors, not 64, the translator has a cache of 156 KiB and does without `jit_ahead`, and the bytes that a guest changes in its own
 code are in a hash table. The block tables are sparse: 2 KiB for each KiB of the guest with code in it, instead of 16 KiB for
 a bank.
 
@@ -236,16 +227,15 @@ CD images with a generated diagnostic ROM, checks guest RAM signatures
 and checks for a varying audio signal in each profile. The Arcade
 boundary checks call the storage API from the PC-FX side.
 
-Run `python3 tests/cdboot.py` with the local System Card and a
+Run `python3 tests/cdboot.py` with a
 pcfx-headless build supporting `--swap-disc FRAME FILE`. It builds a
 CD-only launcher and a temporary two-track test disc, selects CD,
-swaps before frame 1400 and presses RUN. Its IPL loads nine sectors
-and checks a marker from the last sector, Super RAM, the card ID,
+and swaps before frame 1400. Its IPL loads nine sectors
+and checks a marker from the last sector, Super RAM, the ID of the BIOS,
 backup protection, ADPCM RAM, a direct CD-to-ADPCM transfer and
 playback completion. It checks pitch and duration of a generated tone
 at divisor 3 and reads the marker back after playback. No retail game
-image is needed. This, `tests/cdcopy.py` and `tests/valis.py` run the card's code
-unless called with `--bios hle`.
+image is needed.
 
 Run the host register and converter tests with the headers of libgamefx.
 
@@ -255,8 +245,9 @@ cc -O2 -Wall -Isrc -idirafter "$LIBGAMEFX/include" tests/adpcm.c -o /tmp/adpcm-t
 ```
 
 These cover all rate divisors, length hold and saturation, IRQ flags,
-delayed polls, aligned and unaligned DMA spanning more than 64 KiB and the
-page copy for the System Card.
+delayed polls, and aligned and unaligned DMA spanning more than 64 KiB. `tests/psg.c` is built the same way. It plays
+random songs on the sound driver and compares all writes and variables with a recording of the System Card
+(`tests/psg.inc`). `psg-test 4000 syscard3.pce` runs the driver of a card next to it, and shows the differences.
 
 ## ASM performance and timing checks
 
@@ -290,7 +281,7 @@ supporting `--ram-csv`. The test samples the saved guest PC and the game's
 counter at $22D2 once per PC-FX frame. It times 392 consecutive increments
 from the first observation of 1 in the $4089/$408C wait loop through the
 first observation of 137 after the counter wraps. The script checks
-every transition and excludes the launcher, System Card and initial load.
+every transition and excludes the launcher and initial load.
 
 | Opening measurement | b2cdc17 | Updated ASM |
 | --- | ---: | ---: |
@@ -395,9 +386,8 @@ the reasoning behind the design. What was built differs in a few points:
   it that end before the next event, with the cycles they take on the PC Engine. The
   translated code does the rest. `-DNO_LZ` turns this off, as does the test mode
   without `DET_LOOSE=1`.
-- `kernel_at` does the same for three small loops: the one that prints the menu of
-  the System Card, and two in Valis that cut a shape out of a picture and copy it
-  to VRAM. It also finds the raster interrupt handler of Valis (`lines_at`), which is in 20
+- `kernel_at` does the same for two small loops in Valis, which cut a shape out of a picture and
+  copy it to VRAM. It also finds the raster interrupt handler of Valis (`lines_at`), which is in 20
   programs on the disc with variables at different addresses. `-DNO_KERNELS` turns all of them off.
 - A write to VDC port 2 and one to port 3 soon after become one call.
 - A short subroutine in the same bank becomes part of the block that calls it,
@@ -478,8 +468,8 @@ instruction there also looks for translated code.
 | `tests/unpack.py` | The native decompressor for Valis leaves the same state as the guest code, on random data with interrupts in between |
 | `tests/kernels.py` | The same for the loops in `kernel_at` |
 | `tests/lines.py` | The native raster interrupt handler leaves the same state as the guest code, and the lines it does together show the same picture |
-| `tests/cdcopy.py` | The bulk copies of the System Card's loops move the right data, and take the guest as long as the loops |
-| `tests/bios.py` | About 200 calls leave the same registers, variables, VRAM, colors and ADPCM RAM with the native BIOS as with the System Card. What the card's loops leave behind by chance is listed there and skipped |
+| `tests/cdcopy.py` | The BIOS calls that copy move the right data between the disc, RAM, VRAM and ADPCM RAM |
+| `tests/bios.py` | About 200 calls leave the same registers, variables, VRAM, colors and ADPCM RAM with the native BIOS as the System Card did, of which `tests/bios.json.gz` is a recording. What the card's loops leave behind by chance is listed there and skipped |
 | `tests/arcade.py` | Random use of the ports, registers and shifter of the Arcade Card gives the same as a model, with addresses around the borders between its kinds of memory |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump, with `v810-objdump` |

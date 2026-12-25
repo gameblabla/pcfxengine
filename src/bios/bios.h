@@ -1,15 +1,18 @@
 #ifndef FXENG_BIOS_H_
 #define FXENG_BIOS_H_
 
-#if BIOS_HLE
+#include "cdmem.h"
+
+#if CD_GAMES
 /* An opcode without a function on the HuC6280, which calls bios_trap from bank 0 in
  * CD mode. The number of the call follows. */
 #define BIOS_OPCODE 0xFC
 #define BIOS_CD_STAT 9
 #define BIOS_STAT_CYCLES 20
 
-/* Put the calls into bank 0. card: the rest of the System Card is there. */
-void bios_install(u8 *bank, int card);
+/* Bank 0 of the guest, and bank 1 as well */
+extern u8 bios_bank[0x2000];
+void bios_install(void);
 void bios_trap(void);
 
 /* trap.S: access through the guest's memory map, with the countdown where the I/O

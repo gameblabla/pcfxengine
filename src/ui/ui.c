@@ -301,7 +301,8 @@ static void clear_menu(void)
 
 void ui_boot(void)
 {
-  if(g_syscard_size) {
+#if CD_GAMES
+  {
     u32 old = ~0u;
     int swap = 0;
     g_cd_mode = !g_tmprom_size;
@@ -356,5 +357,6 @@ start:
     clear_menu();
     ui_setup();
   }
+#endif
   booting = 0;
 }

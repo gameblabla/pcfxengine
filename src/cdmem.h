@@ -5,6 +5,11 @@
 #ifndef PCE_CD_MEMORY
 #define PCE_CD_MEMORY 0
 #endif
+/* BOOT_HUCARD is for tests: it starts the HuCard, with the CD RAM mapped but nothing else of CD games. */
+#ifndef BOOT_HUCARD
+#define BOOT_HUCARD 0
+#endif
+#define CD_GAMES (PCE_CD_MEMORY && !BOOT_HUCARD)
 #if PCE_CD_MEMORY < 0 || PCE_CD_MEMORY > 2
 #error Invalid PCE_CD_MEMORY
 #endif
