@@ -252,6 +252,11 @@ timer_charge:
  * be tested with interrupts off or before returning to live code. */
 _cpu_live_end:
 cpu_event:
+	/* Interrupts stay off up to event_done, except around C code. Each
+	 * LDSR to PSW takes 11 clocks. */
+	stsr	psw, r14
+	ori	0x1000, r14, r12
+	ldsr	r12, psw
 	st.b	r0, LOW_KICK[r0]
 	st.h	r0, LOW_IDLE_LAST[r0]
 	ld.w	CPU_SPAN[ERG_CPU], r10
@@ -272,13 +277,9 @@ cpu_event:
 	ld.w	24[ERG_CPU], r12
 2:	add	r12, r13
 	ble	2b
-	stsr	psw, r14
-	ori	0x1000, r14, r12
-	ldsr	r12, psw
 	ld.b	17[ERG_CPU], r12
 	ori	4, r12, r12
 	st.b	r12, 17[ERG_CPU]
-	ldsr	r14, psw
 3:	st.w	r13, 20[ERG_CPU]
 1:
 #if DET
@@ -296,25 +297,18 @@ cpu_event:
 	ld.w	CPU_RASTER[ERG_CPU], r13
 	sub	r10, r13
 	bgt	1f
-	stsr	psw, r14
-	ori	0x1000, r14, r12
-	ldsr	r12, psw
 	ld.b	LOW_VDC[r0], r12
 	ori	4, r12, r12
 	st.b	r12, LOW_VDC[r0]
 	ld.b	17[ERG_CPU], r12
 	ori	2, r12, r12
 	st.b	r12, 17[ERG_CPU]
-	ldsr	r14, psw
 	movhi	0x4000, r0, r13		/* once per frame */
 1:	st.w	r13, CPU_RASTER[ERG_CPU]
 event_frame:	/* r10 = elapsed cycles */
 	mov	0, r15		/* 1 = a frame starts, -1 = it ends */
 	/* Guest frame pacing. The 7up handler restarts the frame when it
 	 * delivers a VBlank to a guest that already ran a whole frame. */
-	stsr	psw, r14
-	ori	0x1000, r14, r12
-	ldsr	r12, psw
 	ld.b	CPU_FRAME_RESTART[ERG_CPU], r12
 	cmp	0, r12
 	be	1f
@@ -363,13 +357,19 @@ event_frame:	/* r10 = elapsed cycles */
 	mov	0, r13
 	mov	-1, r15
 3:	st.w	r13, 28[ERG_CPU]
-4:	ldsr	r14, psw
-	cmp	0, r15
+4:	cmp	0, r15
 	be	2f
+	stsr	psw, r14
+	xori	0x1000, r14, r14
+	ldsr	r14, psw
+	cmp	0, r15
 	bgt	1f
 	jal	_vdc_frame_end
-	br	2f
+	br	3f
 1:	jal	_vdc_frame_start
+3:	stsr	psw, r14
+	ori	0x1000, r14, r12
+	ldsr	r12, psw
 2:
 
 #endif
@@ -422,14 +422,10 @@ event_irq:
 	cmp	r12, r11
 	ble	1f
 	mov	r12, r11
-1:	stsr	psw, r14
-	ori	0x1000, r14, r12
-	ldsr	r12, psw
-	ld.b	LOW_KICK[r0], r12
+1:	ld.b	LOW_KICK[r0], r12
 	cmp	0, r12
 	be	1f
 	st.b	r0, LOW_KICK[r0]
-	ldsr	r14, psw
 #if DET
 	br	event_irq
 #else
@@ -501,6 +497,9 @@ _cpu_wait_end:
 1:	jmp	[lp]
 
 cpu_run_done:
+	stsr	psw, r14
+	xori	0x1000, r14, r14
+	ldsr	r14, psw
 	st.b	r0, LOW_RUN[r0]
 	ld.w	0[ERG_CPU], r10
 	/* store registers to state */
@@ -527,6 +526,8 @@ cpu_run_done:
 	jmp	[lp]
 
 event_done:
+	stsr	psw, r14
+	xori	0x1000, r14, r14
 	ldsr	r14, psw	/* the next instruction is live again */
 _cpu_live2:
 #if JIT

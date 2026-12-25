@@ -175,8 +175,10 @@ jit_miss:
 	.global	_jit_live, _jit_live_end
 _jit_live:
 
-/* Continue at guest address r29. */
-	.global	_rt_dispatch
+/* Continue at guest address r29. The first entry takes it sign-extended. */
+	.global	_rt_dispatch, _rt_jmpw
+_rt_jmpw:
+	andi	0xFFFF, r29, r29
 _rt_dispatch:
 	JIT_LOOKUP 1f
 	cmp	0, r13
@@ -232,11 +234,28 @@ _rt_exit:
 	ldsr	r10, chcw
 	jmp	[r13]
 
-/* An event falls inside the block: PC, cost. Step up to it. */
+/* An event falls inside the block: PC, cost. The block follows right after,
+ * starting with a 4-byte ADDI and maybe a load before it tests the flags. Let the block finish
+ * first, up to 90 cycles late. Raster interrupts have to be on time, so step
+ * up to those, and to everything in the test mode. */
 	.global	_rt_bail
 _rt_bail:
 	ld.h	2[lp], r10
 	add	r10, ERG_LEFT
+#if !DET
+	cmp	0, ERG_LEFT
+	ble	_rt_interp
+	ld.w	LOW_CPU+CPU_SPAN[r0], r12
+	ld.w	LOW_CPU+CPU_RASTER[r0], r13
+	sub	ERG_LEFT, r12		/* elapsed */
+	sub	r12, r13		/* left to the raster interrupt */
+	cmp	r10, r13
+	ble	_rt_interp
+	sub	r10, ERG_LEFT
+	add	8, lp
+	cmp	0, r10			/* pass the test this time */
+	jmp	[lp]
+#endif
 /* The interpreter handles this one: PC. */
 	.global	_rt_interp
 _rt_interp:
@@ -257,7 +276,8 @@ _rt_cli:
 	jal	_cpu_unmasked
 	jr	_rt_dispatch
 
-/* TAM of one page from 2 to 7: next PC, page as in LOW_JRD (-4..3) */
+/* TAM of one page from 2 to 7, not the one it is in: next PC, page as in
+ * LOW_JRD (-4..3), cycles to refund if it maps I/O and the block ends */
 	.global	_rt_tam1
 _rt_tam1:
 	addi	-0xFF, ERG_A, r0
@@ -324,9 +344,8 @@ _rt_tam1:
 	andi	7, r15, r15
 	shl	2, r15
 	st.w	r17, LOW_JTAB[r15]
-	ld.h	0[lp], r29
-	andi	0xFFFF, r29, r29
-	jr	_rt_dispatch
+	add	6, lp
+	jmp	[lp]
 rt_tam_slow:
 	ld.h	2[lp], r11
 	andi	7, r11, r11
@@ -337,6 +356,8 @@ rt_tam_slow:
 	jal	_mem_setmpr
 	ld.w	0[sp], lp
 	add	4, sp
+	ld.h	4[lp], r10
+	add	r10, ERG_LEFT
 	ld.h	0[lp], r29
 	andi	0xFFFF, r29, r29
 	jr	_rt_dispatch
@@ -370,7 +391,12 @@ _rt_push16:
 	mov	r10, r11
 	shr	8, r11
 	st.b	r11, 0[ERG_S]
-	add	-1, ERG_S
+	andi	0xFE, ERG_S, r0
+	be	1f
+	st.b	r10, -1[ERG_S]
+	add	-2, ERG_S
+	jmp	[lp]
+1:	add	-1, ERG_S
 	ori	0x100, ERG_S, ERG_S	/* $20FF wraps to $21FF */
 	st.b	r10, 0[ERG_S]
 	add	-1, ERG_S
@@ -379,6 +405,17 @@ _rt_push16:
 
 	.global	_rt_rts
 _rt_rts:
+	addi	-0x21FE, ERG_S, r0
+	bge	1f
+	ld.b	1[ERG_S], r29
+	ld.b	2[ERG_S], r11
+	add	2, ERG_S
+	andi	0xFF, r29, r29
+	shl	8, r11
+	or	r11, r29
+	add	1, r29
+	jr	_rt_jmpw
+1:
 	addi	1, ERG_S, r10
 	andi	0x21FF, r10, r10	/* $2200 wraps to $2100 */
 	ori	0x100, r10, r10
@@ -447,24 +484,26 @@ _rt_php:
 /* Load through the zero page pointer at host address r12: (zp),Y and (zp).
  * Kept out of line because fetching code costs more than the calls: the
  * 1 KiB instruction cache rarely holds a whole block for its next run.
+ * _rt_ldy adds Y to a pointer in r10, and
  * _rt_ld takes the guest address in r10, sign-extended to 32 bits (up to 255
  * past $7FFF is fine). All return the byte in r10, zero-extended, with the
  * host Z flag, and clobber r11 (I/O: r1, r6-r19). */
-	.global	_rt_ldiy, _rt_ldind, _rt_ld
-_rt_ldiy:
-	ld.b	1[r12], r10
-	ld.b	0[r12], r11
-	shl	8, r10
-	andi	0xFF, r11, r11
-	or	r11, r10
-	add	ERG_Y, r10
-	br	_rt_ld
+	.global	_rt_ldiy, _rt_ldind, _rt_ld, _rt_ldy
 _rt_ldind:
 	ld.b	1[r12], r10
 	ld.b	0[r12], r11
 	shl	8, r10
 	andi	0xFF, r11, r11
 	or	r11, r10
+	br	_rt_ld
+_rt_ldiy:
+	ld.b	1[r12], r10
+	ld.b	0[r12], r11
+	shl	8, r10
+	andi	0xFF, r11, r11
+	or	r11, r10
+_rt_ldy:
+	add	ERG_Y, r10
 _rt_ld:
 	mov	r10, r11
 	sar	11, r11
@@ -486,21 +525,22 @@ _rt_ld:
 	jmp	[lp]
 
 /* Store r7 likewise. Clobbers r10-r12. */
-	.global	_rt_stiy, _rt_stind, _rt_st
-_rt_stiy:
-	ld.b	1[r12], r10
-	ld.b	0[r12], r11
-	shl	8, r10
-	andi	0xFF, r11, r11
-	or	r11, r10
-	add	ERG_Y, r10
-	br	_rt_st
+	.global	_rt_stiy, _rt_stind, _rt_st, _rt_sty
 _rt_stind:
 	ld.b	1[r12], r10
 	ld.b	0[r12], r11
 	shl	8, r10
 	andi	0xFF, r11, r11
 	or	r11, r10
+	br	_rt_st
+_rt_stiy:
+	ld.b	1[r12], r10
+	ld.b	0[r12], r11
+	shl	8, r10
+	andi	0xFF, r11, r11
+	or	r11, r10
+_rt_sty:
+	add	ERG_Y, r10
 _rt_st:
 	mov	r10, r11
 	sar	11, r11

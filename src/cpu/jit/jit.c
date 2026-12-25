@@ -361,7 +361,9 @@ enum { CC_C = 1, CC_Z = 2, CC_ALWAYS = 5, CC_LE = 7, CC_NC = 9, CC_NZ = 10 };
  * in r23 and the carry in r22. */
 enum { MIXED, CLEAN, DIRTY };	/* see rt.S; 8 bits; needs masking */
 enum { C_REG, C_0, C_1 };
-typedef struct { u8 nz, form, c; } Flags;
+/* junk: A has more than 8 bits. Most values are stored and then replaced, so
+ * they are only masked when something needs it. */
+typedef struct { u8 nz, form, c, junk; } Flags;
 
 static Flags fl;
 static u16 *out;
@@ -375,7 +377,7 @@ typedef struct {
   u16 pc;
   s16 n;
 } Stub;
-enum { ST_EXIT, ST_LOCAL, ST_BAIL, ST_IDLE };
+enum { ST_EXIT, ST_LOCAL, ST_IDLE };
 static Stub stubs[MAXINS + 2];
 static int nstubs;
 static struct { u16 *at; int label; } fixes[MAXINS];
@@ -434,13 +436,26 @@ extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt
   rt_tam(void), rt_push16(void), rt_rts(void), rt_php(void), rt_ld(void), rt_st(void),
   rt_stx(void), rt_jmpi(void), rt_idle(void), rt_idle_n(void), rt_idle_c(void),
   rt_rti(void), rt_plp(void), rt_ldiy(void),
-  rt_ldind(void), rt_stiy(void), rt_stind(void), rt_tam1(void);
+  rt_ldind(void), rt_stiy(void), rt_stind(void), rt_tam1(void),
+  rt_ldy(void), rt_sty(void), rt_jmpw(void);
 extern void vdc_w_sel(void), vdc_w_lo(void), vdc_w_hi(void), vdc_w_pair(void);
 extern void vce_w_ctrl(void), vce_w_alo(void), vce_w_ahi(void), vce_w_dlo(void), vce_w_dhi(void);
 
-/* Bring the flags in need into their registers. */
+static void clean_a(void)
+{
+  if(!fl.junk) return;
+  andi(0xFF, A, A);
+  fl.junk = 0;
+  if(fl.nz == A) {
+    fl.form = CLEAN;
+    z_at = out;
+  }
+}
+
+/* Bring A and the flags in need into their registers. */
 static void canon(int need)
 {
+  clean_a();
   if(need & F_NZ) {
     mov(fl.nz, NZ);
     if(fl.form == DIRTY) {
@@ -462,6 +477,17 @@ static void set_nz(int reg)
   z_at = NULL;
 }
 static void set_nz_flags(int reg) { set_nz(reg); z_at = out; }
+
+/* A was computed and N/Z follow it. */
+static void set_a(int junk)
+{
+  fl.junk = junk;
+  set_nz_flags(A);
+  if(junk) {
+    fl.form = DIRTY;
+    z_at = NULL;
+  }
+}
 
 /* About to overwrite reg while the old N/Z may still be needed. */
 static void spill(int reg, int live)
@@ -536,11 +562,6 @@ static void emit_stubs(void)
       fixes[nfixes++].label = s->pc;
       out += 2;
       break;
-    case ST_BAIL:
-      jump(JAL, rt_bail);
-      put16(s->pc);
-      put16(s->n);
-      break;
     case ST_IDLE:
       emit_idle(s->pc, s->n);
       break;
@@ -614,8 +635,9 @@ static void io_read(u16 a)
 }
 
 /* Operand -> r10 with junk above bit 7: the sign for memory. If ext8 is set
- * it is zero-extended already, and the host Z flag is that of r10. */
-static int hoisted, ext8;
+ * it is zero-extended already, and the host Z flag is that of r10. load_to
+ * uses reg instead if that costs nothing, and returns where the value is. */
+static int hoisted, ext8, load_reg = 10;
 static int hoistable(const Ins *i)
 {
   if(i->kind == STA || i->kind == STX || i->kind == STY || i->kind == STZ
@@ -633,43 +655,46 @@ static void load(const Ins *i)
     return;
   }
   switch(i->mode) {
-  case ZP: case ZPREL: case IMZP: r3(LDB, 0x2000 + a, 0, 10); return;
+  case ZP: case ZPREL: case IMZP: r3(LDB, 0x2000 + a, 0, load_reg); return;
   case ZPY: idx = Y;
   case ZPX: case IMZPX:
     if(a) {
       zp_index(a, idx, 11);
       idx = 11;
     }
-    r3(LDB, 0x2000, idx, 10);
+    r3(LDB, 0x2000, idx, load_reg);
     return;
   case AB: case IMAB:
     if(is_io(a)) io_read(a);
-    else if(work_ram(a)) r3(LDB, work_ram(a), 0, 10);
+    else if(work_ram(a)) r3(LDB, work_ram(a), 0, load_reg);
     else if(a >> 13 == block_page) {
       u32 h = (u32)block_code + (a & 0x1FFF);
       r3(MOVHI, (h + 0x8000) >> 16, 0, 11);
-      r3(LDB, h, 11, 10);
+      r3(LDB, h, 11, load_reg);
     } else {
       r3(LDW, jslot(JRD, a), 0, 11);
-      r3(LDB, a, 11, 10);
+      r3(LDB, a, 11, load_reg);
     }
     return;
   case ABY: idx = Y;
   case ABX: case IMABX:
     if(is_io(a) || !PAGE_OK(a)) break;
-    if(work_ram(a)) r3(LDB, work_ram(a), idx, 10);
+    if(work_ram(a)) r3(LDB, work_ram(a), idx, load_reg);
     else if(a >> 13 == block_page) {
       u32 h = (u32)block_code + (a & 0x1FFF);
       r3(MOVHI, (h + 0x8000) >> 16, idx, 11);
-      r3(LDB, h, 11, 10);
+      r3(LDB, h, 11, load_reg);
     } else {
       r3(LDW, jslot(JRD, a), 0, 11);
       r2(ADD, idx, 11);
-      r3(LDB, a, 11, 10);
+      r3(LDB, a, 11, load_reg);
     }
     return;
   }
-  if((i->mode == IY || i->mode == IND) && i->arg < 0xFF) {
+  if((i->mode == IY || i->mode == IND) && !(i->arg & 1)) {
+    zp_pointer(i->arg);
+    jump(JAL, i->mode == IY ? rt_ldy : rt_ld);
+  } else if((i->mode == IY || i->mode == IND) && i->arg < 0xFF) {
     li(0x2000 + i->arg, 12);
     jump(JAL, i->mode == IY ? rt_ldiy : rt_ldind);
   } else {
@@ -752,6 +777,11 @@ static void store(const Ins *i, int reg)
   }
   if(!block_ram) {
     mov(reg, 7);
+    if((i->mode == IY || i->mode == IND) && !(i->arg & 1)) {
+      zp_pointer(i->arg);
+      jump(JAL, i->mode == IY ? rt_sty : rt_st);
+      return;
+    }
     if((i->mode == IY || i->mode == IND) && i->arg < 0xFF) {
       li(0x2000 + i->arg, 12);
       jump(JAL, i->mode == IY ? rt_stiy : rt_stind);
@@ -768,6 +798,15 @@ static void store(const Ins *i, int reg)
     put16(i->pc + modelen[i->mode]);
     put16(block_cost - i->before - i->cyc);
   }
+}
+
+static int load_to(const Ins *i, int reg)
+{
+  if(hoisted || (i->mode == AB && is_io(i->arg))) reg = 10;
+  load_reg = reg;
+  load(i);
+  load_reg = 10;
+  return ext8 ? 10 : reg;
 }
 
 static void load8(const Ins *i, int reg)
@@ -797,6 +836,17 @@ static int far_store(const Ins *i)
   return 1;
 }
 
+/* Does store() come down to a single st.b, which ignores the upper bits? */
+static int direct_store(const Ins *i)
+{
+  switch(i->mode) {
+  case ZP: case ZPX: case ZPY: return 1;
+  case AB: return !is_io(i->arg) && (work_ram(i->arg) || !ram_exists);
+  case ABX: case ABY: return !is_io(i->arg) && PAGE_OK(i->arg) && (work_ram(i->arg) || !ram_exists);
+  }
+  return 0;
+}
+
 /* ---- instructions ---- */
 
 static void carry_to_reg(void)
@@ -809,6 +859,7 @@ static void do_adc(const Ins *i)
 {
   int live = i->live, sbc = i->kind == SBC, c = fl.c;
   int v = live & F_V;
+  if(live & F_C) clean_a();
   if(i->mode == IM) {
     int m = i->arg ^ (sbc ? 0xFF : 0);
     if(v) mov(A, OV);
@@ -839,8 +890,7 @@ static void do_adc(const Ins *i)
           if(c == C_REG) r2(ADD, CY, A);
         }
         fl.c = C_REG;
-        andi(0xFF, A, A);
-        set_nz_flags(A);
+        set_a(1);
         return;
       }
     } else if(live & F_C) load8(i, 10);
@@ -861,13 +911,35 @@ static void do_adc(const Ins *i)
     r2(SHRI, 8, CY);
   }
   fl.c = C_REG;
-  andi(0xFF, A, A);
-  set_nz_flags(A);
+  set_a(1);
+}
+
+/* CLA or LDA #0, then ADC: the operand is the sum, but for the carry. */
+static void do_adc_zero(const Ins *i)
+{
+  int c = fl.c, carry = (i->live & F_C) && c != C_0;
+  if(carry) load8(i, A);
+  else mov(load_to(i, A), A);
+  if(i->live & F_V) mov(A, OV);
+  if(c == C_REG) r2(ADD, CY, A);
+  else if(c == C_1) addi(1, A);
+  if(i->live & F_V) {
+    r2(NOTR, OV, OV);
+    r2(ANDR, A, OV);
+  }
+  if(carry) {
+    mov(A, CY);
+    r2(SHRI, 8, CY);
+  }
+  fl.c = c == C_0 ? C_0 : C_REG;
+  c_at = NULL;
+  set_a(1);
 }
 
 static void do_compare(const Ins *i, int reg)
 {
   int live = i->live;
+  if(reg == A && live) clean_a();
   if(i->mode == IM) {
     if(!i->arg) {
       set_nz(reg);
@@ -891,29 +963,28 @@ static void do_compare(const Ins *i, int reg)
   fl.form = DIRTY;
 }
 
-/* Shift or step the byte in reg (junk above bit 7 allowed). The result has
- * 8 bits and the host Z flag matches it. */
-static void do_shift(const Ins *i, int reg)
+/* Shift or step the byte in reg (junk above bit 7 allowed). Returns 1 if the
+ * result has junk too, else the host Z flag matches it. */
+static int do_shift(const Ins *i, int reg)
 {
-  int live = i->live;
+  int live = i->live, right = i->kind == LSR || i->kind == ROR;
+  if(reg == A && right) clean_a();
   switch(i->kind) {
   case ASL:
     if(live & F_C) andi(0x80, reg, CY);
     if(live & F_C) r2(SHRI, 7, CY);
     r2(SHLI, 1, reg);
-    andi(0xFF, reg, reg);
     fl.c = C_REG;
     break;
   case ROL:
     carry_to_reg();
-    mov(reg, 11);
     r2(SHLI, 1, reg);
     r2(ORR, CY, reg);
     if(live & F_C) {
-      andi(0x80, 11, CY);
-      r2(SHRI, 7, CY);
+      mov(reg, CY);
+      r2(SHLI, 23, CY);
+      r2(SHRI, 31, CY);
     }
-    andi(0xFF, reg, reg);
     break;
   case LSR:
     if(live & F_C) andi(1, reg, CY);
@@ -930,9 +1001,10 @@ static void do_shift(const Ins *i, int reg)
     r2(SHRI, 1, reg);
     r2(ORR, 11, reg);
     break;
-  case INC: r2(ADDI5, 1, reg); andi(0xFF, reg, reg); break;
-  case DEC: r2(ADDI5, -1, reg); andi(0xFF, reg, reg); break;
+  case INC: r2(ADDI5, 1, reg); break;
+  case DEC: r2(ADDI5, -1, reg); break;
   }
+  return !right;
 }
 
 /* N and V from the memory byte in r10, Z from r23 (its low byte). */
@@ -949,7 +1021,7 @@ static void bit_flags(int live)
 
 static void do_rmw(const Ins *i)
 {
-  int v = NZ;
+  int v = NZ, junk = 0;
   if(i->kind == RMB || i->kind == SMB) {
     load(i);
     if(i->kind == RMB) andi(0xFF & ~(1 << (i->op >> 4)), 10, 10);
@@ -957,7 +1029,7 @@ static void do_rmw(const Ins *i)
     store(i, 10);
     return;
   }
-  load(i);
+  if(i->kind == TSB || i->kind == TRB) load(i);
   if(i->kind == TSB) {
     /* Z covers the whole result, N only the old byte. */
     mov(10, NZ);
@@ -976,15 +1048,22 @@ static void do_rmw(const Ins *i)
     r2(ORR, 11, NZ);
     v = 7;
   } else {
-    mov(10, NZ);
+    mov(load_to(i, NZ), NZ);
     fl.nz = NZ;
-    do_shift(i, NZ);
+    junk = do_shift(i, NZ);
   }
   int c = fl.c;
   if(i->kind == TSB || i->kind == TRB) bit_flags(i->live);
-  else set_nz_flags(NZ);
+  else {
+    set_nz_flags(NZ);
+    if(junk) {
+      fl.form = DIRTY;
+      z_at = NULL;
+    }
+  }
   if(far_store(i) && ram_exists) {
-    mov(v, 7);
+    if(junk) andi(0xFF, v, 7);
+    else mov(v, 7);
     v = 7;
   }
   store(i, v);
@@ -1002,6 +1081,7 @@ static int condition(const Ins *i)
     return i->kind == BBS ? CC_NZ : CC_Z;
   case BEQ: set = 1;
   case BNE:
+    if(fl.nz == A) clean_a();
     if(z_at != out) {
       if(fl.form == CLEAN) r2(CMPI, 0, fl.nz);
       else andi(0xFF, fl.nz, 0);
@@ -1061,16 +1141,37 @@ static void swap(int a, int b)
   mov(10, b);
 }
 
+/* May A have junk above bit 7 before this instruction? It does not read A,
+ * only its low byte matters, or the code below takes care of it. */
+static int junk_ok(const Ins *i)
+{
+  switch(i->kind) {
+  case STA: return direct_store(i);
+  case TSB: case TRB: case BIT: case PHP: case SAX: case SAY: case TAX: case TAY: case TAM: return 0;
+  }
+  return 1;
+}
+
 /* One instruction that does not end the block. n is how many follow. */
 static int emit(const Ins *i, int n)
 {
   int live = i->live;
+  if(!junk_ok(i)) clean_a();
+  if((i->kind == CLA || (i->kind == LDA && i->mode == IM && !i->arg)) && n
+     && i[1].kind == ADC && !i[1].label && i[1].mode != IM) {
+    do_adc_zero(i + 1);
+    return 1;
+  }
   switch(i->kind) {
   case LDA: case LDX: case LDY: {
     int r = i->kind == LDA ? A : i->kind == LDX ? X : Y;
     if(i->mode == IM) {
       li(i->arg, r);
       set_nz(r);
+      if(r == A) fl.junk = 0;
+    } else if(r == A) {
+      mov(load_to(i, A), A);
+      set_a(!ext8);
     } else {
       load8(i, r);
       set_nz_flags(r);
@@ -1082,21 +1183,25 @@ static int emit(const Ins *i, int n)
   case STY: store(i, Y); break;
   case STZ: store(i, 0); break;
   case AND:
-    if(i->mode == IM) andi(i->arg, A, A);
-    else {
+    if(i->mode == IM) {
+      andi(i->arg, A, A);
+      set_a(0);
+    } else {
       load(i);
       r2(ANDR, 10, A);
+      set_a(fl.junk && !ext8);
     }
-    set_nz_flags(A);
     break;
   case ORA: case EOR: {
     int k = i->kind == ORA;
-    if(i->mode == IM) r3(k ? ORI : XORI, i->arg, A, A);
-    else {
-      load8(i, 10);
+    if(i->mode == IM) {
+      r3(k ? ORI : XORI, i->arg, A, A);
+      set_a(fl.junk);
+    } else {
+      load(i);
       r2(k ? ORR : XORR, 10, A);
+      set_a(fl.junk || !ext8);
     }
-    set_nz_flags(A);
     break;
   }
   case ADC: case SBC: do_adc(i); break;
@@ -1125,8 +1230,7 @@ static int emit(const Ins *i, int n)
     break;
   case ASL: case ROL: case LSR: case ROR: case INC: case DEC:
     if(i->mode == IMP) {
-      do_shift(i, A);
-      set_nz_flags(A);
+      set_a(do_shift(i, A));
       break;
     }
   case TSB: case TRB: case RMB: case SMB: do_rmw(i); break;
@@ -1134,14 +1238,14 @@ static int emit(const Ins *i, int n)
   case PHX: push(X); break;
   case PHY: push(Y); break;
   case PHP: canon(F_ALL); jump(JAL, rt_php); break;
-  case PLA: pull(A); break;
+  case PLA: pull(A); fl.junk = 0; break;
   case PLX: pull(X); break;
   case PLY: pull(Y); break;
   case CLC: fl.c = C_0; c_at = NULL; break;
   case SEC: fl.c = C_1; c_at = NULL; break;
   case CLV: li(0, OV); break;
   case SEI: r3(ORI, PFLG_I, 27, 27); break;
-  case CLA: spill(A, live); li(0, A); break;
+  case CLA: spill(A, live); li(0, A); fl.junk = 0; break;
   case CLX: spill(X, live); li(0, X); break;
   case CLY: spill(Y, live); li(0, Y); break;
   case SAX: spill(A, live); spill(X, live); swap(A, X); break;
@@ -1151,8 +1255,8 @@ static int emit(const Ins *i, int n)
   case INY: step_reg(1, Y); break;
   case DEX: step_reg(-1, X); break;
   case DEY: step_reg(-1, Y); break;
-  case TXA: transfer(i, X, A); break;
-  case TYA: transfer(i, Y, A); break;
+  case TXA: fl.junk = 0; transfer(i, X, A); break;
+  case TYA: fl.junk = 0; transfer(i, Y, A); break;
   case TAX: transfer(i, A, X); break;
   case TAY: transfer(i, A, Y); break;
   case TSX: andi(0xFF, S, X); set_nz_flags(X); break;
@@ -1173,12 +1277,23 @@ static int emit(const Ins *i, int n)
   case ST2: li(i->arg, 7); vdc_late(i); jump(JAL, vdc_w_hi); break;
   case TMA:
     spill(A, live);
+    fl.junk = 0;
     for(int b = 7; b >= 0; --b) if(i->arg & (1 << b)) {
       r3(LDB, LOW_MPRVAL + b, 0, A);
       andi(0xFF, A, A);
       break;
     }
     break;
+  case TAM: {	/* see tam_inside */
+    int page = 2;
+    while(!(i->arg >> page & 1)) ++page;
+    canon(F_ALL);
+    jump(JAL, rt_tam1);
+    put16(i->pc + 2);
+    put16(page < 4 ? page : page - 8);
+    put16(block_cost - i->before - i->cyc);
+    break;
+  }
   }
   return 0;
 }
@@ -1186,6 +1301,14 @@ static int emit(const Ins *i, int n)
 /* ---- blocks ---- */
 
 enum { END_FALL, END_INTERP, END_JUMP, END_LOOP };
+
+/* Does the block go on after this TAM? It must map one page, neither that of
+ * the block nor one that the code makes assumptions about. */
+static int tam_inside(const Ins *i)
+{
+  int m = i->arg;
+  return m && !(m & (m - 1)) && !(m & (3 | io_pages | 1 << block_page));
+}
 
 static int decode(u16 pc, int *end)
 {
@@ -1229,7 +1352,7 @@ static int decode(u16 pc, int *end)
     } else if(i->kind >= BRA && i->kind <= PLP) {
       *end = END_JUMP;
       break;
-    } else if(i->kind == CLI || i->kind == TAM) {
+    } else if(i->kind == CLI || (i->kind == TAM && !tam_inside(i))) {
       *end = END_JUMP;
       break;
     }
@@ -1255,6 +1378,7 @@ static void liveness(int n)
     else if(block_ram && (i->kind == STA || i->kind == STX || i->kind == STY || i->kind == STZ
             || (i->kind >= ASL && i->kind <= INC && i->mode != IMP) || i->kind == TSB || i->kind == TRB)
             && far_store(i)) live = F_ALL;
+    else if(i->kind == TAM) live = F_ALL;
     i->live = live;
     in[k] = i->kind < sizeof(opflags)/2 ? (live & ~opflags[i->kind][1]) | opflags[i->kind][0] : live;
   }
@@ -1292,19 +1416,26 @@ static void emit_block(int n, int end)
     idle = idle_loop(last);
   } else if(last->kind == BRA || (last->kind == JMP && last->arg <= last->pc)) idle = idle_loop(last);
 
+  jump(JAL, rt_bail);
+  put16(block_pc);
+  put16(block_cost);
+  block_host = out;
+
   fl.nz = NZ;
   fl.form = MIXED;
   fl.c = C_REG;
+  fl.junk = 0;
   z_at = c_at = NULL;
   nstubs = nfixes = hoisted = 0;
 
-  addi(-block_cost, LEFT);
+  r3(ADDI, -block_cost, LEFT, LEFT);	/* always 4 bytes, see rt_bail */
   /* A load fits between the subtraction and its test for free. */
   if(hoistable(ins)) {
     r3(LDB, ins->mode == AB ? work_ram(ins->arg) : 0x2000 + ins->arg, 0, 10);
     hoisted = 1;
   }
-  branch_stub(CC_LE, ST_BAIL, block_pc, block_cost);
+  ++out;
+  bcc_to(out - 1, CC_LE, block_host - 4);
   z_at = c_at = NULL;
 
   for(int k = 0; k < n; ++k) {
@@ -1353,7 +1484,13 @@ static void emit_block(int n, int end)
         if(idle) emit_idle(i->pc, i->target);
         else leave(i->arg, 0);
         break;
-      case JMI: address(i); jump(JAL, rt_jmpi); break;
+      case JMI:
+        if(i->mode == AB && work_ram(i->arg) && !(i->arg & 1)) {
+          r3(LDH, work_ram(i->arg), 0, 29);
+          jump(JR, rt_jmpw);
+          break;
+        }
+        address(i); jump(JAL, rt_jmpi); break;
       case RTS: jump(JR, rt_rts); break;
       case RTI: jump(JR, rt_rti); break;
       case PLP:
@@ -1366,14 +1503,6 @@ static void emit_block(int n, int end)
         put16(next);
         break;
       case TAM:
-        if(!(i->arg & (3 | io_pages)) && i->arg && !(i->arg & (i->arg - 1))) {
-          int page = 2;
-          while(!(i->arg >> page & 1)) ++page;
-          jump(JAL, rt_tam1);
-          put16(next);
-          put16(page < 4 ? page : page - 8);
-          break;
-        }
         jump(JAL, rt_tam);
         put16(next);
         put16(i->arg);
@@ -1466,8 +1595,8 @@ u32 jit_translate(u16 pc)
     return 0;
   }
   liveness(n);
-  block_host = out = cache_pos;
-  *e = (block_host - jit_cache) / 4;
+  out = cache_pos;
+  *e = (out + 4 - jit_cache) / 4;	/* after the call to rt_bail */
   emit_block(n, end);
   cache_pos = (u16*)(((u32)out + 7) & ~7);
   if(end == END_INTERP) mark_next(ins[n].pc);
