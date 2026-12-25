@@ -5,30 +5,20 @@ CPU_CORE       = jit
 # 0 = HuCard, 1 = Super CD-ROM2, 2 = that and the Arcade Card
 CD_MEMORY     ?= 1
 HUCARD        ?= $(wildcard src/rom/shanghai.pce)
-# hle = native CD BIOS (src/bios), which needs no System Card. If there is one, it
-# still does what the former lacks. card = run the card's own code.
-BIOS          ?= $(if $(filter c,$(CPU_CORE)),card,hle)
-ifneq ($(filter 1hle 2hle,$(CD_MEMORY)$(BIOS)),)
-ifeq ($(CPU_CORE),c)
-$(error BIOS=hle requires CPU_CORE=asm or jit)
+ifeq ($(CD_MEMORY),0)
+ifeq ($(HUCARD),)
+$(error CD_MEMORY=0 needs a HuCard: HUCARD=game.pce)
 endif
-SYSCARD       ?= $(wildcard syscard3.pce)
-CFLAGS        += -DBIOS_HLE=1
-ASFLAGS       += -DBIOS_HLE=1
-else
-SYSCARD       ?= $(if $(filter 1,$(CD_MEMORY)),syscard3.pce)
+else ifeq ($(CPU_CORE),c)
+$(error CDs require CPU_CORE=asm or jit)
 endif
 ifneq ($(HUCARD),)
-ASFLAGS += -DHUCARD='"$(HUCARD)"'
+ASFLAGS       += -DHUCARD='"$(HUCARD)"'
 endif
-ifneq ($(SYSCARD),)
-ifeq ($(filter 1hle 1card 2hle,$(CD_MEMORY)$(BIOS)),)
-$(error System Card requires CD_MEMORY=1, or 2 with BIOS=hle)
-endif
-ASFLAGS += -DSYSCARD='"$(SYSCARD)"'
-else ifeq ($(HUCARD)$(filter hle,$(BIOS)),)
-$(error Provide a HuCard or a System Card)
-endif
+# For tests: start the HuCard without a menu, with the CD RAM in place
+BOOT_HUCARD   ?= 0
+CFLAGS        += -DBOOT_HUCARD=$(BOOT_HUCARD)
+ASFLAGS       += -DBOOT_HUCARD=$(BOOT_HUCARD)
 CFLAGS        += -DPCE_CD_MEMORY=$(CD_MEMORY)
 ASFLAGS       += -DPCE_CD_MEMORY=$(CD_MEMORY)
 
@@ -101,6 +91,9 @@ NM             = $(V810_LLVM)/bin/llvm-nm
 OBJCOPY        = $(V810_LLVM)/bin/llvm-objcopy
 CFLAGS        += -Wno-deprecated-non-prototype -Wno-constant-conversion
 GAMEFX_TOOLS   = V810_LLVM=$(V810_LLVM)
+# An undefined name in #if is 0, which would leave things out without a word.
+CFLAGS        += -Wundef-prefix=CD_,PCE_,BOOT_ -Werror=undef-prefix
+ASFLAGS       += -Wundef-prefix=CD_,PCE_,BOOT_ -Werror=undef-prefix
 else
 CC             = v810-gcc
 AS             = v810-gcc

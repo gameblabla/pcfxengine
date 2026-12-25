@@ -239,17 +239,16 @@ cd_io_r_c:
 	st.w	lp, 0[sp]
 	st.w	r10, 4[sp]
 	st.b	r0, LOW_RUN[r0]
-	st.b	r24, LOW_CPU+0x0D[r0]	/* Y and S, for the copy loops */
-	st.b	r28, LOW_CPU+0x08[r0]
 #if PCE_CD_MEMORY == 2
-	st.b	r25, LOW_CPU+0x0C[r0]	/* X */
+	st.b	r24, LOW_CPU+0x0D[r0]	/* Y and X, see copy_to_arcade */
+	st.b	r25, LOW_CPU+0x0C[r0]
 #endif
 	mov	r29, r7			/* PC of the interpreter */
 	mov	r20, r8
 	jal	_ext1_io_r
+#if PCE_CD_MEMORY == 2
 	ld.b	LOW_CPU+0x0D[r0], r24
 	andi	0xFF, r24, r24
-#if PCE_CD_MEMORY == 2
 	ld.b	LOW_CPU+0x0C[r0], r25
 	andi	0xFF, r25, r25
 #endif
@@ -271,8 +270,6 @@ cd_io_w_c:
 	st.w	lp, 0[sp]
 	st.w	r10, 4[sp]
 	st.b	r0, LOW_RUN[r0]
-	mov	r29, r8
-	mov	r20, r9
 	jal	_ext1_io_w
 1:	/* Charge the time it took. */
 	movhi	hi(_cd_cycles), r0, r12

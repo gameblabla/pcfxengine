@@ -1,15 +1,11 @@
-"""Check the loops of the System Card that cdrom.c runs in bulk.
+"""Check that the CD BIOS copies the right data.
 
 usage: cdcopy.py [--frames N] [--defs ...]
 
 A test disc reads sectors to RAM and VRAM and moves data to and from ADPCM RAM with
-calls to the System Card, over translated code, across banks and with odd lengths.
-Runs once with the bulk copies and once without them (-DNO_BULK=1). The data has to
-be right, both runs have to leave the same state, and the copies that do not wait
-for the drive have to take the guest the same time.
+calls to the BIOS, over translated code, across banks and with odd lengths.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import csv
 from pathlib import Path
 import random
@@ -66,7 +62,7 @@ def program():
     put(TICKS + 1, 0)
     put(0x2204, HANDLER)
     put(0x2205, HANDLER >> 8)
-    emit(0x47 + 0x80 - 0x20, 0xF5)	# SMB2: the System Card passes them on
+    emit(0x47 + 0x80 - 0x20, 0xF5)	# SMB2: the BIOS passes them on
     put(0x0C00, 7)
     put(0x0C01, 1)
     emit(0xAD, 0x02, 0x14, 0x29, 0xFB, 0x8D, 0x02, 0x14, 0x58)
@@ -110,10 +106,7 @@ def make_disc(path, program):
     size = (len(code) + 2047) // 2048
     header = bytes([0, 0, 2, size]) + bytes.fromhex("00 40 00 40 00 01 02 03 04")
     track[2048:2048+len(header)] = header
-    bios = (path / "syscard3.pce").read_bytes()
-    track[:1237] = bios[0x3fae1:0x3ffb6]
-    start = bios.index(b"PC Engine CD-ROM SYSTEM")
-    track[2080:2080+74] = bios[start:start+74]
+    track[2080:2104] = b"PC Engine CD-ROM SYSTEM\0"
     track[4096:4096+len(code)] = code
     track[DATA_SECTOR*2048:DATA_SECTOR*2048+len(DATA)] = DATA
     (path / "game.bin").write_bytes(track)
@@ -128,14 +121,13 @@ FILE "game.bin" BINARY
     return steps
 
 
-def run(path, defs, frames, program=program, options=(), title=True):
+def run(path, defs, frames, program=program, options=()):
     path.mkdir()
     shutil.copytree(ROOT / "src", path / "src", ignore=shutil.ignore_patterns("*.o", "*.pce"))
-    for file in ("Makefile", "syscard3.pce"):
-        shutil.copy(ROOT / file, path)
+    shutil.copy(ROOT / "Makefile", path)
     (path / "cdlink.txt").write_text((ROOT / "cdlink.txt").read_text().replace("./out.bin", "./fxeng.bin"))
     steps = make_disc(path, program)
-    (path / "pad").write_text("1300 0x01\n1330 NONE\n1450 0x01\n1480 NONE\n" + "1700 START\n1850 NONE\n" * title)
+    (path / "pad").write_text("1300 0x01\n1330 NONE\n1450 0x01\n1480 NONE\n")
     with (path / "log.txt").open("w") as log:
         subprocess.run(["make", "-sj4", "HUCARD=", f"TEST_DEFS={defs}", *options], cwd=path, check=True, stdout=log, stderr=log)
         subprocess.run(["pcfx-cdlink", "cdlink.txt", "boot"], cwd=path, check=True, stdout=log, stderr=log)
@@ -157,32 +149,19 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--frames", type=int, default=3400)
     p.add_argument("--defs", default="")
-    p.add_argument("--bios", default="card", help="hle: native code, which has no loops to compare the time of")
     args = p.parse_args()
-    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(2) as pool:
-        runs = list(pool.map(lambda n: run(Path(tmp) / f"r{n}", (args.defs, "-DNO_BULK=1")[n], args.frames,
-                                      options=[f"BIOS={args.bios}"], title=args.bios == "card"), (0, 1)))
-    for name, (ram, bank, seen, steps, sym) in zip(("bulk", "loops"), runs):
-        assert steps in seen, f"{name}: stopped in step {max(seen, default=0)} of {steps}"
-        first, big = DATA[:RAM_LEN], DATA[8*2048:8*2048+BIG_LEN]
-        adpcm = ram[sym["_samples"]:][:0x10000]
-        assert bank(0x74)[:0x2000] + bank(0x75)[:BIG_LEN-0x2000] == big, f"{name}: ADPCM RAM to banks"
-        assert (adpcm + adpcm)[0xF000:0xF000+BIG_LEN] == big, f"{name}: RAM to ADPCM RAM"
-        assert ram[BACK:BACK+0x700] == first[0x233:0x933], f"{name}: ADPCM RAM to RAM"
-        pages = b"".join(bank(ram[0x1120 + i]) for i in range(8))
-        assert pages[0x6000:0x6000+VRAM_LEN] == DATA[4*2048:4*2048+VRAM_LEN], f"{name}: disc to VRAM"
-        assert pages[0x8000:0x8000+BIG_LEN] == big, f"{name}: disc to RAM"
-    a, b = runs
-    assert a[0][SAVED:SAVED+0x80] == b[0][SAVED:SAVED+0x80], "the System Card's variables differ"
-    for k in "_port", "_read_addr", "_write_addr", "_remaining", "_read_latch":
-        assert a[0][a[4][k]:][:2] == b[0][b[4][k]:][:2], k
-    for n in 4, 5, 6, 8, 9:	# those with ADPCM RAM
-        t = [struct.unpack_from("<2H", r[0], TIMES + n * 2) for r in runs]
-        took = [y - x for x, y in t]
-        host = [r[2][n+1][0] - r[2][n][0] for r in runs]
-        print(f"step {n}: {took[0]} and {took[1]} timer interrupts, PC-FX frames {host[0]} and {host[1]}")
-        assert args.bios == "hle" or took[1] > 5 and abs(took[0] - took[1]) <= 1
-    print("System Card copies passed")
+    with tempfile.TemporaryDirectory() as tmp:
+        ram, bank, seen, steps, sym = run(Path(tmp) / "run", args.defs, args.frames)
+    assert steps in seen, f"stopped in step {max(seen, default=0)} of {steps}"
+    first, big = DATA[:RAM_LEN], DATA[8*2048:8*2048+BIG_LEN]
+    adpcm = ram[sym["_samples"]:][:0x10000]
+    assert bank(0x74)[:0x2000] + bank(0x75)[:BIG_LEN-0x2000] == big, "ADPCM RAM to banks"
+    assert (adpcm + adpcm)[0xF000:0xF000+BIG_LEN] == big, "RAM to ADPCM RAM"
+    assert ram[BACK:BACK+0x700] == first[0x233:0x933], "ADPCM RAM to RAM"
+    pages = b"".join(bank(ram[0x1120 + i]) for i in range(8))
+    assert pages[0x6000:0x6000+VRAM_LEN] == DATA[4*2048:4*2048+VRAM_LEN], "disc to VRAM"
+    assert pages[0x8000:0x8000+BIG_LEN] == big, "disc to RAM"
+    print("CD BIOS copies passed")
 
 
 if __name__ == "__main__":

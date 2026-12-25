@@ -1109,60 +1109,8 @@ lz_copy_end:
 /* Loops that jit.c recognizes by their instructions, see kernel_at. Like _rt_lz,
  * these do whole iterations that end before the next event and leave the rest
  * to the block, whose header follows the data.
- *
- * Print a string: LDA (p),Y / INY / CMP #$FF / BEQ / STA $0002 / LDA high /
- * STA $0003 / BRA. Data: p, high, cost per iteration, 0. */
-	.global	_rt_text, _rt_mask, _rt_words
-	.balign	4
-_rt_text:
-	ld.b	LOW_VDC+1[r0], r10
-	cmp	2, r10
-	bne	kernel_not
-	ld.b	0[lp], r6
-	andi	0xFF, r6, r6
-	ld.h	0x2000[r6], r6
-	andi	0x1FFF, r6, r10
-	addi	-0x1F00, r10, r0
-	bgt	kernel_not
-	mov	r6, r10
-	sar	11, r10
-	ld.w	LOW_JRD[r10], r11
-	andi	1, r11, r0
-	bne	kernel_not
-	add	r11, r6
-	ld.b	1[lp], r8
-	andi	0xFF, r8, r8
-	ld.b	0x2000[r8], r8
-	andi	0xFF, r8, r8		/* A after an iteration */
-	mov	r8, r7
-	shl	8, r7
-	movhi	1, r7, r7	/* so that no word is 0 below */
-	ld.h	2[lp], r9
-	ld.h	LOW_VDC+2[r0], r14
-	ld.h	LOW_VDC+4[r0], r15
-	mov	0, r12
-1:	cmp	r9, ERG_LEFT
-	ble	2f
-	mov	r6, r10
-	add	ERG_Y, r10
-	ld.b	0[r10], r10
-	cmp	-1, r10
-	be	2f
-	sub	r9, ERG_LEFT
-	andi	0xFF, r10, r12
-	or	r7, r12
-	out.h	r12, 0x404[r0]
-	add	r14, r15
-	add	1, ERG_Y
-	andi	0xFF, ERG_Y, ERG_Y
-	br	1b
-2:	cmp	0, r12
-	be	kernel_not
-	st.h	r12, LOW_VDC+8[r0]
-	st.h	r15, LOW_VDC+4[r0]
-	mov	r8, ERG_A
-	mov	r8, r23
-	mov	0, r22
+ */
+	.global	_rt_mask, _rt_words
 kernel_not:
 	add	12, lp
 	jmp	[lp]

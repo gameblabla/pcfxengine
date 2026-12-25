@@ -449,7 +449,7 @@ static const u8 optab[256][2] = {
   O(BEQ,REL), O(SBC,IY), O(SBC,IND), O(BAD,IMP), /* F0 */
   O(BAD,IMP), O(SBC,ZPX), O(INC,ZPX), O(SMB,ZP), /* F4 */
   O(BAD,IMP), O(SBC,ABY), O(PLX,IMP), O(NOP,IMP), /* F8 */
-#if BIOS_HLE
+#if CD_GAMES
   O(BAD,IMP), O(SBC,ABX), O(INC,ABX), O(BBS,ZPREL), /* FC, calls the BIOS */
 #else
   O(NOP,IMP), O(SBC,ABX), O(INC,ABX), O(BBS,ZPREL), /* FC */
@@ -701,7 +701,7 @@ extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt
   rt_ldind(void), rt_stiy(void), rt_stind(void), rt_tam1(void),
   rt_pull(void), rt_ld_io(void), rt_ldy(void), rt_ldwy(void), rt_sty(void), rt_jmpw(void),
   rt_diff(void), rt_diffx(void), rt_lz(void), rt_lz_copy(void),
-  rt_text(void), rt_mask(void), rt_words(void), rt_lines(void);
+  rt_mask(void), rt_words(void), rt_lines(void);
 extern void vdc_w_sel(void), vdc_w_lo(void), vdc_w_hi(void), vdc_w_pair(void), vdc_w_both(void);
 extern void vce_w_ctrl(void), vce_w_alo(void), vce_w_ahi(void), vce_w_dlo(void), vce_w_dhi(void);
 
@@ -2834,20 +2834,7 @@ static void kernel_at(int n)
 #define IS(k, m) (i->kind == (k) && i->mode == (m))
   if(io_pages != 1 || !IS(LDA, IY) || (i->arg & 1)) return;
   int p = i->arg, cost = ins[n].before;
-  if(n == 8) {	/* prints the text of the System Card's menu */
-    int hi;
-    ++i; if(!IS(INY, IMP)) return;
-    ++i; if(!IS(CMP, IM) || i->arg != 0xFF) return;
-    ++i; if(!IS(BEQ, REL) || i->local >= 0) return;
-    ++i; if(!IS(STA, AB) || i->arg != 2) return;
-    ++i; if(!IS(LDA, ZP)) return;
-    hi = i->arg;
-    ++i; if(!IS(STA, AB) || i->arg != 3) return;
-    ++i; if(!IS(BRA, REL) || i->target != block_pc) return;
-    kernel = rt_text;
-    kernel_data[0] = p | hi << 8;
-    kernel_data[1] = cost;
-  } else if(n == 10) {	/* cuts a shape out of a picture in Valis */
+  if(n == 10) {	/* cuts a shape out of a picture in Valis */
     int q = 0, d = 0;
     for(int half = 0; half < 2; ++half) {
       if(!IS(LDA, IY) || i->arg != p) return;
@@ -3537,7 +3524,7 @@ static int try_loop(u16 start)
     int op = try_fetch(pc), kind = optab[op][0], mode = optab[op][1], len = modelen[mode];
     u8 b1 = len > 1 ? try_fetch(pc + 1) : 0, b2 = len > 2 ? try_fetch(pc + 2) : 0, m;
     u16 at = 0, next = pc + len;
-#if BIOS_HLE
+#if CD_GAMES
     /* Nearly all games wait for the end of a song with this call. */
     if(op == BIOS_OPCODE) {
       if(g_mprmap_val[pc >> 13] || !g_cd_mode || try_fetch(pc + 1) != BIOS_CD_STAT || a) return 0;

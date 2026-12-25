@@ -116,7 +116,7 @@ def main():
         for seed in range(args.first, args.first + args.seeds):
             cards.append(Path(tmp) / f"seed{seed}.pce")
             cards[-1].write_bytes(card(seed))
-        for good, text in pool.map(lambda c: lockstep.check(c, args, "CD_MEMORY=1", "BIOS=card", "SYSCARD="), cards):
+        for good, text in pool.map(lambda c: lockstep.check(c, args, "CD_MEMORY=1", "BOOT_HUCARD=1"), cards):
             print(text, flush=True)
             ok &= good
     sys.exit(not ok)

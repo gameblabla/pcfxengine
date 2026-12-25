@@ -9,7 +9,7 @@ size_t g_romsize;
 
 /* g_cpuram, g_mprmap, g_mpr_write and g_mprmap_val live in low RAM, see low.h. */
 #if PCE_CD_MEMORY
-/* 192 KiB from the System Card plus 64 KiB from the CD interface. */
+/* 192 KiB of a Super System Card plus 64 KiB of the CD interface */
 static u8 cd_ram[0x40000] __attribute__((aligned(4)));
 #endif
 /* Keep the byte store path branch-free for read-only banks. */
@@ -21,7 +21,7 @@ MmioW8 g_iowmap[0x8]; /* Every 0x400 */
 
 u8 g_io_buf;
 
-/* The System Card unlocks g_backup RAM with $1807. A read of $1803
+/* A write to $1807 unlocks g_backup RAM. A read of $1803
  * closes it again, including any MPR already pointing at bank F7. */
 u8 g_backup[8192] __attribute__((aligned(4))) =
   {'H','U','B','M',0,0x88,0x10,0x80};
@@ -59,10 +59,12 @@ void mem_reset(void)
 
   /* setup the hw mapping */
   for(i = 0; i < 0x100; i++) {
-    /* The System Card ends at $40, that of bios.c after two or four banks. */
-    if(g_cd_mode && (i >= 0x40 || i * 0x2000 >= g_romsize) && i < 0xF8) {
-      ptr = unmapped;
-    }else if(i < 0xF8) {
+#if CD_GAMES
+    if(g_cd_mode && i < 0xF8) {
+      ptr = i < 2 ? bios_bank : unmapped;
+    }else
+#endif
+    if(i < 0xF8) {
       ptr = g_cpurom + ((i * 0x2000) % g_romsize);
     }else if(i < 0xFF) {
       ptr = g_cpuram;
@@ -74,7 +76,7 @@ void mem_reset(void)
   }
 
 #if PCE_CD_MEMORY
-  if(g_cd_mode || !g_syscard_size) {
+  if(g_cd_mode || BOOT_HUCARD) {
     for(i = 0x68; i < 0x88; ++i)
       g_hw_write[i] = g_hwmap[i] = cd_ram + (i - 0x68) * 0x2000;
   }

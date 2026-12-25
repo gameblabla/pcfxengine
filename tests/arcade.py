@@ -262,7 +262,6 @@ def check(seed, boot):
     code, expected = program(seed)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
-        shutil.copy(ROOT / "syscard3.pce", path)
         make_disc(path, code)
         (path / "pad").write_text("1300 0x01\n1330 NONE\n1450 0x01\n1480 NONE\n")
         subprocess.run([EMU, boot / "boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
@@ -282,8 +281,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         boot = Path(tmp)
         shutil.copytree(ROOT / "src", boot / "src", ignore=shutil.ignore_patterns("*.o", "*.pce"))
-        for file in ("Makefile", "syscard3.pce"):
-            shutil.copy(ROOT / file, boot)
+        shutil.copy(ROOT / "Makefile", boot)
         (boot / "cdlink.txt").write_text((ROOT / "cdlink.txt").read_text().replace("./out.bin", "./fxeng.bin"))
         subprocess.run(["make", "-sj8", "HUCARD=", "CD_MEMORY=2"], cwd=boot, check=True)
         subprocess.run(["pcfx-cdlink", "cdlink.txt", "boot"], cwd=boot, check=True, stdout=subprocess.DEVNULL)

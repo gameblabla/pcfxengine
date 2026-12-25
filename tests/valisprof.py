@@ -25,8 +25,7 @@ def build(out):
         shutil.rmtree(out)
     out.mkdir(parents=True)
     shutil.copytree(ROOT / "src", out / "src", ignore=shutil.ignore_patterns("*.o", "*.pce"))
-    for file in ("Makefile", "syscard3.pce"):
-        shutil.copy(ROOT / file, out)
+    shutil.copy(ROOT / "Makefile", out)
     (out / "cdlink.txt").write_text((ROOT / "cdlink.txt").read_text().replace("./out.bin", "./fxeng.bin"))
     subprocess.run(["make", "-sj8", "HUCARD="], cwd=out, check=True)
     subprocess.run(["pcfx-cdlink", "cdlink.txt", "boot"], cwd=out, check=True)

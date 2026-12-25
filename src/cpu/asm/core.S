@@ -1,4 +1,5 @@
 #include "low.h"
+#include "cdmem.h"
 #include "../jit/jit.h"
 #define REG_BOUNDS_CHECKING 0
 
@@ -910,7 +911,7 @@ _cpu_pop:
 cpuop_BAD:
 	jr	opcode_end
 
-#if BIOS_HLE
+#if CD_GAMES
 /* A call to the CD BIOS, see bios/bios.c. All registers of the guest are in
  * g_cpu meanwhile and the countdown is in LOW_BIOS_LEFT. */
 cpuop_bios:

@@ -117,7 +117,7 @@ def picture(seed):
     """Video of a card with and without the native handler."""
     image = card(seed, still=True, wait=seed % WAITS)
     with ThreadPoolExecutor(2) as pool:
-        a, b = pool.map(lambda defs: raster.record("jit", image, "CD_MEMORY=1", "BIOS=card", "SYSCARD=", defs=defs), ("", "-DNO_KERNELS=1"))
+        a, b = pool.map(lambda defs: raster.record("jit", image, "CD_MEMORY=1", "BOOT_HUCARD=1", defs=defs), ("", "-DNO_KERNELS=1"))
     usual = [max(set(x[0]), key=x[0].count) for x in (a, b)]
     odd = [sum(f != u for f in x[0]) for x, u in zip((a, b), usual)]
     lines = [usual[0][i*256:i*256 + 256] for i in range(228)]
@@ -142,7 +142,7 @@ def main():
         for seed in range(args.first, args.first + args.seeds):
             cards.append(Path(tmp) / f"seed{seed}.pce")
             cards[-1].write_bytes(card(seed))
-        results = pool.map(lambda c: lockstep.check(c, args, "CD_MEMORY=1", "BIOS=card", "SYSCARD="), cards)
+        results = pool.map(lambda c: lockstep.check(c, args, "CD_MEMORY=1", "BOOT_HUCARD=1"), cards)
         pictures = pool.map(picture, range(args.first, args.first + args.pictures))
         for good, text in results:
             print(text, flush=True)

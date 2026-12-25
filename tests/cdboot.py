@@ -1,7 +1,6 @@
-"""Boot an original CD-ROM2 IPL through System Card 3 and a live CD swap."""
+"""Boot an original CD-ROM2 IPL through the native CD BIOS and a live CD swap."""
 from headless import EMU, ROOT
 from pathlib import Path
-import argparse
 import array
 import shutil
 import subprocess
@@ -16,14 +15,10 @@ def make_disc(path):
     # Load nine sectors (two DMA chunks) at $4000.
     header = bytes.fromhex("00 00 02 09 00 40 00 40 00 01 02 03 04")
     track[2048:2048+len(header)] = header
-    # The IPL checks the full identification field against its ROM.
-    bios = (path / "syscard3.pce").read_bytes()
-    track[:1237] = bios[0x3fae1:0x3ffb6]  # Standard IPL sector zero
-    start = bios.index(b"PC Engine CD-ROM SYSTEM")
-    name = bios[start:start+74]
+    name = b"PC Engine CD-ROM SYSTEM\0"
     track[2080:2080+len(name)] = name
     # Copy a marker from the last sector to work RAM. Test both ends of
-    # the Super System Card extension and read its hardware signature.
+    # the RAM of a Super System Card and read its hardware signature.
     code = bytes.fromhex("""
         78 73 00 80 00 30 08 00
         a9 68 53 08 8d 00 60 a9 7f 53 08 8d 00 60
@@ -68,30 +63,28 @@ FILE "game.bin" BINARY
 ''')
 
 
-def check(bios_kind):
+def check():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
         shutil.copytree(ROOT / "src", path / "src", ignore=shutil.ignore_patterns("*.o", "*.pce"))
-        for file in ("Makefile", "syscard3.pce"):
-            shutil.copy(ROOT / file, path)
+        shutil.copy(ROOT / "Makefile", path)
         (path / "cdlink.txt").write_text((ROOT / "cdlink.txt").read_text().replace("./out.bin", "./fxeng.bin"))
         make_disc(path)
-        subprocess.run(["make", "-sj4", "HUCARD=", f"BIOS={bios_kind}"], cwd=tmp, check=True)
+        subprocess.run(["make", "-sj4", "HUCARD="], cwd=tmp, check=True)
         subprocess.run(["pcfx-cdlink", "cdlink.txt", "boot"], cwd=tmp, check=True)
         (path / "pad").write_text("""1300 0x01
 1330 NONE
 1450 0x01
 1480 NONE
-""" + "3000 START\n3150 NONE\n" * (bios_kind == "card"))
+""")
         subprocess.run([EMU, "boot.cue", "--auto-run", "--commands", "pad",
-                        "--swap-disc", "1400", "game.cue", "--frames", "4200" if bios_kind == "card" else "2700",
+                        "--swap-disc", "1400", "game.cue", "--frames", "2700",
                         "--wav", "out.wav", "--dump", "ram", "ram"], cwd=tmp, check=True)
         ram = (path / "ram").read_bytes()
         # A guest that starts anywhere else may still get here by luck.
         subprocess.run([EMU, "boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
                         "--frames", "1485", "--dump", "ram", "start"], cwd=tmp, check=True)
-        bios = (path / "syscard3.pce").read_bytes()
-        assert (path / "start").read_bytes()[0x1004:0x1006] == bios[0x1ffe:0x2000], "wrong reset address"
+        assert (path / "start").read_bytes()[0x1004:0x1006] == b"\xf3\xe0", "wrong reset address"
         assert b"CD2-BOOT\x7f\x68\xaa\x03\xffR7C\x01C" in ram
         with wave.open(str(path / "out.wav")) as audio:
             pcm = array.array("h", audio.readframes(audio.getnframes()))[::audio.getnchannels()]
@@ -109,6 +102,4 @@ def check(bios_kind):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bios", default="card", help="hle = native code instead of the card's")
-    check(parser.parse_args().bios)
+    check()

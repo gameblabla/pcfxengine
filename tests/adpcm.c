@@ -49,7 +49,7 @@ static u8 *g_mpr_write[8], *g_mprmap[8], g_mprmap_val[8];
 #define g_cpuram (guest + 0x2000)
 static u8 mem_r8(u16 a) { return guest[a]; }
 #include "io/cdrom.c"
-#define write_port(a, v) ext1_io_w(a, v, 0, 0)
+#define write_port(a, v) ext1_io_w(a, v)
 
 void adpcm_set_control(adpcm_rate r, u8 a, u8 b, u8 c, u8 d) {}
 void adpcm_set_volume(u8 c, u8 l, u8 r) {}
@@ -195,74 +195,9 @@ static void compare(void)
   }
 }
 
-/* The read loop of the System Card at $EA99, entered with Y = 0. An event is due
- * every span cycles, which no copy may pass. */
-static u32 read_loop(u32 to, u32 count, u32 locked, s32 span)
-{
-  static const u8 code[] = {
-    0xad, 0x08, 0x18, 0x91, 0xfa, 0xa5, 0xf8, 0xd0, 0x02, 0xc6, 0xf9,
-    0x3a, 0x85, 0xf8, 0x05, 0xf9, 0xf0, 0x0a, 0xc8, 0xd0, 0xeb, 0xe6,
-    0xfb, 0xca, 0xd0, 0xe6, 0x80, 0xc4};
-  u32 y = 0, reads = 0;
-  s32 left = span;
-  memset(guest, 0, sizeof(guest));
-  memcpy(guest + 0xea99, code, sizeof(code));
-  for (int i = 0; i < 7; ++i)
-    g_mpr_write[i] = locked >> i & 1 ? NULL : guest + i * 0x2000;
-  g_mpr_write[7] = NULL;
-  guest[0x20f8] = count;
-  guest[0x20f9] = count >> 8;
-  guest[0x20fa] = to;
-  guest[0x20fb] = to >> 8;
-  do {
-    g_cpu.y = y;
-    cd_cycles = 0;
-    u8 v = ext1_io_r(8, 0xea9c, left);
-    y = g_cpu.y;
-    assert(!cd_cycles || (s32)cd_cycles < left);
-    left -= cd_cycles + 38;
-    if (left <= 0)
-      left += span;
-    u32 a = (guest[0x20fa] | guest[0x20fb] << 8) + y;
-    guest[a] = v;
-    g_mpr_write[a >> 13] = guest + (a & 0xe000); /* as jit_store does */
-    if (!guest[0x20f8]--)
-      --guest[0x20f9];
-    y = (y + 1) & 255;
-    if (!y && (guest[0x20f8] | guest[0x20f9]))
-      ++guest[0x20fb];
-    ++reads;
-  } while (guest[0x20f8] | guest[0x20f9]);
-  return reads;
-}
-
-static void page_copy(void)
-{
-  u32 seed = 1;
-  for (int t = 0; t < 2000; ++t) {
-    seed = seed * 1103515245 + 12345;
-    u32 to = 0x4000 + (seed >> 8) % 0x6000, count = 1 + (seed >> 5) % 0x4000;
-    ext1_reset();
-    sectors = 12;
-    lba = disc_count = 0;
-    read_chunk();
-    s32 span = t & 1 ? 119665 : 1000 + (seed >> 10) % 20000;
-    g_cpu.speed = 1;
-    u32 reads = read_loop(to, count, seed >> 24 & ~2, span); /* not the zero page */
-    for (u32 i = 0; i < count; ++i)
-      assert(guest[to + i] == pattern(i));
-    assert(!guest[to - 1] && !guest[to + count]);
-    assert(guest[0x20fa] == (u8)to);
-    assert(guest[0x20fb] == (u8)((to >> 8) + ((count - 1) >> 8)));
-    /* One at each end of a page, bank and span, and up to 256 at first */
-    assert(reads <= 72 * 3 + count * 38 / span * 2 + 8 && ext1_io_r(8, 0, 0) == pattern(count));
-  }
-}
-
 int main(void)
 {
   read_time();
-  page_copy();
   transfer(0xfffc, 0);
   transfer(0xffff, 3);
   ext1_reset();

@@ -1,4 +1,4 @@
-/* The CD BIOS of the System Card in native code (make BIOS=hle).
+/* The CD BIOS of the System Card in native code.
  *
  * Bank 0 has the usual entry points at $E000, but each is only a trap: an unused
  * opcode, the number of the call and an RTS. The interpreter passes it to bios_trap
@@ -9,14 +9,13 @@
  * Calls that take long do as much as fits before the next event and leave the PC
  * at a trap that goes on, so games get their interrupts meanwhile.
  *
- * Without a System Card in the build, calls of the kinds listed at bios_missing do
- * nothing. With one, they run on it.
+ * The graphics calls (grp_bios) do nothing, see bios_missing.
  */
 #include "top.h"
 #include "low.h"
 #include "cdmem.h"
 
-#if BIOS_HLE
+#if CD_GAMES
 
 /* Fast clocks per byte. The loops of the card take 38 and 70. The disc or a second
  * of standing still is what players wait for, so this is close to the time that the
@@ -77,22 +76,18 @@ enum {
 #define RTI_AT 0xE8E2	/* unused hooks point here */
 #define PRINT_AT 0xC950	/* a routine of the card's own title in bank 1, which Valis calls */
 
-/* The PSG and graphics drivers and two calls after them. Counts
- * calls that a game made without a card to do them. */
+/* Counts the calls that a game made and that are not here. */
 u8 bios_missing[CALLS];
-static u8 have_card;
 
-static int native(int n)
-{
-  return n <= BM_FILES || (n >= EX_GETVER && n <= MA_ATNI) || n == EX_MEMOPEN || n == EX_COLORCMD || n >= MA_MUL16S || n == PSG_BIOS || n == PSG_DRIVER;
-}
+/* RTS, in case of a call to anywhere else. Bank 1 is the same memory, since the few places
+ * that are used in either do not overlap. */
+u8 bios_bank[0x2000] __attribute__((aligned(4)));
 
-void bios_install(u8 *bank, int card)
+void bios_install(void)
 {
-  have_card = card;
+  u8 *const bank = bios_bank;
+  memset32(bank, 0x60606060, sizeof(bios_bank));
   for (int n = 0; n < CALLS; ++n) {
-    if (card && !native(n))
-      continue;
     u8 *p = bank + n * 3;
     p[0] = BIOS_OPCODE;
     p[1] = n;
@@ -113,7 +108,7 @@ void bios_install(u8 *bank, int card)
     p[2] = 0x60;
   }
   bank[RTI_AT & 0x1FFF] = 0x40;
-  p = bank + 0x2000 + (PRINT_AT & 0x1FFF);
+  p = bank + (PRINT_AT & 0x1FFF);
   p[0] = BIOS_OPCODE;
   p[1] = PRINT;
   p[2] = 0x60;
@@ -877,7 +872,7 @@ static int play(void)
   send(10);
   if (mode == 2) {
     R(STREAM) = 0;
-    ext1_io_w(2, io_r(0x1802) | 0x20, 0, 0);
+    ext1_io_w(2, io_r(0x1802) | 0x20);
   }
   return 0;
 }
@@ -893,7 +888,7 @@ static int search(void)
     return transact(10, 0, 0);
   send(10);
   R(STREAM) = 0;
-  ext1_io_w(2, io_r(0x1802) | 0x20, 0, 0);
+  ext1_io_w(2, io_r(0x1802) | 0x20);
   return 0;
 }
 
@@ -922,7 +917,7 @@ static int pause_audio(void)
 /* ---- ADPCM ---- */
 
 static u8 ad_port(int n) { return ext1_io_r(n, 0, 0); }
-static void ad_set(int n, u8 v) { ext1_io_w(n, v, 0, 0); }
+static void ad_set(int n, u8 v) { ext1_io_w(n, v); }
 static void ad_bits(int n, u8 set, u8 clear) { ad_set(n, (ad_port(n) | set) & ~clear); }
 
 static void ad_pointer(u16 v)

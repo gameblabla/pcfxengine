@@ -1,18 +1,20 @@
-"""Compare the native CD BIOS (src/bios, BIOS=hle) with the System Card.
+"""Compare the native CD BIOS (src/bios) with what the System Card did.
 
 usage: bios.py [--frames N] [-v]
 
-A test disc makes the same calls on both. After each one it saves the registers, the
-BIOS's part of the zero page and its variables at $2200. These have to be the same, and
-so do the registers of the VDC, VRAM and the colors at the end, but for what is listed at
-IGNORE. The native one runs without the card, and then with it for the calls that only that has.
+A test disc makes calls. After each one it saves the registers, the BIOS's part of the zero
+page and its variables at $2200. These have to be the same as in a recording of the card, and
+so do the registers of the VDC, VRAM, the colors and other memory at the end, but for what is
+listed at IGNORE. tests/bios.json.gz is that recording. It was made before the emulator lost its
+support for the card (a622abb), so calls can only be added to the test with that version.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+import gzip
+import hashlib
+import json
 from pathlib import Path
 import struct
 import tempfile
-import threading
 
 import cdcopy
 from cdcopy import DATA_SECTOR, STEP, W16
@@ -21,7 +23,6 @@ LOG_BANK, RECORD, PER_BANK = 0x68, 256, 32
 # Registers and flags at 0, the zero page from $F0 at 16, $2200 from 32 on
 VARS = 32
 names = []
-CARD = set()	# calls that need it
 flags = []	# which bits of P count, and which registers
 
 # What games have no use for: counters and scratch of the card's own loops, and the
@@ -30,15 +31,7 @@ IGNORE = {0x2241, 0x2247, 0x2248, 0x2249, 0x227A, 0x227B, 0x2268, 0x2280, 0x2281
           *range(0x22B3, 0x22C0), 0x226F, 0x2270, 0x2271, 0x225C, 0x225F}
 
 
-lock = threading.Lock()
-
-
 def program():
-    with lock:	# three discs are made at once, and names and flags are global
-        return make_program()
-
-
-def make_program():
     b = bytearray()
     names.clear()
     flags.clear()
@@ -231,13 +224,10 @@ def make_program():
     call("bm_files after delete", 29, ax=1, bx=0x3580, **bm)
     call("bm_read after delete", 26, ax=0x330C, bx=0x3540, cx=0x10, dx=0, **bm)
     call("bm_free at the end", 25, **bm)
-    # ---- what src/bios leaves to the card ----
-    CARD.clear()
-    first = len(names)
+    # ---- sound, see also psg.c ----
     put(0x20E7, 0x80)
     call("psg off", 72, dx=0x0100, p=0)
     call("psg on", 72, ax=1, dx=0x0000, p=0)
-    CARD.update(range(first, len(names)))
     # ---- interrupts ----
     hook = bytes.fromhex("e6 40 ba 86 41 a9 55 a2 66 a0 77 60")	# INC $40 / TSX / STX $41 / change A, X, Y / RTS
     raster = bytes.fromhex("e6 42 ba 86 43 a9 55 a2 66 a0 77 60")
@@ -283,18 +273,22 @@ def state(path):
     return chunk(b"\x04VRAM"), chunk(b"palette_table")[:1024]
 
 
-def compare(kind, runs, verbose):
+def results(ram, bank, sym, vram, colors):
+    """What is compared: the record of each call and hashes of the memory"""
+    log = b"".join(bank(LOG_BANK + i) for i in range(len(names) // PER_BANK + 1))
+    memory = {"VDC registers": ram[0x1144:0x116C], "VRAM": vram, "colors": colors, "ADPCM RAM": ram[sym["_samples"]:][:65536],
+              "backup RAM": ram[sym["_g_backup"]:][:0x2000], "RAM at $3300": ram[sym["_g_cpuram"] + 0x1300:][:0x300],
+              **{f"bank {i:02x}": bank(i) for i in range(0x74, 0x88)}}
+    return {"calls": [[name, log[n*RECORD:n*RECORD + VARS + 0xC0].hex()] for n, name in enumerate(names)],
+            "memory": {k: hashlib.sha1(v).hexdigest() for k, v in memory.items()}}
+
+
+def compare(card, ours, verbose):
     bad = 0
-    logs = []
     known = set()
-    for ram, bank, seen, steps, sym in (r[0] for r in runs):
-        if steps not in seen:
-            print("did not get to the end")
-            bad += 1
-        logs.append(b"".join(bank(LOG_BANK + i) for i in range(len(names) // PER_BANK + 1)))
-    for n, name in enumerate(names):
-        if n in CARD and kind == "hle": continue
-        x, y = (log[n*RECORD:(n+1)*RECORD] for log in logs)
+    assert [c[0] for c in card["calls"]] == names, "the recording is of other calls"
+    for n, (name, a) in enumerate(card["calls"]):
+        x, y = bytes.fromhex(a), bytes.fromhex(ours["calls"][n][1])
         what = [f"{r} {x[i]:02x} {y[i]:02x}" for i, r in enumerate("AXYPS")
                 if (x[i] ^ y[i]) & (flags[n][0] if r == "P" else 255) and r in flags[n][1]]
         more = [f"${0xE0 + i:02X} {x[i]:02x} {y[i]:02x}" for i in range(16, 32)
@@ -306,20 +300,13 @@ def compare(kind, runs, verbose):
         known = set(more)
         if what:
             bad += 1
-            print(f"{n} {name} (card, {kind}): " + ", ".join(what))
+            print(f"{n} {name} (card, native): " + ", ".join(what))
         elif verbose: print(f"{n} {name}: ok")
-    (ram, bank, *_, sym), (ram2, bank2, *_, sym2) = (r[0] for r in runs)
-    for name, a, b in (("VDC registers", ram[0x1144:0x116C], ram2[0x1144:0x116C]), ("VRAM", runs[0][1][0], runs[1][1][0]),
-                       ("colors", runs[0][1][1], runs[1][1][1]),
-                       ("ADPCM RAM", ram[sym["_samples"]:][:65536], ram2[sym2["_samples"]:][:65536]),
-                       ("backup RAM", ram[sym["_g_backup"]:][:0x2000], ram2[sym2["_g_backup"]:][:0x2000]),
-                       ("RAM at $3300", ram[sym["_g_cpuram"] + 0x1300:][:0x300], ram2[sym2["_g_cpuram"] + 0x1300:][:0x300]),
-                       *((f"bank {i:02x}", bank(i), bank2(i)) for i in range(0x74, 0x88))):
-        d = [i for i in range(len(a)) if a[i] != b[i]]
-        if d:
+    for name, a in card["memory"].items():
+        if a != ours["memory"][name]:
             bad += 1
-            print(f"{name}: {len(d)} bytes from {d[0]:x} to {d[-1]:x} differ, first {a[d[0]:d[0]+8].hex()} {b[d[0]:d[0]+8].hex()}")
-    print(f"{kind}: {len(names)} calls, {bad} differences")
+            print(f"{name} differs")
+    print(f"{len(names)} calls, {bad} differences")
     return bad
 
 
@@ -328,14 +315,13 @@ def main():
     p.add_argument("--frames", type=int, default=3000)
     p.add_argument("-v", action="store_true", help="name the calls")
     args = p.parse_args()
-    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(3) as pool:
-        def one(n):
-            path = Path(tmp) / ("card", "hle", "both")[n]
-            out = cdcopy.run(path, "", args.frames, program, (("BIOS=card",), ("BIOS=hle", "SYSCARD="), ("BIOS=hle", "SYSCARD=syscard3.pce"))[n], not n)
-            return out, state(path)
-        runs = list(pool.map(one, (0, 1, 2)))
-    bad = compare("hle", runs[:2], args.v) + compare("hle with the card", runs[::2], args.v)
-    raise SystemExit(bad != 0)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "run"
+        ram, bank, seen, steps, sym = cdcopy.run(path, "", args.frames, program)
+        assert steps in seen, "did not get to the end"
+        ours = results(ram, bank, sym, *state(path))
+    card = json.loads(gzip.decompress(Path(__file__).with_name("bios.json.gz").read_bytes()))
+    raise SystemExit(compare(card, ours, args.v) != 0)
 
 
 if __name__ == "__main__":

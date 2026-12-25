@@ -1,8 +1,9 @@
 #include "low.h"
+#include "cdmem.h"
 	.section .text
 	.balign	16
 
-#if BIOS_HLE
+#if CD_GAMES
 /* I/O handlers and jit_update may take time off the countdown in r20 or end the
  * span, but C code uses that register for values of its own. */
 	.macro	GUEST name, target
