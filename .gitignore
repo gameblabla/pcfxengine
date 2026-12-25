@@ -8,6 +8,7 @@ lbas.h
 __pycache__/
 
 gamefx-*/
+obj/
 .toolchain
 build-prof/
 tests/roms/

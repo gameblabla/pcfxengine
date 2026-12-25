@@ -2,8 +2,13 @@ DEBUG = 0
 
 # jit = assembly interpreter plus translator, asm = interpreter only
 CPU_CORE       = jit
-# 0 = HuCard, 1 = Super CD-ROM2, 2 = that and the Arcade Card
-CD_MEMORY     ?= 1
+# 0 = HuCard, 1 = Super CD-ROM2, 2 = that and the Arcade Card, both = a disc with 1 and 2, see src/disc.S
+CD_MEMORY     ?= both
+# Where objects go, and which of the two programs this is. Only for the builds that "both" starts.
+O             ?=
+DISC_PART     ?= 0
+# Where the first keeps the second, up to the end of the RAM
+KEPT           = 0x1d0000
 # HuCard support needs the card in the build: HUCARD=game.pce. CD builds go without it by
 # default, which leaves more room and shorter code for CD games.
 ifeq ($(CD_MEMORY),0)
@@ -30,6 +35,8 @@ CFLAGS        += -DBOOT_HUCARD=$(BOOT_HUCARD)
 ASFLAGS       += -DBOOT_HUCARD=$(BOOT_HUCARD)
 CFLAGS        += -DPCE_CD_MEMORY=$(CD_MEMORY)
 ASFLAGS       += -DPCE_CD_MEMORY=$(CD_MEMORY)
+CFLAGS        += -DDISC_PART=$(DISC_PART) -DKEPT=$(KEPT)
+ASFLAGS       += -DDISC_PART=$(DISC_PART) -DKEPT=$(KEPT)
 
 # us = TurboGrafx-16. Most US HuCards refuse to run on a Japanese console.
 REGION        ?= jp
@@ -79,8 +86,10 @@ endif
 
 CFLAGS        += -std=gnu99 -ffreestanding
 
-ELF_TARGET     = fxeng.elf
-BIN_TARGET     = fxeng.bin
+OBJECTS       := $(addprefix $(O),$(OBJECTS))
+
+ELF_TARGET     = $(O)fxeng.elf
+BIN_TARGET     = $(O)fxeng.bin
 ADD_FILES      = 
 CDOUT          = fxeng_cd
 CFLAGS        += -Isrc/
@@ -101,8 +110,8 @@ OBJCOPY        = $(V810_LLVM)/bin/llvm-objcopy
 CFLAGS        += -Wno-deprecated-non-prototype -Wno-constant-conversion
 GAMEFX_TOOLS   = V810_LLVM=$(V810_LLVM)
 # An undefined name in #if is 0, which would leave things out without a word.
-CFLAGS        += -Wundef-prefix=CD_,PCE_,BOOT_,HUCARD_ -Werror=undef-prefix
-ASFLAGS       += -Wundef-prefix=CD_,PCE_,BOOT_,HUCARD_ -Werror=undef-prefix
+CFLAGS        += -Wundef-prefix=CD_,PCE_,BOOT_,HUCARD_,DISC_ -Werror=undef-prefix
+ASFLAGS       += -Wundef-prefix=CD_,PCE_,BOOT_,HUCARD_,DISC_ -Werror=undef-prefix
 else
 CC             = v810-gcc
 AS             = v810-gcc
@@ -118,40 +127,73 @@ LDFLAGS       += -T$(LIBGAMEFX)/ldscripts/v810.x $(GAMEFX_BUILD)/crt0.o --as-nee
 
 .PHONY: all cd clean install .FORCE
 
+ifeq ($(CD_MEMORY),both)
+ifeq ($(BOOT_HUCARD),1)
+$(error BOOT_HUCARD=1 needs CD_MEMORY=1 or 2)
+endif
+all: $(TARGETS)
+obj/super/fxeng.bin: .FORCE $(GAMEFX_BUILD)/libgamefx.a
+	@$(MAKE) CD_MEMORY=1 DISC_PART=1 O=obj/super/ obj/super/fxeng.bin
+# This one does without the HuCard, and uses its RAM.
+obj/arcade/fxeng.bin: .FORCE $(GAMEFX_BUILD)/libgamefx.a
+	@$(MAKE) CD_MEMORY=2 DISC_PART=2 HUCARD= O=obj/arcade/ obj/arcade/fxeng.bin
+$(BIN_TARGET): src/disc.S src/disc.ld src/cdmem.h obj/super/fxeng.bin obj/arcade/fxeng.bin
+	$(AS) $(ASFLAGS) -DFIRST='"obj/super/fxeng.bin"' -DSECOND='"obj/arcade/fxeng.bin"' $< -c -o obj/disc.o
+	$(LD) -T src/disc.ld obj/disc.o -o obj/disc.elf
+	@set -- $$($(NM) obj/disc.elf | awk '$$3=="_kept" || $$3=="_kept_end" {print "0x"$$1}' | sort); \
+	test $$(($$2 - $$1)) -le $$((0x200000 - $(KEPT))) || { echo "The Arcade build does not fit behind KEPT"; exit 1; }
+	$(OBJCOPY) -O binary obj/disc.elf $@
+# For its symbols
+$(ELF_TARGET): obj/super/fxeng.bin
+	cp obj/super/fxeng.elf $@
+else
 all: $(OBJECTS) $(TARGETS)
+endif
 
 $(CD_OBJECTS): .FORCE lbas.h
 
 # Objects of the two toolchains, or of other options, cannot be linked together.
-OPTIONS = $(TOOLCHAIN) $(CPU_CORE) $(CD_MEMORY) $(HUCARD) $(BOOT_HUCARD) $(REGION) $(DEBUG) $(DEFS)
-$(OBJECTS): .toolchain
-.toolchain: .FORCE
+OPTIONS = $(TOOLCHAIN) $(CPU_CORE) $(CD_MEMORY) $(DISC_PART) $(HUCARD) $(BOOT_HUCARD) $(REGION) $(DEBUG) $(DEFS)
+$(OBJECTS): $(O).toolchain
+$(O).toolchain: .FORCE
+	@mkdir -p $(@D)
 	@echo '$(OPTIONS)' | cmp -s - $@ || echo '$(OPTIONS)' > $@
 
-src/cpu/asm/core.o: src/cpu/asm/ops.inc.S src/cpu/asm/prims.inc.S src/cpu/jit/rt.S src/cpu/jit/jit.h
+$(O)src/cpu/asm/core.o: src/cpu/asm/ops.inc.S src/cpu/asm/prims.inc.S src/cpu/jit/rt.S src/cpu/jit/jit.h
 # Speed comes from a small footprint in the instruction cache here.
-src/cpu/jit/jit.o: CFLAGS += -O2
-src/cpu/jit/jit.o: src/cpu/jit/jit.h
-src/rom/tmprom.o: .FORCE
-src/mem.o src/io/arcade.o: src/cdmem.h .FORCE
-src/io/cdrom.o: src/io/adpcm.h src/bios/bios.h
-src/bios/bios.o src/bios/psg.o: src/bios/bios.h src/bios/psgdata.h src/low.h .FORCE
-src/cpu/c/core.o: src/cpu/c/core.c src/cpu/c/ops.inc.c src/cpu/c/prims.inc.c
+$(O)src/cpu/jit/jit.o: CFLAGS += -O2
+$(O)src/cpu/jit/jit.o: src/cpu/jit/jit.h
+$(O)src/rom/tmprom.o: .FORCE
+$(O)src/mem.o $(O)src/io/arcade.o: src/cdmem.h .FORCE
+$(O)src/io/cdrom.o: src/io/adpcm.h src/bios/bios.h
+$(O)src/bios/bios.o $(O)src/bios/psg.o: src/bios/bios.h src/bios/psgdata.h src/low.h .FORCE
+$(O)src/cpu/c/core.o: src/cpu/c/core.c src/cpu/c/ops.inc.c src/cpu/c/prims.inc.c
 
-%.o: %.S
+$(O)%.o: %.S
+	@mkdir -p $(@D)
 	$(AS) $(ASFLAGS) $< -c -o $@
-%.o: %.s
+$(O)%.o: %.s
+	@mkdir -p $(@D)
 	$(AS) $(ASFLAGS) $< -c -o $@
-%.o: %.c
+$(O)%.o: %.c
+	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $< -c -o $@
 $(GAMEFX_BUILD)/libgamefx.a: .FORCE
 	@$(MAKE) -s -f $(LIBGAMEFX)/Makefile BUILD=$(CURDIR)/$(GAMEFX_BUILD) $(GAMEFX_TOOLS)
-%.elf: $(OBJECTS) $(GAMEFX_BUILD)/libgamefx.a
+ifneq ($(CD_MEMORY),both)
+ifeq ($(DISC_PART),1)
+LDFLAGS       += --defsym __stack=$(KEPT)
+RAM_END        = $(KEPT) - 0x4000
+else
+RAM_END        = 0x1fc000
+endif
+$(ELF_TARGET): $(OBJECTS) $(GAMEFX_BUILD)/libgamefx.a
 	$(LD) $(LDFLAGS) $(OBJECTS) $(LIBS) -o $@
 	@end=$$($(NM) $@ | awk '$$3=="__end" {print "0x"$$1}'); \
-	test $$((end)) -le $$((0x1fc000)) || { echo "Image exceeds RAM with 16 KiB stack reserve. Leave HUCARD out"; exit 1; }
-%.bin: %.elf
+	test $$((end)) -le $$(($(RAM_END))) || { echo "Image exceeds RAM with 16 KiB stack reserve. Leave HUCARD out"; exit 1; }
+$(BIN_TARGET): $(ELF_TARGET)
 	$(OBJCOPY) -O binary $< $@
+endif
 cd: $(TARGETS)
 	bincat out.bin lbas.h $(BIN_TARGET) $(ADD_FILES)
 	make cdclean -C .
