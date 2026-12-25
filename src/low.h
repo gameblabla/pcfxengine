@@ -85,6 +85,10 @@
 #ifndef RASTER_LEAD
 #define RASTER_LEAD 32
 #endif
+/* The same if the split is near the top of the picture */
+#ifndef RASTER_LEAD_TOP
+#define RASTER_LEAD_TOP 16
+#endif
 
 #ifndef __ASSEMBLER__
 #define LOW8(a) (*(volatile u8*)(a))

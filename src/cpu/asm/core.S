@@ -277,8 +277,20 @@ event_frame:	/* r10 = elapsed cycles */
 	addi	263, r12, r12		/* TETSU still counts the last frame */
 2:	addi	-RASTER_LEAD, r12, r12
 	cmp	15, r12			/* the timer is up to 8 lines early */
+	bgt	4f
+	/* A split near the top of the picture leaves only a few lines from the VBlank to this
+	 * warning, which starting the frame takes up. So a guest that is on time looks late. Its
+	 * VBlank handler would be interrupted at once, and Dracula X then waits for its flag for
+	 * good. Look again later. */
+	ld.h	LOW_VDC+4+12[r0], r11
+	andi	0x3FF, r11, r11
+	ld.h	LOW_RP_TOP[r0], r15
+	add	r15, r11		/* lines from the VBlank to the first warning */
+	cmp	15, r11
+	bgt	2f
+	addi	RASTER_LEAD-RASTER_LEAD_TOP, r12, r12
 	ble	2f
-	shl	3, r12			/* times 88 as in vdc.S */
+4:	shl	3, r12			/* times 88 as in vdc.S */
 	mov	r12, r11
 	shl	1, r11
 	add	r11, r12

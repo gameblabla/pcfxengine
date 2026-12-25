@@ -2,7 +2,8 @@
 
 Generated HuCards wait for their interrupt handler in loops that call
 subroutines, which store, push and patch zero page on the way. Some do work or
-count in between, so not all may be skipped. Both cores have to agree on the
+count in between, so not all may be skipped. Others wait with BBR and BBS, alone
+or after some loads. Both cores have to agree on the
 state in every frame, see lockstep.py. The interpreter runs all iterations.
 """
 from argparse import Namespace
@@ -46,6 +47,24 @@ def rom(sub, branch):
     return image
 
 
+# Loops that wait for bits of the byte that the handler counts up: BBR0, BBS0 and BBR1 $20
+BITS = {
+    "alone": "0f 20 fd e6 3a 8f 20 fd e6 3b 1f 20 fd e6 3c",
+    "loads": "a5 3a ea 0f 20 fa 85 3d e6 3a a6 3a 8f 20 fb 86 3e",
+    "stores": "0f 20 02 80 04 e6 3a 80 f7 e6 3b 8f 20 fd",
+    "changes": "18 a5 3a 69 01 85 3a 0f 20 f9 e6 3b 8f 20 fd",
+}
+
+
+def bit_rom(name):
+    c = bytearray.fromhex("78 d4 a2 ff 9a a9 ff 53 01 a9 f8 53 02 82 74 00 e8 d0 fb")
+    c += reg(5, 0) + reg(13, 0xef) + reg(12, 0xf02) + bytes.fromhex("a9 05 8d 02 14") + reg(6, 0x60) + reg(5, 0x0c)
+    c += bytes.fromhex("58")
+    top = len(c)
+    c += bytes.fromhex(BITS[name]) + bytes([0x4c, top & 255, 0xe0])
+    return finish(c, bytes.fromhex("48 ad 00 00 e6 20 68 40"))
+
+
 def main():
     args = Namespace(cores="asm,jit", guest=300, frames=1700, defs="", loose=False)
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(4) as pool:
@@ -54,6 +73,9 @@ def main():
             for branch in (0, 1):
                 cards.append(Path(tmp) / f"{sub}{branch}.rom")
                 cards[-1].write_bytes(rom(sub, branch) * 4)
+        for name in BITS:
+            cards.append(Path(tmp) / f"bit_{name}.rom")
+            cards[-1].write_bytes(bit_rom(name) * 4)
         results = list(pool.map(lambda c: lockstep.check(c, args), cards))
     for _, text in results:
         print(text)
