@@ -317,7 +317,7 @@ def main():
     args = p.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "run"
-        ram, bank, seen, steps, sym = cdcopy.run(path, "", args.frames, program)
+        ram, bank, seen, steps, sym = cdcopy.run(path, "-DBACKUP_SIZE=8192", args.frames, program)
         assert steps in seen, "did not get to the end"
         ours = results(ram, bank, sym, *state(path))
     card = json.loads(gzip.decompress(Path(__file__).with_name("bios.json.gz").read_bytes()))

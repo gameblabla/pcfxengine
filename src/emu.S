@@ -3,6 +3,7 @@
 
 /* Set this to play an HES file instead of a full game */
 #define USING_HES 0
+#include "cdmem.h"
 
 	.global	_emu_init
 	.global	_emu_reset
@@ -68,7 +69,17 @@ _emu_loop:
 	movhi	hi(_g_running), r0, r10
 	ld.w	lo(_g_running)[r10], r11
 	cmp	0, r11
+	bne	1f
+#if CD_GAMES
+	movhi	hi(_g_menu), r0, r10
+	ld.b	lo(_g_menu)[r10], r11
+	cmp	0, r11
 	be	_emu_loop
+	jr	_menu_return		/* does not come back */
+#else
+	br	_emu_loop
+#endif
+1:
 	ori	50000, r0, r6
 	jal	_cpu_run
 #if JIT

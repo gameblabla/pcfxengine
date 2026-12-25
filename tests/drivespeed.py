@@ -145,14 +145,13 @@ def run(boot, slow, arcade):
     path = boot / f"{'1x' if slow else '2x'}_{'arcade' if arcade else 'super'}"
     path.mkdir()
     make_disc(path)
-    # The speed is the entry above the first. Then to "With Arcade Card" or "CD-ROM2".
-    keys = (["UP", "RIGHT"] if slow else []) + (["UP"] * (1 if slow else 2) if arcade else ["DOWN"] if slow else [])
-    pad = ["900 NONE"]
-    for i, key in enumerate(keys):
-        pad += [f"{1100 + i * 30} {key}", f"{1110 + i * 30} NONE"]
-    (path / "pad").write_text("\n".join([*pad, "1300 0x01", "1330 NONE", "1450 0x01", "1480 NONE"]) + "\n")
+    # The speed comes after the three kinds of games. "With Arcade Card" is right above it.
+    keys = ["DOWN"] * (3 if slow else 2 if arcade else 0) + (["RIGHT"] if slow else [])
+    if slow:
+        keys += ["UP"] * (1 if arcade else 3)
+    (path / "pad").write_text(cdboot.menu_pad(*keys))
     words = [x for a in (0x1028, STAGE) for x in ("--ram-word", hex(a))]
-    subprocess.run([EMU, "../boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
+    subprocess.run([EMU, "--save-dir", ".", "../boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
                     "--frames", "3600", "--ram-csv", "log.csv", *words, "--dump", "ram", "ram",
                     "--screenshot", "end.png"], cwd=path, check=True, stdout=subprocess.DEVNULL)
     ram = (path / "ram").read_bytes()

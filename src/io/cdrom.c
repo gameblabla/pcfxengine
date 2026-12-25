@@ -3,6 +3,7 @@
 #include "cdmem.h"
 #include "low.h"
 #include "disc.h"
+#include "save.h"
 #include <eris/cd.h>
 #include <eris/scsi.h>
 #include <pcfx/sound.h>
@@ -627,6 +628,10 @@ void cd_poll(void)
     }
     audio_poll = g_cpu.frames + wait;
   }
+#if CD_GAMES
+  if (g_cd_mode)
+    save_poll();
+#endif
   sample_poll();
 }
 
@@ -1009,6 +1014,25 @@ void ext1_io_w(u16 adr, u8 dat)
 }
 
 #if CD_GAMES
+/* 16 KiB or more for a moment, or 0 while a game takes data from there */
+u8 *cd_borrow(void)
+{
+  if (phase == DATA || (job.count && job.taken))
+    return 0;
+  disc_count = 0;
+  return disc;
+}
+
+/* Before the menu comes back */
+void cd_stop(void)
+{
+  static const u8 pause[10] = {0xda};
+  phase = FREE;
+  sectors = 0;
+  stop_reading();
+  drive((u8*)pause, 10, 0);
+}
+
 /* ---- what the native BIOS calls, see bios/bios.c ---- */
 
 /* Send a command of n bytes. A status that nobody took yet is dropped. */

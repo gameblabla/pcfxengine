@@ -27,6 +27,8 @@ u8 psg_call(int n, u8 al, u8 ah);
 u32 psg_step(void);
 
 /* cdrom.c */
+u8 *cd_borrow(void);
+void cd_stop(void);
 void cd_command(const u8 *c, int n);
 u32 cd_data(const u8 **from);
 void cd_take(u32 n);

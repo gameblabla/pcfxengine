@@ -1,5 +1,7 @@
 #include "top.h"
 #include "cdmem.h"
+#include "low.h"
+#include "save.h"
 
 int g_running;
 
@@ -16,9 +18,30 @@ void card_start(int running)
 }
 #endif
 
+#if CD_GAMES
+/* A MODE switch was moved: start over, with the menu. The startup code clears all other memory, only the settings
+ * and the backup RAM stay. This also works for the second program, while the first is no longer there. */
+void menu_return(void)
+{
+  if(g_cd_mode) {
+    save_now();
+    cd_stop();
+  }
+  backdrop_off();
+  irq_disable();
+  vdc_setreg(0, VDC_REG_CR, 0);
+  emu_reset();
+  LOW32(LOW_AGAIN) = AGAIN;
+  ((void (*)(void))0x8000)();
+}
+#endif
+
 int main(int argc, char *argv[])
 {
-  int i;
+  int i, again = LOW32(LOW_AGAIN) == AGAIN;
+  LOW32(LOW_AGAIN) = 0;
+  if(!again && DISC_PART != 2) LOW32(LOW_KEEP) = 0;
+  *(volatile u16*)LOW_KEEP = 1;
   /* Mask off all the IRQs then let the CPU manage interrupts */
   irq_set_mask(0xFF);
   irq_enable();
@@ -38,9 +61,12 @@ int main(int argc, char *argv[])
   g_running = 1;
 
   ui_init();
-  ui_boot();
+  ui_boot(again);
 #if DISC_PART == 1
   if(g_cd_mode && g_card == CARD_USE) card_start(0);
+#endif
+#if CD_GAMES
+  if(g_cd_mode) save_load();
 #endif
   emu_init();
 

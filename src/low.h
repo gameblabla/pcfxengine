@@ -60,8 +60,13 @@
 #define LOW_JIT_SPARSE	0x5800	/* Arcade build: JIT_TABLES * 8 pointers, see new_chunk */
 #define LOW_JIT_MARKS	0x5B00	/* CD builds: 4 KiB, see mark_of */
 
-#define LOW_CD_1X	0x7C00	/* 1: sectors arrive as on a PC Engine, see io/cdrom.c. The menu sets it for both
-				 * programs of the disc. The startup code of the second clears what is below. */
+/* What the menu set, for both programs of the disc, and after a return to the menu. The startup code clears
+ * what is below. It also copies something to $7C00-$7DFF if the first halfword there is 0. */
+#define LOW_KEEP	0x7C00	/* so this one is not */
+#define LOW_CD_1X	0x7C02	/* 1: sectors arrive as on a PC Engine, see io/cdrom.c */
+#define LOW_SAVE_TO	0x7C03	/* see save.h */
+#define LOW_AGAIN	0x7C04	/* AGAIN if a program started over to show the menu */
+#define AGAIN		0x4D454E55
 
 /* From this period on, translated blocks do not run past its end, see rt_bail. */
 #ifndef TIMER_EXACT
@@ -83,6 +88,7 @@
 
 #ifndef __ASSEMBLER__
 #define LOW8(a) (*(volatile u8*)(a))
+#define LOW32(a) (*(volatile u32*)(a))
 #endif
 
 #endif

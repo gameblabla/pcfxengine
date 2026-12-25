@@ -41,9 +41,8 @@ def run(boot, name, kept):
     path = boot / name.replace(" ", "_").replace(",", "")
     path.mkdir()
     disc(path, code)
-    pad = [f"{1100 + i * 60 + j} {b}" for i in range(downs) for j, b in ((0, "DOWN"), (20, "NONE"))]
-    (path / "pad").write_text("\n".join(["900 NONE", *pad, "1300 0x01", "1330 NONE", "1450 0x01", "1480 NONE"]) + "\n")
-    subprocess.run([EMU, "../boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
+    (path / "pad").write_text(cdboot.menu_pad(*["DOWN"] * downs))
+    subprocess.run([EMU, "--save-dir", ".", "../boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
                     "--frames", "2600", "--dump", "ram", "ram"], cwd=path, check=True, stdout=subprocess.DEVNULL)
     ram = (path / "ram").read_bytes()
     got = ram[0x3008], ram[0x3009], ram[0x1D0000:0x1D0000 + len(kept)] == kept
