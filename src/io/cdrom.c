@@ -103,12 +103,29 @@ static void read_chunk(void)
 
 /* PC-FX NEC commands share the PCE address formats. Consume the full
  * physical reply, including the padding absent from PCE TOC replies. */
-static int drive(u8 *cdb, int size, int count)
+#ifndef DRIVE_TRIES
+#define DRIVE_TRIES 4000000 /* about ten seconds */
+#endif
+static void free_bus(void)
 {
   eris_cd_bus_settle();
+  if (eris_scsi_get_phase() == SCSI_PHASE_BUS_FREE)
+    return;
+  /* A drive that is still at work takes no other command, and one sent anyway
+   * leaves the bus hanging for good. */
+  eris_scsi_reset();
+  for (int tries = 0; tries < 200000; ++tries)
+    if (eris_scsi_get_phase() == SCSI_PHASE_BUS_FREE)
+      break;
+}
+
+/* Seeking across the whole disc takes a second or more. */
+static int drive(u8 *cdb, int size, int count)
+{
+  free_bus();
   eris_scsi_command(cdb, size);
   int got = 0;
-  for (int tries = 0; tries < 200000; ++tries) {
+  for (int tries = 0; tries < DRIVE_TRIES; ++tries) {
     scsi_phase p = eris_scsi_get_phase();
     if (p == SCSI_PHASE_DATA_IN && got < count)
       got += eris_scsi_data_in(data + got, count - got);
@@ -117,7 +134,7 @@ static int drive(u8 *cdb, int size, int count)
     if (p == SCSI_PHASE_BUS_FREE)
       break;
   }
-  eris_cd_bus_settle();
+  free_bus();
   return 0;
 }
 
