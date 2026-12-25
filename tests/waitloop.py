@@ -47,7 +47,7 @@ def rom(sub, branch):
 
 
 def main():
-    args = Namespace(cores="asm,jit", guest=300, frames=1700, defs="")
+    args = Namespace(cores="asm,jit", guest=300, frames=1700, defs="", loose=False)
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(4) as pool:
         cards = []
         for sub in SUBS:

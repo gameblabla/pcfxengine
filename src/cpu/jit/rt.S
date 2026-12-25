@@ -59,6 +59,39 @@ _jit_cache_end:
 	mov	0, ERG_SHIFT
 	.endm
 
+/* Store r7 to guest address r12 and return to lp if that is data in a bank that
+ * also has translated code, see mem_w8. Otherwise go on with the address in r6,
+ * zero-extended. */
+	.macro	STORE_DATA
+	andi	0xFFFF, r12, r6
+#if PCE_CD_MEMORY
+	mov	r6, r11
+	shr	13, r11
+	ld.b	LOW_MPRVAL[r11], r10
+	shl	2, r11
+	ld.w	LOW_MPRMAP[r11], r11
+	cmp	0, r11
+	be	7f			/* I/O */
+	andi	0xFF, r10, r10
+	andi	0x1FFF, r6, r12
+	addi	-0x68, r10, r10		/* RAM_FIRST */
+	add	r12, r11
+	shl	10, r10
+	mov	r12, r1
+	shr	3, r1
+	add	r1, r10
+	movhi	hi(_code_map), r10, r10
+	ld.b	lo(_code_map)[r10], r10
+	andi	7, r12, r12
+	shr	r12, r10
+	andi	1, r10, r0
+	bne	7f
+	st.b	r7, 0[r11]
+	jmp	[lp]
+7:
+#endif
+	.endm
+
 /* ---- not live: C may be running ---- */
 
 /* Wait loop taken in translated code: branch PC, loop PC. */
@@ -220,6 +253,28 @@ _rt_idle_call:
 	jmp	[lp]
 1:	jr	idle_call_try
 
+rts_wrap:
+	addi	1, ERG_S, r10
+	andi	0x21FF, r10, r10	/* $2200 wraps to $2100 */
+	ori	0x100, r10, r10
+	addi	1, r10, ERG_S
+	andi	0x21FF, ERG_S, ERG_S
+	ori	0x100, ERG_S, ERG_S
+	ld.b	0[r10], r29
+	ld.b	0[ERG_S], r11
+	br	1f
+
+	.global	_rt_rts
+_rt_rts:
+	addi	-0x21FE, ERG_S, r0
+	bge	rts_wrap
+	ld.b	1[ERG_S], r29
+	ld.b	2[ERG_S], r11
+	add	2, ERG_S
+1:	andi	0xFF, r29, r29
+	shl	8, r11
+	or	r11, r29
+	add	1, r29
 /* Continue at guest address r29. The first entry takes it sign-extended. */
 	.global	_rt_dispatch, _rt_jmpw
 _rt_jmpw:
@@ -459,34 +514,6 @@ _rt_pull:
 	andi	0xFF, r10, r10
 	jmp	[lp]
 
-	.global	_rt_rts
-_rt_rts:
-	addi	-0x21FE, ERG_S, r0
-	bge	1f
-	ld.b	1[ERG_S], r29
-	ld.b	2[ERG_S], r11
-	add	2, ERG_S
-	andi	0xFF, r29, r29
-	shl	8, r11
-	or	r11, r29
-	add	1, r29
-	jr	_rt_jmpw
-1:
-	addi	1, ERG_S, r10
-	andi	0x21FF, r10, r10	/* $2200 wraps to $2100 */
-	ori	0x100, r10, r10
-	addi	1, r10, ERG_S
-	andi	0x21FF, ERG_S, ERG_S
-	ori	0x100, ERG_S, ERG_S
-	ld.b	0[r10], r29
-	ld.b	0[ERG_S], r11
-	andi	0xFF, r29, r29
-	shl	8, r11
-	or	r11, r29
-	add	1, r29
-	andi	0xFFFF, r29, r29
-	jr	_rt_dispatch
-
 /* RTI and PLP (next PC) continue in interpreter registers. */
 	.global	_rt_rti, _rt_plp
 _rt_rti:
@@ -566,7 +593,7 @@ _rt_st:
 	be	1f
 	st.b	r7, 0[r10]
 	jmp	[lp]
-1:	andi	0xFFFF, r12, r6
+1:	STORE_DATA
 	andi	0xFF, r7, r7		/* may have junk above */
 	jr	_mem_w8
 
@@ -584,12 +611,12 @@ _rt_stx:
 	be	1f
 	st.b	r7, 0[r10]
 	jmp	[lp]
-1:	addi	-8, sp, sp
+1:	STORE_DATA
+	addi	-8, sp, sp
 	st.w	lp, 0[sp]
 	movhi	hi(_jit_generation), r0, r1
 	ld.w	lo(_jit_generation)[r1], r1
 	st.w	r1, 4[sp]
-	andi	0xFFFF, r12, r6
 	jal	_mem_w8
 	ld.w	0[sp], lp
 	ld.w	4[sp], r12

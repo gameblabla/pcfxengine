@@ -294,6 +294,47 @@ _vce_tia:
 	add	r11, r12
 	mov	-1, r10
 	st.h	r10, 0[r12]
+1:	movhi	0x01FF, r0, r7
+	movea	0x01FF, r7, r7
+	/* Fades send the whole palette every frame. Most of it stays, so compare
+	 * eight colors at once if the addresses allow it. */
+4:	mov	r6, r9
+	or	r11, r9
+	andi	3, r9, r0
+	bne	6f
+5:	addi	-16, r8, r0
+	blt	6f
+	addi	-0x3F0, r11, r0
+	bgt	6f
+	mov	r13, r19
+	add	r11, r19
+	ld.w	0[r6], r10
+	ld.w	4[r6], r12
+	ld.w	8[r6], r16
+	ld.w	12[r6], r18
+	and	r7, r10
+	and	r7, r12
+	and	r7, r16
+	and	r7, r18
+	ld.w	0[r19], r9
+	xor	r9, r10
+	ld.w	4[r19], r9
+	xor	r9, r12
+	ld.w	8[r19], r9
+	xor	r9, r16
+	ld.w	12[r19], r9
+	xor	r9, r18
+	or	r12, r10
+	or	r16, r10
+	or	r18, r10
+	bne	6f
+	addi	16, r11, r11
+	andi	0x3FF, r11, r11
+	addi	16, r6, r6
+	addi	-16, r8, r8
+	bne	5b
+	br	7f
+6:	mov	8, r9			/* one by one for a while */
 1:	ld.b	0[r6], r10
 	ld.b	1[r6], r12
 	andi	0xFF, r10, r10
@@ -302,7 +343,6 @@ _vce_tia:
 	or	r12, r10
 	mov	r13, r12
 	add	r11, r12
-	/* Fades send the whole palette every frame. Most of it stays. */
 	ld.h	0[r12], r16
 	cmp	r10, r16
 	be	2f
@@ -324,8 +364,11 @@ _vce_tia:
 	andi	0x3FF, r11, r11
 	add	2, r6
 	add	-2, r8
+	be	7f
+	add	-1, r9
 	bne	1b
-	shr	1, r11
+	br	4b
+7:	shr	1, r11
 	st.h	r11, TBLADR[r0]
 	st.b	r0, PENDING[r0]
 	mov	1, r10
