@@ -434,7 +434,11 @@ The most used runtime routines are next to each other and end where those of
 in the cache. The Fractal Engine demo is 2% slower if the latter moves by half
 the cache.
 
-The cache takes 192 KiB and the block tables 256 KiB (see `jit.h`), less with the Arcade Card.
+The block tables take 256 KiB (see `jit.h`). The cache takes 512 KiB in builds without HuCards and 192 KiB with them.
+The Arcade Card leaves less for both. The tables have 15 bits for the place of a block, so blocks start at
+multiples of 16 bytes if the cache is larger than 256 KiB. Asuka 120% Maxima needs this: with 192 KiB, all of its code was
+dropped 8 to 10 times in 9500 frames, and the guest ran at 71% on average, loads included. It is 86% now, and 96 to
+100% in the fights. More tables made no difference, and Valis and Fray fit in 192 KiB as far as they were played.
 
 ### Speed
 

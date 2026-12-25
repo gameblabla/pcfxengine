@@ -1,12 +1,19 @@
 #ifndef FXENG_JIT_H_
 #define FXENG_JIT_H_
 
+#include "cdmem.h"
+
 /* Bytes of translated code and number of 16 KiB block tables, one for each
  * (bank, logical page) that holds translated code. Running out of either
  * drops all translations. */
-#if PCE_CD_MEMORY == 2 && !defined(JIT_CACHE_SIZE)
-/* The Arcade Card leaves less room. */
+#ifndef JIT_CACHE_SIZE
+#if PCE_CD_MEMORY == 2	/* The Arcade Card leaves less room. */
 #define JIT_CACHE_SIZE 0x27000
+#elif PCE_CD_MEMORY && !CD_OR_HUCARD	/* what HuCards leave to CD games */
+#define JIT_CACHE_SIZE 0x80000
+#else
+#define JIT_CACHE_SIZE 0x30000
+#endif
 #endif
 /* So its tables come in pieces of 2 KiB for 1 KiB of the guest, which exist only where
  * there is code. The oldest are used again, see free_table. */
@@ -25,11 +32,16 @@
 #else
 #define JIT_SPARSE 0
 #endif
-#ifndef JIT_CACHE_SIZE
-#define JIT_CACHE_SIZE 0x30000
-#endif
 #ifndef JIT_TABLES
 #define JIT_TABLES 16
+#endif
+/* Blocks start at multiples of 1 << JIT_SHIFT bytes, since their tables have 15 bits for that. */
+#if JIT_CACHE_SIZE > 0x80000
+#error JIT_CACHE_SIZE is too large
+#elif JIT_CACHE_SIZE > 0x40000
+#define JIT_SHIFT 4
+#else
+#define JIT_SHIFT 3
 #endif
 /* Where the most used routines in rt.S start in the instruction cache, in bytes:
  * so that they end where _vdc_hot in vdc.S begins. That file is aligned too, so

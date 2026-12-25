@@ -39,7 +39,7 @@ _jit_cache_end:
 
 /* Entry -> host address */
 	.macro	JIT_ADDR
-	shl	3, r13
+	shl	JIT_SHIFT, r13
 	movhi	hi(_jit_cache), r13, r13
 	movea	lo(_jit_cache), r13, r13
 	.endm
