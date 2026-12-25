@@ -101,13 +101,30 @@ are ignored by Git. The PC-FX boot executable embeds the HuCard, if any, so it i
 
 | Command | Boot options |
 | --- | --- |
-| `make cd` | Only CD-ROM² and Super CD-ROM² |
-| `make cd HUCARD=game.pce` | The same plus this headerless HuCard, in a menu |
-| `make cd CD_MEMORY=2` | The same with the Arcade Card. Its games need this one, others run better without it |
+| `make cd` | All CD games: CD-ROM², Super CD-ROM² and Arcade CD-ROM² |
+| `make cd HUCARD=game.pce` | The same plus this headerless HuCard, in the menu. CD games without the card then get a cache of 192 KiB |
+| `make cd CD_MEMORY=1` | Only the program for games without the Arcade Card |
+| `make cd CD_MEMORY=2` | Only the one with the card, which other games run in too, but slower |
 | `make cd CD_MEMORY=0 HUCARD=game.pce` | Only this HuCard, which starts at once. Without `HUCARD`, `src/rom/shanghai.pce` |
 
 HuCards are not in the default build to leave its RAM to CD games (`src/cdmem.h`): the test for the kind of
 game, `g_cd_mode`, is then a constant.
+
+### One disc, two programs
+
+The 2 MiB of the Arcade Card take most of the RAM, which leaves the translator a cache of 168 KiB and small tables.
+Games without it get 512 KiB and full tables. Code that decides this at run time would be slower for both, so
+the disc has both programs, each with its own constants (`src/disc.S`, `DISC_PART`):
+
+- The BIOS loads both. The one with the card (170 KiB) is kept at `KEPT`, above the stack of the other, which starts and has the menu.
+  About 200 KiB of its RAM are still free.
+- A game that wants the card reads its ID or version at $1AFE or $1AFF. Sapphire does that in the first program that it
+  loads, before it shows anything. The first program then resets the devices and copies the second over itself, which boots the
+  disc in the drive once more, now with nearly all of the RAM (`card_start` in `main.c`). That takes about 2 seconds. The other games tried never look.
+- Games that can do without the card, but use it if it is there, also end up with it. The menu has an entry to
+  leave it out, which gives them the larger cache, and one to start with the card right away.
+
+`fxeng.elf` has the symbols of the first program, `obj/arcade/fxeng.elf` those of the second.
 
 Boot `fxeng_cd.cue`. Use Up or Down and button I. At the swap prompt,
 replace the boot disc with a PC Engine game disc without resetting.
@@ -136,7 +153,7 @@ a fifth of the time that the card takes, plus a frame per access to the drive.
 - There is no title screen, and the CD player and backup RAM menu of the card are missing.
 - Errors of the drive end a call after 8 attempts. The card tries some of them for good.
 
-Valis, Asuka 120% Maxima, Fray and Sapphire (`CD_MEMORY=2`) have been tried, only their first stages.
+Valis, Asuka 120% Maxima, Fray and Sapphire have been tried, only their first stages.
 
 A command to the drive may take several seconds because of long seeks. If the
 SCSI bus is still busy after that, `src/io/cdrom.c` resets it. Valis
@@ -186,7 +203,7 @@ the 2 MiB RAM budget.
 
 ### Arcade Card
 
-`CD_MEMORY=2` adds the card (`src/io/arcade.c`): its 2 MiB, four ports with their address registers, the
+The program for `CD_MEMORY=2` adds the card (`src/io/arcade.c`): its 2 MiB, four ports with their address registers, the
 same ports in banks $40-$43, and the shifter. The memory is in pages of 8 KiB at four places
 (`src/cdmem.h`):
 
@@ -483,6 +500,7 @@ instruction there also looks for translated code.
 | `tests/lines.py` | The native raster interrupt handler leaves the same state as the guest code, and the lines it does together show the same picture |
 | `tests/cdcopy.py` | The BIOS calls that copy move the right data between the disc, RAM, VRAM and ADPCM RAM |
 | `tests/bios.py` | About 200 calls leave the same registers, variables, VRAM, colors and ADPCM RAM with the native BIOS as the System Card did, of which `tests/bios.json.gz` is a recording. What the card's loops leave behind by chance is listed there and skipped |
+| `tests/onedisc.py` | The disc with two programs starts the right one, also if a game looks for the Arcade Card late, with sound and interrupts running |
 | `tests/arcade.py` | Random use of the ports, registers and shifter of the Arcade Card gives the same as a model, with addresses around the borders between its kinds of memory |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump, with `v810-objdump` |

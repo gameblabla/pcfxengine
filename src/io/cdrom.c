@@ -744,6 +744,11 @@ u8 ext1_io_r(u16 adr, u32 pc, s32 left)
   if ((adr & 0x300) == 0x200)
     return arcade_r(adr & 0xff);
 #endif
+#if DISC_PART == 1
+  /* Its ID and version. Games look there right after they were loaded, if at all. */
+  if ((adr & 0x3fe) == 0x2fe && g_card == CARD_ASK)
+    card_start(1);
+#endif
   if ((adr & 0xc0) == 0xc0) {
     static const u8 id[8] = {0xff, 0xaa, 0x55, 0, 0xff, 0xaa, 0x55, 3};
     return adr & 8 ? 0xff : id[adr & 7];

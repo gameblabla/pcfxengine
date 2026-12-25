@@ -1,6 +1,20 @@
 #include "top.h"
+#include "cdmem.h"
 
 int g_running;
+
+#if DISC_PART == 1
+u8 g_card;
+
+/* The game wants an Arcade Card: go on with the program that has one, which boots the disc in the
+ * drive once more. running: the guest was already, so silence what it may have started. */
+void card_start(int running)
+{
+  irq_disable();
+  if(running) emu_reset();
+  ((void (*)(void))KEPT)();
+}
+#endif
 
 int main(int argc, char *argv[])
 {
@@ -25,6 +39,9 @@ int main(int argc, char *argv[])
 
   ui_init();
   ui_boot();
+#if DISC_PART == 1
+  if(g_cd_mode && g_card == CARD_USE) card_start(0);
+#endif
   emu_init();
 
   emu_run();

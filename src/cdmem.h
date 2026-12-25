@@ -21,6 +21,12 @@
 #elif !defined(__ASSEMBLER__)
 extern int g_cd_mode;
 #endif
+/* The disc holds two programs, see disc.S: 1 = the one that starts, for games without the Arcade Card,
+ * 2 = the one for games with it, 0 = this is the only one. */
+#ifndef DISC_PART
+#define DISC_PART 0
+#endif
+/* The first one keeps the second at KEPT (in the Makefile), above its stack. A call to there starts it. */
 #if PCE_CD_MEMORY < 0 || PCE_CD_MEMORY > 2
 #error Invalid PCE_CD_MEMORY
 #endif
@@ -39,6 +45,11 @@ extern int g_cd_mode;
 #define ARCADE_ADPCM 0x20000
 #endif
 
+#if DISC_PART == 1 && !defined(__ASSEMBLER__)
+extern u8 g_card;	/* what the menu said */
+enum { CARD_ASK, CARD_NONE, CARD_USE };	/* CARD_ASK: use it if the game looks for it */
+void card_start(int running);
+#endif
 #if PCE_CD_MEMORY == 2 && !defined(__ASSEMBLER__)
 void arcade_init(void);
 void arcade_reset(void);

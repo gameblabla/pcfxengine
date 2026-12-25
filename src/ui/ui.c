@@ -299,15 +299,32 @@ static void clear_menu(void)
     king_kram_write(0);
 }
 
+#if CD_GAMES && DISC_PART != 2
+#if DISC_PART == 1
+#define SET_CARD(card) g_card = card
+#else
+#define SET_CARD(card)
+#endif
+static const struct { char *name; u8 cd, card; } items[] = {
+#if CD_OR_HUCARD
+  {"HuCard", 0, 0},
+#endif
+#if DISC_PART == 1
+  {"CD-ROM2 (all games)", 1, CARD_ASK}, {"Without Arcade Card", 1, CARD_NONE}, {"With Arcade Card", 1, CARD_USE},
+#else
+  {PCE_CD_MEMORY == 2 ? "Arcade CD-ROM2" : "CD-ROM2 / Super CD", 1, 0},
+#endif
+};
+#define ITEMS (int)(sizeof(items) / sizeof(items[0]))
+#endif
+
+/* The program for the Arcade Card has no menu if it comes second: the disc is in the drive already. */
 void ui_boot(void)
 {
-#if CD_GAMES
+#if CD_GAMES && DISC_PART != 2
   {
     u32 old = ~0u;
-    int swap = 0;
-#if CD_OR_HUCARD
-    g_cd_mode = 0;
-#endif
+    int swap = 0, item = 0;
     ui_tetsu_set_pal();
     tetsu_set_palette(0, 0x18a7);
     tetsu_set_palette(KING_PAL_BASE+2, 0xd0b3);
@@ -325,30 +342,29 @@ void ui_boot(void)
         printstr("a PC Engine CD-ROM2.", 5, 108, 1);
         printstr("I  Start     II  Back", 5, 174, 0);
       } else {
-        ink = g_cd_mode ? 3 : 1;
-        if(HUCARD_GAMES) printstr("HuCard", 8, 86, 1);
-        ink = g_cd_mode ? 1 : 3;
-        printstr(PCE_CD_MEMORY == 2 ? "Arcade CD-ROM2" : "CD-ROM2 / Super CD", 8, 112, 1);
+        for(int i = 0; i < ITEMS; ++i) {
+          ink = i == item ? 1 : 3;
+          printstr(items[i].name, 8, 80 + i * 22, 1);
+        }
         ink = 2;
-        printstr(">", 5, g_cd_mode ? 112 : 86, 1);
+        printstr(">", 5, 80 + item * 22, 1);
         ink = 1;
-        printstr(HUCARD_GAMES ? "Up/Down  Move   I  Select" : "I  Select", 4, 174, 0);
+        printstr(ITEMS > 1 ? "Up/Down  Move   I  Select" : "I  Select", 4, 174, 0);
       }
       for(;;) {
         u32 pad = boot_pad, down = pad & ~old;
         old = pad;
-#if CD_OR_HUCARD
-        if(!swap && (down & 0x500)) {
-          g_cd_mode = !g_cd_mode;
+        if(!swap && ITEMS > 1 && (down & 0x500)) {
+          item += down & 0x400 ? 1 : ITEMS - 1;
+          if(item >= ITEMS) item -= ITEMS;
           break;
         }
-#endif
         if(swap && (down & 2)) {
           swap = 0;
           break;
         }
         if(down & 1) {
-          if(!g_cd_mode || swap) goto start;
+          if(!items[item].cd || swap) goto start;
           swap = 1;
           break;
         }
@@ -356,11 +372,17 @@ void ui_boot(void)
     }
 start:
     while(boot_pad & 1) {}
+#if CD_OR_HUCARD
+    g_cd_mode = items[item].cd;
+#endif
+    SET_CARD(items[item].card);
     ui_tetsu_set_mode(0);
-    tetsu_set_palette(0, 0x0088);
     clear_menu();
     ui_setup();
   }
+#endif
+#if CD_GAMES
+  tetsu_set_palette(0, 0x0088);
 #endif
   booting = 0;
 }
