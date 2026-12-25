@@ -68,7 +68,24 @@ _vdc_irq_handler:
 	mov	6, r13
 	out.h	r13, VDC_BASE[r0]
 	out.h	r12, VDC_BASE+4[r0]
-	movea	40, r0, r12
+	ld.h	-2[r11], r12
+	cmp	0, r12
+	bge	5f
+	/* Only BXR changes. Some effects do this on every line, so skip the
+	 * rest. The code replaces part of the wait. */
+	ld.h	-6[r11], r12
+	ld.h	LOW_RP_DISP[r0], r13
+	cmp	r12, r13
+	bne	5f
+	movea	32, r0, r12
+2:	add	-1, r12
+	bne	2b
+	ld.h	-4[r11], r12
+	mov	7, r13
+	out.h	r13, VDC_BASE[r0]
+	out.h	r12, VDC_BASE+4[r0]
+	br	6f
+5:	movea	40, r0, r12
 2:	add	-1, r12
 	bne	2b
 	/* r13 = lines missed if we are very late. The line counter has to
@@ -103,7 +120,7 @@ _vdc_irq_handler:
 	mov	5, r13
 	out.h	r13, VDC_BASE[r0]
 	out.h	r12, VDC_BASE+4[r0]
-	/* Did the display pass the next one already? */
+6:	/* Did the display pass the next one already? */
 	in.h	0x300[r0], r13
 	shl	18, r13
 	ld.h	LOW_RP_BASE[r0], r12
@@ -402,51 +419,24 @@ _vdc_w_hi:
 	jmp	[lp]
 
 #if !DET
-/* CR, RCR, BXR or BYR, r10 = register * 2. Translated code expects its
- * registers to survive. */
+/* CR, RCR, BXR or BYR, r10 = register * 2. Nothing that callers need lives
+ * in r6-r19: stores to the CD ports go through C as well. */
 vdc_w_line:
-	addi	-56, sp, sp
+	add	-4, sp
 	st.w	lp, 0[sp]
-	st.w	r6, 4[sp]
-	st.w	r8, 8[sp]
-	st.w	r9, 12[sp]
-	st.w	r11, 16[sp]
-	st.w	r12, 20[sp]
-	st.w	r13, 24[sp]
-	st.w	r14, 28[sp]
-	st.w	r15, 32[sp]
-	st.w	r16, 36[sp]
-	st.w	r17, 40[sp]
-	st.w	r18, 44[sp]
-	st.w	r19, 48[sp]
-	st.w	r30, 52[sp]
 	mov	r10, r6
 	shr	1, r6
 	mov	r20, r7
 	ld.h	LOW_JIT_LATE[r0], r8
 	st.h	r0, LOW_JIT_LATE[r0]
 	jal	_vdc_line_write
+	ld.w	0[sp], lp
+	add	4, sp
 	cmp	0, r10
-	be	1f
-	jal	_cpu_force_event
-	br	2f
-1:	jal	_cpu_kick_check
-2:	ld.w	0[sp], lp
-	ld.w	4[sp], r6
-	ld.w	8[sp], r8
-	ld.w	12[sp], r9
-	ld.w	16[sp], r11
-	ld.w	20[sp], r12
-	ld.w	24[sp], r13
-	ld.w	28[sp], r14
-	ld.w	32[sp], r15
-	ld.w	36[sp], r16
-	ld.w	40[sp], r17
-	ld.w	44[sp], r18
-	ld.w	48[sp], r19
-	ld.w	52[sp], r30
-	addi	56, sp, sp
-	jmp	[lp]
+	blt	1f
+	sub	r10, r20
+	jr	_cpu_kick_check
+1:	jr	_cpu_force_event
 #endif
 
 /* TIA alternates low/high ports. Stream complete VWR pairs only if

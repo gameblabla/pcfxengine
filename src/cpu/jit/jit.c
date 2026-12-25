@@ -192,9 +192,9 @@ enum {
   BPL, BMI, BVC, BVS, BCC, BCS, BNE, BEQ, BRA, BSR, JSR, JMP, JMI, RTS, RTI, PLP,
   PHP, PHA, PHX, PHY, PLA, PLX, PLY, CLC, SEC, CLV, CLI, SEI, CLA, CLX, CLY,
   SAX, SAY, SXY, INX, INY, DEX, DEY, TXA, TYA, TXS, TAY, TAX, TSX, NOP,
-  ST0, ST1, ST2, TMA, TAM
+  ST0, ST1, ST2, TMA, TAM, TII, TIA
 };
-enum { IMP, IM, ZP, ZPX, ZPY, IND, IX, IY, REL, AB, ABX, ABY, ZPREL, IMZP, IMZPX, IMAB, IMABX };
+enum { IMP, IM, ZP, ZPX, ZPY, IND, IX, IY, REL, AB, ABX, ABY, ZPREL, IMZP, IMZPX, IMAB, IMABX, BLK };
 
 #define O(k,m) {k, m}
 static const u8 optab[256][2] = {
@@ -226,7 +226,7 @@ static const u8 optab[256][2] = {
   O(STZ,ZP), O(ADC,ZP), O(ROR,ZP), O(RMB,ZP), /* 64 */
   O(PLA,IMP), O(ADC,IM), O(ROR,IMP), O(NOP,IMP), /* 68 */
   O(JMI,AB), O(ADC,AB), O(ROR,AB), O(BBR,ZPREL), /* 6C */
-  O(BVS,REL), O(ADC,IY), O(ADC,IND), O(BAD,IMP), /* 70 */
+  O(BVS,REL), O(ADC,IY), O(ADC,IND), O(TII,BLK), /* 70 */
   O(STZ,ZPX), O(ADC,ZPX), O(ROR,ZPX), O(RMB,ZP), /* 74 */
   O(SEI,IMP), O(ADC,ABY), O(PLY,IMP), O(NOP,IMP), /* 78 */
   O(JMI,ABX), O(ADC,ABX), O(ROR,ABX), O(BBR,ZPREL), /* 7C */
@@ -254,7 +254,7 @@ static const u8 optab[256][2] = {
   O(NOP,IMP), O(CMP,ZPX), O(DEC,ZPX), O(SMB,ZP), /* D4 */
   O(NOP,IMP), O(CMP,ABY), O(PHX,IMP), O(NOP,IMP), /* D8 */
   O(NOP,IMP), O(CMP,ABX), O(DEC,ABX), O(BBS,ZPREL), /* DC */
-  O(CPX,IM), O(SBC,IX), O(NOP,IMP), O(BAD,IMP), /* E0 */
+  O(CPX,IM), O(SBC,IX), O(NOP,IMP), O(TIA,BLK), /* E0 */
   O(CPX,ZP), O(SBC,ZP), O(INC,ZP), O(SMB,ZP), /* E4 */
   O(INX,IMP), O(SBC,IM), O(NOP,IMP), O(NOP,IMP), /* E8 */
   O(CPX,AB), O(SBC,AB), O(INC,AB), O(BBS,ZPREL), /* EC */
@@ -289,12 +289,12 @@ static const u8 opflags[][2] = {
   [TAM] = {0, 0}
 };
 
-static const u8 modelen[] = {1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4};
+static const u8 modelen[] = {1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 7};
 
 typedef struct {
-  u8 kind, mode, op, imm;	/* imm: first operand byte */
+  u8 kind, mode, op, imm;	/* imm: first operand byte, or block length */
   u16 pc, arg;			/* arg: address, zero page address or immediate */
-  u16 target;			/* branches */
+  u16 target;			/* branches, block transfer destination */
   u8 cyc, live;			/* flags needed after this instruction */
   s8 local;			/* branch target inside the block, or -1 */
   u8 label;			/* some branch in the block jumps here */
@@ -330,10 +330,21 @@ static int io_ok(const Ins *i)
   return 0;
 }
 
+/* A few bytes within work RAM, or a pair for the data port of the VDC. Raster
+ * interrupts of many games pass their values on like this. */
+static int short_block(const Ins *i)
+{
+  int len = i->imm;
+  if(!len || len > 4 || !work_ram(i->arg) || (i->arg & 0x1FFF) + len > 0x2000) return 0;
+  if(i->kind == TIA) return len == 2 && is_io(i->target) && (i->target & 0x1C03) == 2;
+  return work_ram(i->target) && (i->target & 0x1FFF) + len <= 0x2000;
+}
+
 /* Read-modify-write needs one pointer for the whole operation. */
 static int translatable(const Ins *i)
 {
   if(i->kind == BAD) return 0;
+  if(i->mode == BLK) return short_block(i);
   if(i->mode == AB && is_io(i->arg) && i->kind != JSR && i->kind != JMP && i->kind != JMI)
     return io_ok(i);
   if(i->mode == IMAB && is_io(i->arg)) return 0;
@@ -1316,6 +1327,28 @@ static int emit(const Ins *i, int n)
     jump(JAL, vdc_w_lo);
     break;
   case ST2: li(i->arg, 7); vdc_late(i); jump(JAL, vdc_w_hi); break;
+  case TII: {
+    int from = work_ram(i->arg), to = work_ram(i->target);
+    int step = (from | to | i->imm) & 1 ? 1 : 2;
+    for(int k = 0; k < i->imm; k += step) {
+      r3(step == 2 ? LDH : LDB, from + k, 0, 10);
+      r3(step == 2 ? STH : STB, to + k, 0, 10);
+    }
+    break;
+  }
+  case TIA: {
+    int from = work_ram(i->arg);
+    if(from & 1) {
+      r3(LDB, from, 0, 11);
+      r3(LDB, from + 1, 0, 7);
+      andi(0xFF, 11, 11);
+      r2(SHLI, 8, 7);
+      r2(ORR, 11, 7);
+    } else r3(LDH, from, 0, 7);
+    vdc_late(i);
+    jump(JAL, vdc_w_pair);
+    break;
+  }
   case TMA:
     spill(A, live);
     fl.junk = 0;
@@ -1376,11 +1409,18 @@ static int decode(u16 pc, int *end)
     if(i->mode == IMAB || i->mode == IMABX) i->arg = block_code[ofs + 2] | (block_code[ofs + 3] << 8);
     if(i->mode == REL || i->mode == ZPREL) i->target = pc + len + (s8)block_code[ofs + len - 1];
     if(i->kind == JMP) i->target = i->arg;
+    if(i->mode == BLK) {
+      const u8 *b = &block_code[ofs];
+      i->arg = b[1] | (b[2] << 8);
+      i->target = b[3] | (b[4] << 8);
+      i->imm = b[6] ? 0 : b[5];
+    }
     if(!translatable(i)) {
       *end = END_INTERP;
       break;
     }
     i->cyc = -(cpu_tbl_base[op] >> 24);
+    if(i->mode == BLK) i->cyc += 6 * i->imm;
     if(n && cyc + i->cyc > MAXCYC) break;
     i->before = cyc;
     cyc += i->cyc;

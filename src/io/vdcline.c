@@ -50,6 +50,10 @@ typedef struct {	/* offsets known to vdc.S */
 static Split splits[3][LINES+2];
 static Split *rec;	/* being recorded */
 static int count;	/* entries in it, 0 once it was handed over */
+/* Leading entries of it on the same lines as in the frame at match_live.
+ * Some effects have a split on every line, so do not start over each time. */
+static int match;
+static Split *match_live;
 
 static inline u32 irq_off(void)
 {
@@ -139,6 +143,7 @@ void vdc_frame_start(void)
   vdc_frame_end();
   rec[0] = (Split){FIRST, CR & DISP, vdc_regbuf[7], vdc_regbuf[8] & 0x1FF};
   count = 1;
+  match_live = 0;
   if(RP_LIVE[1].rcr == END) RP_LIVE[0] = rec[0];
   /* VSW + VDS, both of which count from zero, after the start of VSYNC. */
   *(volatile s16*)LOW_RP_BASE = (vdc_regbuf[12] & 0x1F) + 1 + (vdc_regbuf[12] >> 8) + 2 - 0x40;
@@ -146,30 +151,39 @@ void vdc_frame_start(void)
 }
 
 /* The guest wrote register reg (5 to 8) with left cycles on its countdown,
- * late of which are for instructions after the write. Returns nonzero if the
- * current span has to end because the next raster interrupt has moved. */
+ * late of which are for instructions after the write. Returns the cycles to
+ * take off the countdown because the next raster interrupt falls inside the
+ * current span, or -1 if one is due and the span has to end. */
 int vdc_line_write(int reg, s32 left, s32 late)
 {
   int over = g_cpu.frame_left <= 0;
   s32 elapsed = g_cpu.span - left;
   s32 pos = FRAME - g_cpu.frame_left + elapsed - late;
+  s32 cut = 0;
 
   if(reg == 6 || reg == 5) {
     static const u8 steps[4] = {1, 32, 64, 128};
     if(reg == 5) STEP = steps[(CR >> 11) & 3];
     s32 old = g_cpu.raster_left;
+    int due = 0;
     if(old != NEVER && old <= elapsed - late) {
       /* The previous one was due before this write. */
       u32 psw = irq_off();
       vdc_flags |= 4;
       g_cpu.irq_pend |= 2;
       irq_back(psw);
+      due = 1;
     }
     schedule(over ? FRAME : pos);
     /* The countdown in progress still has to be taken off. */
     if(g_cpu.raster_left != NEVER) g_cpu.raster_left += elapsed - late;
-    if(reg == 6) return g_cpu.raster_left != old;
-    reg = g_cpu.raster_left != old ? 5 : 0;
+    if(due) cut = -1;
+    else if(g_cpu.raster_left < g_cpu.span) {
+      /* The 7up handler leaves the span alone while C code runs. */
+      cut = g_cpu.span - g_cpu.raster_left;
+      g_cpu.span -= cut;
+    }
+    if(reg == 6) return cut;
   }
 
   s32 n = LINES;
@@ -193,8 +207,13 @@ int vdc_line_write(int reg, s32 left, s32 late)
       if(reg == 8) s->byr = vdc_regbuf[8] & 0x1FF;
       /* Entries of the frame on display are only valid up to its end. */
       Split *l = RP_LIVE;
-      int i = 0;
+      if(l != match_live) {
+        match_live = l;
+        match = 0;
+      }
+      int i = match;
       while(i < count-1 && l[i].rcr == rec[i].rcr) ++i;
+      match = i;
       if(i == count-1 && l[i].rcr == s->rcr) {
         u32 psw = irq_off();
         if(RP_LIVE == l) l[i] = *s;
@@ -211,6 +230,6 @@ int vdc_line_write(int reg, s32 left, s32 late)
   }
   write_cr();
   irq_back(psw);
-  return reg;
+  return cut;
 }
 #endif

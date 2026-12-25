@@ -98,7 +98,7 @@ class Gen:
     def misc(self):
         r = self.r
         zp = r.randrange(0x80)
-        k = r.randrange(22)
+        k = r.randrange(24)
         if k == 0: self.emit(r.randrange(8) * 16 + r.choice((0x07, 0x87)), zp)
         elif k == 1: self.emit(r.choice((0x04, 0x14, 0x64, 0x84, 0x86, 0x24, 0xA4, 0xA6, 0xC4, 0xE4)), zp)
         elif k == 2: self.emit(r.choice((0x0C, 0x1C, 0x9C, 0x8C, 0x8E, 0x9E)), *W16(self.data()))
@@ -131,6 +131,14 @@ class Gen:
             self.emit(0xD4)
         elif k == 19: self.emit(0xA2, r.randrange(0x40), r.choice((0x94, 0x74)), r.randrange(0x40))
         elif k == 20: self.emit(0xA0, r.randrange(0x40), 0x96, r.randrange(0x40))
+        elif k == 21:
+            # Short transfers within work RAM are translated, others are not.
+            work = 0x0300 if self.nes else 0x2300
+            self.emit(0x73, *W16(work + r.randrange(0x80)), *W16(r.choice((work, 0x2380, 0x6100)) + r.randrange(0x40)), r.randrange(1, 6), 0)
+        elif k == 22:
+            # A pair for a VDC register: MAWR, MARR, VWR, BXR or SATB
+            self.emit(0x03, r.choice((0, 1, 2, 7, 19)))
+            self.emit(0xE3, *W16((0x0300 if self.nes else 0x2300) + r.randrange(0x80)), *W16(0x8000 * self.nes + 2), r.choice((2, 2, 4)), 0)
         else: self.emit(r.choice((0xB4, 0xB6, 0x34)), r.randrange(256))
 
     def patch(self):
