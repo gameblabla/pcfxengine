@@ -209,14 +209,19 @@ translating the same code again, so:
 
 - A store to translated code that does not change the byte is ignored, and one that does only drops the blocks that
   depend on it (`drop_blocks`). It used to be the bank. This also applies to the Super CD build.
-- The cache is a ring. When it is full, only the oldest 16 KiB are dropped (`make_room`). Blocks jump
-  straight only to others that last at least as long.
+- The cache is a ring. When it is full, only the oldest 16 KiB are dropped (`make_room`). Jumps from a
+  block to an older one are written down, and undone when that is dropped (`unlink_old`).
 - Code in work RAM is translated too. Stores there are not checked, so each of these blocks first compares its code
   with what it was (`rt_same`).
+- Loads from fixed addresses do not check for the ports of the card in $40-$43. While a game has one of these banks in
+  pages 2 to 7, tables with such loads are hidden and the interpreter runs their code (`find_ports`). If the bank
+  stays there for 8 frames, that page gets the check from then on.
 
 Stage 1 runs at about 95% speed, and at 85 to 95% with a bomb on screen. It is slower for some seconds after a load, while
 its code is translated. About 1 to 2% of the frames with a bomb still show wrong patterns in its middle, as the guest is late.
-Mednafen does not show these. The two-player demo of stage 2, which starts some time after a game over, runs at about 86%.
+Mednafen does not show these. The two-player demo of stage 2, which starts some time after a game over, runs at about 89%
+between loads, on average over four `JIT_PAD` (88% without the jumps to older blocks, the loads without checks, and the faster ADPCM
+decoder and sound driver, which took 3.7% off the cycles for each frame of the guest).
 The first version of this build took 1.5 times as long, and 7% of the fields had a wrong split. Now that is 0 to 5 of 5000. The stages after that were not
 tried, nor other Arcade Card games.
 

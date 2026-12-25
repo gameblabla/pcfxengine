@@ -45,11 +45,15 @@ enum {
  * ACTIVE: 0 = no, 1 = yes, 2 = stop it, $FF = pausing
  * STATE: 0 = rest, 1 = on, $81 = released, 2 = starts, 3 = tied to the next note */
 
-static int sub;	/* the track being worked on */
-static int ch;
-#define V1(a) R((a) + (sub ? SUB1 : 0) + ch)
-#define V2(a) R((a) + (sub ? SUB2 : 0) + ch)
-#define V(a) (*((a) < KIND ? &V1(a) : &V2(a)))
+/* The track (0 = main, 1 = sub) and channel being worked on, and where their variables are. These are
+ * parameters, not globals: a store of a byte might change a global, so all would be loaded again after each. */
+#define ON const int sub, const int ch, u8 *const v1, u8 *const v2
+#define THIS sub, ch, v1, v2
+#define CHANNEL_IS(n) \
+  const int ch = (n); \
+  u8 *const v1 = &g_cpuram[(sub ? SUB1 : 0) + ch], *const v2 = &g_cpuram[(sub ? SUB2 : 0) + ch]; \
+  (void)v1; (void)v2
+#define V(a) (*((a) < KIND ? &v1[(a) & 0x1FFF] : &v2[(a) & 0x1FFF]))
 /* Words have six low bytes, then six high ones. */
 #define GET(a) (V(a) | V((a) + 6) << 8)
 #define SET(a, v) do { u32 v_ = (v); V(a) = v_; V((a) + 6) = v_ >> 8; } while (0)
@@ -93,7 +97,7 @@ static void set_tempo(u8 v) { R(TEMPO) = tempos[v < 35 ? 0 : v - 35]; }
 
 /* ---- a new song ---- */
 
-static void start_song(void)
+static void start_song(const int sub)
 {
   static const u16 clear1[] = {
     GATE, VOLUME, FM_DELAY, PE_DELAY, FM_SCALE, DETUNE, SWEEP, SWEEP_TIME, TRANSPOSE, VOL_SLIDE, RIGHT_SLIDE,
@@ -105,9 +109,10 @@ static void start_song(void)
   u8 head = get(at), mask = head;	/* bit 7: for the sub track, 6: SONG_WAVE has the wave */
   if ((head >> 7) != sub)
     return;
-  for (ch = 0; ch < 6; ++ch, mask >>= 1) {
+  for (int c = 0; c < 6; ++c, mask >>= 1) {
     if (!(mask & 1))
       continue;
+    CHANNEL_IS(c);
     V(ACTIVE) = 1;
     V(LENGTH) = 1;
     for (u32 i = 0; i < sizeof(clear1) / sizeof(clear1[0]); ++i)
@@ -134,15 +139,15 @@ static void start_song(void)
 
 /* ---- commands of a song ---- */
 
-static void set_stack(int used) { V(KIND) = (V(KIND) & 0xF0) | (used & 15); }
+static void set_stack(ON, int used) { V(KIND) = (V(KIND) & 0xF0) | (used & 15); }
 #define STACKED (V(KIND) & 15)
 /* The card gives each main channel 12 bytes and those of the sub track 9. */
-static u8 *stack(void) { return &R(sub ? 0x25AB + ch * 9 : STACK + ch * 12); }
+static u8 *stack(ON) { return &R(sub ? 0x25AB + ch * 9 : STACK + ch * 12); }
 
 static u8 magnitude(u8 v) { return v & 0x80 ? -v : v; }
 
 /* Up to the next note or rest */
-static void next_note(void)
+static void next_note(ON)
 {
   if (--V(LENGTH))
     return;
@@ -185,22 +190,22 @@ static void next_note(void)
     case 0xE2: SET(LOOP, at); break;
     case 0xE3: {	/* repeat: where to and how often */
       int n = STACKED;
-      u8 *s = stack() + n;
+      u8 *s = stack(THIS) + n;
       ++at;
       s[0] = at;
       s[1] = at >> 8;
       s[2] = arg ? arg : 2;
-      set_stack(n + 3);
+      set_stack(THIS, n + 3);
       break;
     }
     case 0xE4: {
       int n = STACKED;
-      u8 *s = stack() + n - 3;
+      u8 *s = stack(THIS) + n - 3;
       if (--s[2])
         at = s[0] | s[1] << 8;
       else {
         s[2] = 1;	/* the card does not store the 0 */
-        set_stack(n - 3);
+        set_stack(THIS, n - 3);
       }
       break;
     }
@@ -229,28 +234,28 @@ static void next_note(void)
     case 0xEF: at = word(at); break;
     case 0xF0: {	/* call. The address is that of the operand. */
       int n = STACKED;
-      u8 *s = stack() + n;
+      u8 *s = stack(THIS) + n;
       s[0] = at;
       s[1] = at >> 8;
-      set_stack(n + 2);
+      set_stack(THIS, n + 2);
       at = word(at);
       break;
     }
     case 0xF1: {
       int n = STACKED - 2;
-      u8 *s = stack() + n;
+      u8 *s = stack(THIS) + n;
       at = (s[0] | s[1] << 8) + 2;
-      set_stack(n);
+      set_stack(THIS, n);
       break;
     }
     case 0xF2: V(TRANSPOSE) = arg * 2; ++at; break;
     case 0xF3: V(TRANSPOSE) += arg * 2; ++at; break;
     case 0xF4: {
-      int keep = ch;
-      for (ch = 0; ch < 6; ++ch)
+      for (int c = 0; c < 6; ++c) {
+        CHANNEL_IS(c);
         if (V(ACTIVE))
           V(TRANSPOSE) = arg * 2;
-      ch = keep;
+      }
       ++at;
       break;
     }
@@ -310,18 +315,18 @@ static void next_note(void)
 /* ---- what goes on during a note ---- */
 
 /* Add the speed of a slide to its fraction. Returns 1 if that makes a whole step. */
-static int slide(int speed, int part)
+static int slide(ON, int speed, int part)
 {
   u8 v = magnitude(V(speed)) + V(part);
   V(part) = v & 0x7F;
   return v >> 7;
 }
 
-static void pan_slide(int speed, int part, int shift)
+static void pan_slide(ON, int speed, int part, int shift)
 {
   if (!V(speed))
     return;
-  int step = slide(speed, part), v = V(PAN) >> shift & 15;
+  int step = slide(THIS, speed, part), v = V(PAN) >> shift & 15;
   if (V(speed) & 0x80) {
     if (!(v -= step))	/* from 0 it goes to 15, and all of PAN to $FF on the right */
       V(speed) = 0;
@@ -332,10 +337,10 @@ static void pan_slide(int speed, int part, int shift)
   V(PAN) = (V(PAN) & ~(15 << shift)) | (v & (shift ? 15 : 0xFF)) << shift;
 }
 
-static void slides(void)
+static void slides(ON)
 {
   if (V(VOL_SLIDE)) {
-    int step = slide(VOL_SLIDE, VOL_PART);
+    int step = slide(THIS, VOL_SLIDE, VOL_PART);
     u8 v;
     if (V(VOL_SLIDE) & 0x80) {
       v = V(VOLUME) - step;
@@ -350,12 +355,12 @@ static void slides(void)
     }
     V(VOLUME) = v;
   }
-  pan_slide(RIGHT_SLIDE, RIGHT_PART, 0);
-  pan_slide(LEFT_SLIDE, LEFT_PART, 4);
+  pan_slide(THIS, RIGHT_SLIDE, RIGHT_PART, 0);
+  pan_slide(THIS, LEFT_SLIDE, LEFT_PART, 4);
 }
 
 /* A drum has a list with one period, or noise, per step. */
-static void drum(void)
+static void drum(ON)
 {
   if ((V(KIND) & 0xF0) != 0x10 || !V(STATE))
     return;
@@ -389,7 +394,7 @@ done:
 }
 
 /* The level goes from 0 to $7CFF. */
-static void add_level(u16 rate)
+static void add_level(ON, u16 rate)
 {
   u16 v = GET(LEVEL) + rate;
   if (v & 0x8000)
@@ -397,7 +402,7 @@ static void add_level(u16 rate)
   SET(LEVEL, v);
 }
 
-static void volume(void)
+static void volume(ON)
 {
   int state = V(STATE), look = 0;
   if (!state) {
@@ -405,7 +410,7 @@ static void volume(void)
     return;
   }
   if (state & 0x80)
-    add_level(GET(RELEASE));
+    add_level(THIS, GET(RELEASE));
   else if (state == 2) {
     V(STATE) = 1;
     V(ENV_POS) = 0;
@@ -416,7 +421,7 @@ static void volume(void)
     if (!V(ENV_LEFT))
       look = 1;
     else {
-      add_level(GET(RATE));
+      add_level(THIS, GET(RATE));
       if (V(ENV_LEFT) != 0xFF)
         --V(ENV_LEFT);
     }
@@ -451,7 +456,7 @@ static void volume(void)
 }
 
 /* A signed change of the period, larger in lower octaves if the song wants that */
-static u16 scaled(u8 v)
+static u16 scaled(ON, u8 v)
 {
   u16 d = (s8)v;
   if (V(FM_SCALE)) {
@@ -468,7 +473,7 @@ static u16 scaled(u8 v)
 }
 
 /* Has the delay in a gone by? It stays at 1 then. */
-static int waited(int a)
+static int waited(ON, int a)
 {
   if (--V(a))
     return 0;
@@ -476,32 +481,32 @@ static int waited(int a)
   return 1;
 }
 
-static void period(void)
+static void period(ON)
 {
   if (V(KIND) & 0xF0)
     return;
   u16 p = GET(NOTE);
   if (V(SWEEP)) {
     u16 swept = GET(SWEPT);
-    if (!V(SWEEP_TIME) || !waited(SWEEP_WAIT)) {
-      swept += scaled(V(SWEEP));
+    if (!V(SWEEP_TIME) || !waited(THIS, SWEEP_WAIT)) {
+      swept += scaled(THIS, V(SWEEP));
       SET(SWEPT, swept);
     }
     p += swept;
   }
   if (V(DETUNE))
-    p += scaled(V(DETUNE));
-  if (V(PE_DELAY) && waited(PE_WAIT)) {	/* once, then the last value stays */
+    p += scaled(THIS, V(DETUNE));
+  if (V(PE_DELAY) && waited(THIS, PE_WAIT)) {	/* once, then the last value stays */
     u16 at = GET(PE);
     u8 y = V(PE_POS), v = get(at + y);
     if (v != 0x80 || y) {
       if (v == 0x80)
         v = get(at + --y);
-      p += scaled(v);
+      p += scaled(THIS, v);
       V(PE_POS) = y == 0xFF ? y : y + 1;
     }
   }
-  if (V(FM_DELAY) && waited(FM_WAIT)) {	/* over and over */
+  if (V(FM_DELAY) && waited(THIS, FM_WAIT)) {	/* over and over */
     u16 at = GET(FM);
     u8 y = V(FM_POS), v = get(at + y);
     if (v == 0x80 && y) {
@@ -509,14 +514,14 @@ static void period(void)
       v = get(at);
     }
     if (v != 0x80) {
-      p += scaled(v);
+      p += scaled(THIS, v);
       V(FM_POS) = y + 1;
     }
   }
   SET(PERIOD, p);
 }
 
-static void fade(void)
+static void fade(const int sub)
 {
   if (!ONE(FADE))
     return;
@@ -525,9 +530,11 @@ static void fade(void)
     ++ONE(FADED);
   ONE(FADE_PART) = v & 0x7F;
   if (ONE(FADED) >= 30)
-    for (ch = 0; ch < 6; ++ch)
+    for (int c = 0; c < 6; ++c) {
+      CHANNEL_IS(c);
       if (V(ACTIVE))
         V(ACTIVE) = 2;
+    }
 }
 
 static void load_wave(u8 n)
@@ -539,9 +546,10 @@ static void load_wave(u8 n)
     psg(6, n < 45 ? waves[n][i] : get(at + i));
 }
 
-static void output(void)
+static void output(const int sub)
 {
-  for (ch = 5; ch >= 0; --ch) {
+  for (int c = 5; c >= 0; --c) {
+    CHANNEL_IS(c);
     u8 active = V(ACTIVE);
     if (!active || active > 0x80)
       continue;
@@ -583,11 +591,10 @@ static u8 playing(int active)
 }
 
 /* One step of a track. Returns how many channels it had. */
-static int play(int track)
+static int play(const int sub)
 {
   int n = 0;
-  sub = track;
-  start_song();
+  start_song(sub);
   if (R(STOPPED) & (sub ? SUB_STOPPED : MAIN_STOPPED))
     goto end;
   if (!sub) {	/* its songs may be for a slower timer than the effects */
@@ -596,18 +603,20 @@ static int play(int track)
       goto end;
     R(STOPPED) &= 0xF0;
   }
-  for (ch = 5; ch >= 0; --ch)
+  for (int c = 5; c >= 0; --c) {
+    CHANNEL_IS(c);
     if (V(ACTIVE)) {
-      next_note();
-      slides();
-      drum();
-      volume();
-      period();
+      next_note(THIS);
+      slides(THIS);
+      drum(THIS);
+      volume(THIS);
+      period(THIS);
       ++n;
     }
+  }
   R(CHANNEL) = 0xFF;
-  fade();
-  output();
+  fade(sub);
+  output(sub);
 end:
   if (!playing(sub ? SUB_ACTIVE : ACTIVE))
     R(STOPPED) |= sub ? SUB_STOPPED : MAIN_STOPPED;

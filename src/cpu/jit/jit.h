@@ -25,6 +25,10 @@
 #ifndef JIT_CHUNKS
 #define JIT_CHUNKS 72
 #endif
+/* Jumps from a block to an older one, see unlink_old */
+#ifndef JIT_LINKS
+#define JIT_LINKS 384
+#endif
 /* When its cache is full, only the oldest 1 << JIT_PART bytes are dropped, see make_room. */
 #ifndef JIT_PART
 #define JIT_PART 14
