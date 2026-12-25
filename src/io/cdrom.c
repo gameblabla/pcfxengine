@@ -82,11 +82,18 @@ static void reply(u32 n)
   update_irq();
 }
 
+#if JIT
+extern u8 jit_loaded;	/* see jit.c */
+#endif
+
 static int read_disc(u32 n)
 {
   disc_lba = lba;
   disc_count = 0;
   cd_cycles += DRIVE_CYCLES;
+#if JIT
+  jit_loaded = 1;
+#endif
   if (!eris_cd_read_dma(lba, disc, n * 2048, 0x8000, DISC_SECTORS * 1024))
     return 0;
   disc_count = n;

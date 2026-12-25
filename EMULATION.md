@@ -67,9 +67,8 @@ one near the top. The warning also checks which line the guest waits for, so tha
 not trigger it, and `LOW_RP_SKEW` is set when the guest takes the interrupt, not when it is raised.
 A frame that is done before the display gets to a split is shown at once.
 
-Random fights of 1500 frames in Valis have about 0.4 broken frames each, before these last changes
-it was 1.1. Most of the rest is the first jump, when much new code is translated. This depends on the
-code layout, so compare several (`.space` in the text section) and many fights. Making late frames
+Random fights of 1500 frames in Valis have about 0.05 broken frames each. The rest comes from new
+code behind jump tables, which `jit_ahead` does not see. This depends on the code layout, so compare several (`.space` in the text section) and many fights. Making late frames
 wait for the next VBlank, or not interrupting the guest early in its frame, did not help.
 
 ## Border color
@@ -383,7 +382,12 @@ the reasoning behind the design. What was built differs in a few points:
 Translating is a large part of the time at scene changes, so its cost matters
 too. A block takes about 1 ms, and a game that did something for the first time could stand still for two
 frames. `jit_ahead` translates where existing blocks lead while the guest waits for its
-VBlank, which halves the time lost. Translating fewer blocks per frame instead makes it worse, since
+VBlank, which cuts the time lost by far. Each address is queued with the banks that the code there
+will see (`comes`), as most calls go to pages whose bank changes all the time. A queue of 256 lost a
+thousand of them at the start of a stage. Following jump tables as well made Valis worse, since many
+entries belong to code that is not loaded, and a store to data that was taken for code drops the bank. A
+cache that is half full is emptied after a read from the disc, so that it does not fill up in the middle of a
+stage. Translating fewer blocks per frame instead makes it worse, since
 the interpreter then runs the loops among them. The tables and state of the translator are in low RAM (see `low.h`), and
 only the instruction cache entry at the start of a new block is cleared.
 

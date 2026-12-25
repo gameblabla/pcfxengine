@@ -187,12 +187,22 @@ void jit_init(void)
   jit_flush();
 }
 
+/* Set when the guest read from the disc. */
+u8 jit_loaded;
+
 /* Called between runs of the core, about twice per frame. Interrupt handlers
  * may map I/O for a moment, so wait until a new layout has lasted. */
 void jit_poll(void)
 {
   static int last;
   static int seen;
+  /* A full cache starts over, and everything has to be translated once more. Do it
+   * after a load, when much of it is stale and the picture stands still anyway, so that
+   * it does not happen later in the game. */
+  if(jit_loaded) {
+    jit_loaded = 0;
+    if((u32)cache_pos - (u32)jit_cache > JIT_CACHE_SIZE / 2) jit_flush();
+  }
   int now = layout();
   if(now < 0 || now == io_pages || now != last) seen = 0;
   last = now;
@@ -666,24 +676,39 @@ static int entry_of(u16 pc)
 
 /* New code comes in bursts, for example the first time a game shows an enemy, and a
  * block takes about 16 lines of the display to translate. So note where blocks
- * lead that do not exist yet, for jit_ahead. */
+ * lead that do not exist yet, for jit_ahead. That is often a page whose bank the guest
+ * changes several times per frame, so note the banks as well. */
 #ifndef JIT_AHEAD
-#define JIT_AHEAD (DET || PCE_CD_MEMORY == 2 ? 0 : 256)	/* a power of 2 */
+#define JIT_AHEAD (DET || PCE_CD_MEMORY == 2 ? 0 : 2048)	/* a power of 2 */
 #endif
+#define NO_BANK 0xFF	/* not known. I/O has no code either. */
 #if JIT_AHEAD
-static struct { u16 pc, bank; } coming[JIT_AHEAD];
+typedef struct { u16 pc; u8 bank[6]; } Coming;	/* of pages 2 to 7 */
+static Coming coming[JIT_AHEAD];
 static u32 coming_in, coming_out;
+static u8 banks[8];	/* at this place in the block */
 
 static void comes(u16 pc)
 {
-  int page = pc >> 13;
-  if(!linkable(page) || entry_of(pc)) return;
-  coming[coming_in % JIT_AHEAD].pc = pc;
-  coming[coming_in % JIT_AHEAD].bank = g_mprmap_val[page];
+  int page = pc >> 13, bank = banks[page];
+  if(page < 2 || bank >= 0xF7) return;
+  int n = JIDX[bank * 8 + page], e = n ? jit_tables[n - 1][pc & 0x1FFF] : 0;
+  if(e > 0 || e == -9) return;
+  Coming *c = &coming[coming_in % JIT_AHEAD];
+  c->pc = pc;
+  for(int i = 0; i < 6; ++i) c->bank[i] = banks[i + 2];
   if(++coming_in - coming_out > JIT_AHEAD) ++coming_out;	/* forget the oldest */
+}
+
+/* The code after this TAM sees other banks. Most load a constant first. */
+static void banks_after(const Ins *i)
+{
+  int bank = i > ins && i[-1].kind == LDA && i[-1].mode == IM ? i[-1].imm : NO_BANK;
+  for(int p = 0; p < 8; ++p) if(i->arg >> p & 1) banks[p] = bank;
 }
 #else
 #define comes(pc)
+#define banks_after(i)
 #endif
 
 /* Leave to guest address pc with canonical flags. */
@@ -693,6 +718,7 @@ static void leave(u16 pc, int refund)
   if(!linkable(pc >> 13)) {
     r3(ORI, pc, 0, 29);
     jump(JR, rt_dispatch);
+    comes(pc);
     return;
   }
   int e = entry_of(pc);
@@ -1972,6 +1998,7 @@ static int emit(const Ins *i, int n)
     put16(i->pc + 2);
     put16(page < 4 ? page : page - 8);
     put16(block_cost - i->before - i->cyc);
+    banks_after(i);
     break;
   }
   }
@@ -2704,16 +2731,20 @@ static void emit_block(int n, int end)
       case PLP:
         jump(JAL, rt_plp);
         put16(next);
+        comes(next);
         break;
       case CLI:
         andi(~PFLG_I & 0xFF, 27, 27);
         jump(JAL, rt_cli);
         put16(next);
+        comes(next);
         break;
       case TAM:
         jump(JAL, rt_tam);
         put16(next);
         put16(i->arg);
+        banks_after(i);
+        comes(next);
         break;
       }
     } else if(i == last && is_branch(i->kind)) {
@@ -2784,9 +2815,13 @@ static void mark_next(u16 pc)
   if((pc & 0x1FFF) + len >= 0x2000) return;
   s16 *e = (s16*)(JTAB[block_page] + (pc + len) * 2);
   if(*e <= 0 && *e != -9) *e = -8;
+  comes(pc + len);
 }
 
 static u32 __attribute__((noinline)) translate(u16 pc, u32 tab);
+#if JIT_AHEAD
+static const u8 *banks_known;	/* those of pages 2 to 7 for jit_ahead, 0 = the current ones */
+#endif
 
 /* Translate the block at pc. Returns its host address, or 0 to interpret. */
 u32 jit_translate(u16 pc)
@@ -2847,6 +2882,9 @@ static u32 translate(u16 pc, u32 tab)
 #endif
   u32 start = (u32)cache_pos;
   int n = decode(pc, &end);
+#if JIT_AHEAD
+  for(int i = 0; i < 8; ++i) banks[i] = banks_known && i >= 2 ? banks_known[i - 2] : g_mprmap_val[i];
+#endif
   if(!n) {
     *e = -9;
     mark_next(pc);
@@ -2866,6 +2904,9 @@ static u32 translate(u16 pc, u32 tab)
       out = cache_pos = (u16*)at;
       start = at;
       *e = (out + entry - jit_cache) / 4;
+#if JIT_AHEAD
+      for(int i = 2; i < 8; ++i) banks[i] = banks_known ? banks_known[i - 2] : g_mprmap_val[i];
+#endif
       emit_block(n, end);
     }
   }
@@ -2897,30 +2938,47 @@ static u32 translate(u16 pc, u32 tab)
 }
 
 #if JIT_AHEAD
+static void map_page(int page, int bank)
+{
+  if(g_mprmap_val[page] == bank) return;
+  g_mprmap_val[page] = bank;
+  g_mprmap[page] = g_hwmap[bank];
+  g_mpr_write[page] = g_hw_write[bank];
+  jit_update(page);
+}
+
 /* The guest waits for its VBlank: translate what it may need next, as long as no
  * block can take past it. */
 void jit_ahead(void)
 {
   extern u16 vdc_regbuf[];
   int end = *(volatile s16*)LOW_RP_BASE + 0x40 + (vdc_regbuf[13] & 0x1FF);
-  if(!mode_ok) return;
-  for(u32 n = coming_in - coming_out; n && g_cpu.frame_ready; --n) {
+  u8 mapped[8];
+  if(!mode_ok || coming_in == coming_out) return;
+  for(int i = 2; i < 7; ++i) mapped[i] = g_mprmap_val[i];
+  while(coming_in != coming_out && g_cpu.frame_ready) {
     int left = end - (in16(0x300) >> 5 & 0x1FF);
     if(left < 0) left += 263;
-    if(left < 48 || (u32)cache_pos > (u32)jit_cache + JIT_CACHE_SIZE - 0x4000) return;
-    u32 i = coming_out++ % JIT_AHEAD;
-    u16 pc = coming[i].pc;
-    u32 tab = JTAB[pc >> 13];
-    if(g_mprmap_val[pc >> 13] != coming[i].bank) {	/* later */
-      coming[coming_in % JIT_AHEAD] = coming[i];
-      ++coming_in;
-      continue;
-    }
-    if(tab <= 2 || *(s16*)(tab + pc * 2) > 0 || *(s16*)(tab + pc * 2) == -9) continue;
+    /* Much of it is never used, so leave room for the rest. */
+    if(left < 48 || (u32)cache_pos > (u32)jit_cache + JIT_CACHE_SIZE - JIT_CACHE_SIZE / 4) break;
+    Coming c = coming[coming_out++ % JIT_AHEAD];
+    u16 pc = c.pc;
+    int page = pc >> 13, bank = c.bank[page - 2], n = JIDX[bank * 8 + page];
+    if(page == 7 && g_mprmap_val[7] != bank) continue;
+    if(n ? jit_tables[n - 1][pc & 0x1FFF] > 0 || jit_tables[n - 1][pc & 0x1FFF] == -9
+         : tables_used > JIT_TABLES - 4) continue;
+    /* Those of the pages with I/O stay */
+    for(int i = 2; i < 7; ++i)
+      if(c.bank[i - 2] != NO_BANK && g_mprmap_val[i] != 0xFF) map_page(i, c.bank[i - 2]);
+    if(!mode_ok || g_mprmap_val[page] != bank) continue;
+    banks_known = c.bank;
     budget_frame = g_cpu.frames;
-    budget = 1;
-    translate(pc, tab);
+    budget = 2;
+    if(!n) translate(pc, JTAB[page]);	/* makes the table */
+    translate(pc, JTAB[page]);
+    banks_known = 0;
   }
+  for(int i = 2; i < 7; ++i) map_page(i, mapped[i]);
 }
 #else
 void jit_ahead(void) {}
