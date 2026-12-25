@@ -1683,12 +1683,15 @@ static void emit_block(int n, int end)
   }
 }
 
-static int writes_vdc(int n)
+/* Does the block read through a pointer and write to the VDC's data port? */
+static int copies_to_vdc(int n)
 {
-  for(int i = 0; i < n; ++i)
-    if(ins[i].kind == ST1 || ins[i].kind == ST2 || (ins[i].mode == AB && ins[i].kind >= STA
-       && ins[i].kind <= STZ && is_io(ins[i].arg) && (ins[i].arg & 0x1C02) == 2)) return 1;
-  return 0;
+  int rd = 0, wr = 0;
+  for(int i = 0; i < n; ++i) {
+    if(ins[i].kind == LDA && (ins[i].mode == IY || ins[i].mode == IND)) rd = 1;
+    if(ins[i].mode == AB && ins[i].kind == STA && is_io(ins[i].arg) && (ins[i].arg & 0x1C02) == 2) wr = 1;
+  }
+  return rd && wr;
 }
 
 /* Copy loops would lose half of their speed if they evicted the routines they
@@ -1774,7 +1777,7 @@ u32 jit_translate(u16 pc)
   out = cache_pos;
   *e = (out + 4 - jit_cache) / 4;	/* after the call to rt_bail */
   emit_block(n, end);
-  if(writes_vdc(n)) {
+  if(copies_to_vdc(n)) {
     u32 size = (u32)out - (u32)cache_pos;
     u32 at = clear_of_hot((u32)cache_pos, size);
     if(at != (u32)cache_pos && at + size < (u32)jit_cache + JIT_CACHE_SIZE) {
