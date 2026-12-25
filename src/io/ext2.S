@@ -87,7 +87,94 @@ _arcade_io_r:
 	ARCADE_ADVANCE
 9:	andi	0xFF, r6, r6
 	ori	0x200, r6, r6
-	jr	_cd_io_r
+	jr	cd_io_r_c
+
+/* Words from a port to the VDC, a byte at a time in the guest: address of the port, number of
+ * words after the JAL. Leaves the last byte in r10. */
+	.global	_rt_card_words
+	.balign	4
+_rt_card_words:
+	ld.h	0[lp], r6
+	ld.h	2[lp], r7
+	add	4, lp
+	ld.b	LOW_VDC+1[r0], r10
+	cmp	2, r10
+	bne	card_words_slow		/* not to VRAM */
+	ARCADE_ADDRESS card_words_slow
+	andi	1, r12, r0
+	be	card_words_slow
+	ld.h	6[r11], r1
+	cmp	1, r1
+	bne	card_words_slow
+	mov	r7, r13
+	shl	1, r13
+	add	r13, r10
+	addi	-0x2000, r10, r0	/* on into the next page */
+	bgt	card_words_slow
+	andi	0x10, r12, r0
+	be	1f
+	ld.w	0[r11], r10
+	add	r13, r10
+	shl	8, r10
+	shr	8, r10
+	st.w	r10, 0[r11]
+	br	2f
+1:	ld.h	4[r11], r10
+	andi	0xFFFF, r10, r10
+	add	r13, r10
+	movhi	1, r0, r1
+	cmp	r1, r10
+	bge	card_words_slow		/* the offset wraps */
+	st.h	r10, 4[r11]
+2:	ld.h	LOW_VDC+2[r0], r1	/* step */
+	ld.h	LOW_VDC+4[r0], r12	/* MAWR */
+	andi	1, r14, r0
+	bne	4f
+3:	ld.h	0[r14], r10
+	add	2, r14
+	add	r1, r12
+	add	-1, r7
+	out.h	r10, 0x404[r0]
+	bne	3b
+	br	5f
+4:	ld.b	0[r14], r13
+	ld.b	1[r14], r10
+	andi	0xFF, r13, r13
+	shl	8, r10
+	or	r13, r10
+	add	2, r14
+	add	r1, r12
+	add	-1, r7
+	out.h	r10, 0x404[r0]
+	bne	4b
+5:	st.h	r12, LOW_VDC+4[r0]
+	st.h	r10, LOW_VDC+8[r0]	/* VWR */
+	shr	8, r10
+	andi	0xFF, r10, r10
+	jr	_cpu_kick_check
+card_words_slow:
+	addi	-16, sp, sp
+	st.w	lp, 0[sp]
+	st.w	r6, 4[sp]
+	st.w	r7, 8[sp]
+1:	ld.w	4[sp], r6
+	jal	_arcade_io_r
+	st.w	r10, 12[sp]
+	ld.w	4[sp], r6
+	jal	_arcade_io_r
+	ld.w	12[sp], r13
+	st.w	r10, 12[sp]
+	mov	r10, r7
+	jal	_vdc_w_both
+	ld.w	8[sp], r7
+	add	-1, r7
+	st.w	r7, 8[sp]
+	bne	1b
+	ld.w	12[sp], r10
+	andi	0xFF, r10, r10
+	ld.w	0[sp], lp
+	addi	16, sp, sp
+	jr	_cpu_kick_check
 
 _arcade_io_w:
 	ARCADE_ADDRESS 3f
@@ -124,7 +211,7 @@ _arcade_io_w:
 	jr	_cpu_kick_check
 9:	andi	0xFF, r6, r6
 	ori	0x200, r6, r6
-	jr	_cd_io_w
+	jr	cd_io_w_c
 #endif
 
 /* CD interface handlers are C code, which keeps the countdown out of reach
@@ -136,6 +223,17 @@ _arcade_io_w:
 	.global	_cd_io_r
 	.global	_cd_io_w
 _cd_io_r:
+#if PCE_CD_MEMORY == 2
+	andi	0x300, r6, r10		/* the Arcade Card, for the interpreter */
+	addi	-0x200, r10, r0
+	bne	cd_io_r_c
+	movhi	hi(_g_cd_mode), r0, r10
+	ld.b	lo(_g_cd_mode)[r10], r10
+	cmp	0, r10
+	be	cd_io_r_c
+	jr	_arcade_io_r
+cd_io_r_c:
+#endif
 	add	-8, sp
 	ld.b	LOW_RUN[r0], r10
 	st.w	lp, 0[sp]
@@ -157,6 +255,17 @@ _cd_io_r:
 #endif
 	br	1f
 _cd_io_w:
+#if PCE_CD_MEMORY == 2
+	andi	0x300, r6, r10		/* the Arcade Card, for the interpreter */
+	addi	-0x200, r10, r0
+	bne	cd_io_w_c
+	movhi	hi(_g_cd_mode), r0, r10
+	ld.b	lo(_g_cd_mode)[r10], r10
+	cmp	0, r10
+	be	cd_io_w_c
+	jr	_arcade_io_w
+cd_io_w_c:
+#endif
 	add	-8, sp
 	ld.b	LOW_RUN[r0], r10
 	st.w	lp, 0[sp]

@@ -198,18 +198,27 @@ same ports in banks $40-$43, and the shifter. The memory is in pages of 8 KiB at
 
 A HuCard still starts from the menu of this build. To make room, the disc buffer has 16 sectors, not 64, only the
 first 32 KiB of a System Card are included (for its sound and graphics drivers, so `BIOS=card` is not possible),
-the translator has a cache of 128 KiB and 11 block tables and does without `jit_ahead`, and the bytes that a guest changes in its own code are in a
-hash table.
+the translator has a cache of 156 KiB and does without `jit_ahead`, and the bytes that a guest changes in its own
+code are in a hash table. The block tables are sparse: 2 KiB for each KiB of the guest with code in it, instead of 16 KiB for
+a bank.
 
 Block transfers between the card and RAM or VRAM are done at once, also through two pages, and so are the
-loops that copy from the disc to a port. Translated code reaches the ports through `ext2.S`.
+registers that games use most, in assembly. Runs of `LDA $1A00 / STA $0002 / LDA $1A00 / STA $0003`, which copy the
+patterns of large sprites in Ginga Fukei Densetsu Sapphire, become one call (`rt_card_words`).
 
-With 8 tables, Ginga Fukei Densetsu Sapphire ran out of them several times per second in stage 1, and dropped
-all its code each time: 32% speed. Now only the oldest table of a bank that is not mapped is dropped, and what is
-known about code that changes itself outlasts a flush. A calm part of stage 1 ran at 95%, but with a bomb on screen it
-is 50 to 75%, and lowest right after the stage was loaded, while its code is translated. The middle of the
-bomb then shows wrong patterns for single frames (1 to 3% of them), as the guest is late. Mednafen does not show
-these. Later stages were not tried, nor other Arcade Card games.
+Sapphire has more code than fits, spread over a dozen banks, and changes some of it. What made it slow was
+translating the same code again, so:
+
+- A store to translated code that does not change the byte is ignored, and one that does only drops the blocks that
+  depend on it (`drop_blocks`). It used to be the bank. This also applies to the Super CD build.
+- The cache is a ring. When it is full, only the oldest 16 KiB are dropped (`make_room`). Blocks jump
+  straight only to others that last at least as long.
+- Code in work RAM is translated too. Stores there are not checked, so each of these blocks first compares its code
+  with what it was (`rt_same`).
+
+Stage 1 runs at about 95% speed, and at 85 to 95% with a bomb on screen. It is slower for some seconds after a load, while
+its code is translated. About 1% of the frames with a bomb still show wrong patterns in its middle, as the guest is late.
+Mednafen does not show these. Other Arcade Card games were not tried.
 
 ## Regression test
 

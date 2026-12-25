@@ -5,7 +5,8 @@ usage: jitfuzz.py [--seeds N] [--first N] [--guest N] [--defs ...]
 Each seed makes a card whose routines run from ROM and from Super CD RAM. They
 mix all translated instructions with interpreted ones, change MPRs and patch
 their own operands. Odd seeds map work RAM to page 0 and I/O to page 4, as ports
-of NES games do. See lockstep.py for the comparison.
+of NES games do. With --memory 2 some also run from work RAM, which only that build
+translates, and replace each other there. See lockstep.py for the comparison.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -365,7 +366,7 @@ def routines(r, base, ram, start, limit, nes):
         out += g.code
 
 
-def card(seed):
+def card(seed, work=False):
     r = random.Random(seed)
     nes = seed & 1
     banks = [bytearray(r.randbytes(0x2000)) for _ in range(16)]
@@ -383,6 +384,24 @@ def card(seed):
         g.simple()
     banks[5][0x1FE0:] = bytes(g.code) + bytes([0xEA]) * (32 - len(g.code))
     calls += [0xBFE0] * 4
+    if work:
+        code, entries = routines(r, 0x2000, True, 0x1000, 0x1D00, nes)
+        banks[7][:len(code)] = code
+        calls += entries * 2
+        # Three that take turns at $3E00
+        for i in range(3):
+            g = Gen(r, 0x3E00, True, nes)
+            while not 30 < len(g.code) < 200:
+                g.code.clear()
+                g.leaves.clear()
+                g.loop = 0
+                g.body(r.randrange(4, 12))
+            g.emit(0x60)
+            at = 0x1100 + 0x100 * i
+            banks[5][at:at+len(g.code)] = g.code
+            stub = 0x1400 + 16 * i
+            banks[5][stub:stub+10] = bytes([0x73, *W16(0xA000 + at), 0x00, 0x3E, len(g.code), 0, 0x4C, 0x00, 0x3E])
+            calls += [0xA000 + stub] * 4
     r.shuffle(calls)
     b = bytearray()
     b += bytes([0x78, 0xD4, 0xD8, 0xA9, 0xFF, 0x53, 0x10 if nes else 0x01,
@@ -391,6 +410,8 @@ def card(seed):
         b += bytes([0xA9, bank, 0x53, 1 << page])
     b += bytes([0x73, 0x00, 0xC0, 0x00, 0x40, 0x00, 0x20])	# bank 4 to RAM 80
     b += bytes([0x73, 0x00, 0xA0, 0x00, 0x60, 0x00, 0x20])	# data to RAM 81
+    if work:
+        b += bytes([0xA9, 7, 0x53, 0x40, 0x73, 0x00, 0xC0, 0x00, 0x30, 0x00, 0x0E])
     b += bytes([0xA9, 6, 0x53, 0x40])
     page = 0xC0 if nes else 0x80
     b += bytes([0x73, 0x00, page, 0x00, 0x20, 0x00, 0x01])	# zero page
@@ -436,7 +457,7 @@ def main():
         roms = []
         for seed in range(args.first, args.first + args.seeds):
             roms.append(Path(tmp) / f"seed{seed}.pce")
-            roms[-1].write_bytes(card(seed))
+            roms[-1].write_bytes(card(seed, args.memory == 2))
         for good, text in pool.map(lambda r: lockstep.check(r, args, f"CD_MEMORY={args.memory}", "BIOS=card", "SYSCARD="), roms):
             print(text, flush=True)
             ok &= good

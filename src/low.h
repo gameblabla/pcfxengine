@@ -54,6 +54,10 @@
 #define LOW_JIT_CLASS	0x4800	/* 256 bytes */
 #define LOW_JIT_INFO	0x4900	/* 256 * 8 bytes */
 #define LOW_JIT_INS	0x5100	/* (MAXINS + 1) * 16 bytes */
+#define LOW_JIT_FAR	0x5400	/* 32 * 32 bytes, see depends_far */
+#define LOW_JIT_FAR_SIZE 0x400
+#define LOW_JIT_SPARSE	0x5800	/* Arcade build: JIT_TABLES * 8 pointers, see new_chunk */
+#define LOW_JIT_MARKS	0x5B00	/* Arcade build: 4 KiB, see mark_of */
 
 /* From this period on, translated blocks do not run past its end, see rt_bail. */
 #ifndef TIMER_EXACT
