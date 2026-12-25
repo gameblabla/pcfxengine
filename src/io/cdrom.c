@@ -2,7 +2,7 @@
 #include "adpcm.h"
 #include <eris/cd.h>
 #include <eris/scsi.h>
-#include <eris/low/soundbox.h>
+#include <pcfx/sound.h>
 
 /* The guest owns ACK. Keep REQ low while ACK is asserted, even if
  * the next byte is already available in the PC-FX read buffer. */
@@ -44,8 +44,8 @@ static void set_volume(void)
   u8 volume = fade_ticks >= duration ? 0 : 63 - fade_ticks * 63 / duration;
   u8 cd = port[15] & 2 ? 63 : volume;
   u8 adpcm = port[15] & 2 ? volume : 63;
-  eris_low_cdda_set_volume(cd, cd);
-  eris_low_adpcm_set_volume(0, adpcm, adpcm);
+  cdda_set_volume(cd, cd);
+  adpcm_set_volume(0, adpcm, adpcm);
 }
 
 static void update_irq(void)
@@ -333,7 +333,7 @@ static void append_samples(void)
   u32 n = slice_end - slice_done;
   if (n > 256)
     n = 256;
-  eris_king_set_kram_write(next_word, 1);
+  king_set_kram_write(next_word, 1);
   next_word += convert(&codec, samples, read_addr + head + slice_done, n,
                        divisor, rate);
   slice_done += n;
@@ -350,7 +350,7 @@ static void start_queue(void)
   rate = divisor >= 8 ? 3 : divisor >= 4 ? 2 : divisor >= 2 ? 1 : 0;
   head = available(0);
   tail = slice_end = 0;
-  eris_king_set_kram_write(BASE, 1);
+  king_set_kram_write(BASE, 1);
   next_word = BASE + convert(&codec, samples, read_addr, head, divisor, rate);
   king_write(0x51, 0);
   king_write(0x58, BASE >> 8);
@@ -358,7 +358,7 @@ static void start_queue(void)
   king_write(0x5a, 0);
   out16(0x600, 0x53);
   in16(0x604);
-  eris_low_adpcm_set_control(rate, 1, 0, 0, 1);
+  adpcm_set_control(rate, 1, 0, 0, 1);
   king_write(0x50, 1 | (rate << 2));
   append_samples();
 }
@@ -391,7 +391,7 @@ static void retire_samples(u32 n)
 static void play_samples(void)
 {
   king_write(0x50, 0);
-  eris_low_adpcm_set_control(0, 1, 0, 1, 1);
+  adpcm_set_control(0, 1, 0, 1, 1);
   codec = (struct converter){0};
   slice_end = 0;
   set_volume();

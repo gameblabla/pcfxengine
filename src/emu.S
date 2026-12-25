@@ -1,5 +1,5 @@
 	.section .text
-	.align	4
+	.balign	16
 
 /* Set this to play an HES file instead of a full game */
 #define USING_HES 0

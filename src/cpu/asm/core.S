@@ -66,7 +66,7 @@
 #define ERG_CPU		r5
 
 	.section .text
-	.align	4
+	.balign	16
 	.global	_g_cpu
 	.set	_g_cpu, LOW_CPU	/* struct CpuState, initialized by cpucore_init */
 

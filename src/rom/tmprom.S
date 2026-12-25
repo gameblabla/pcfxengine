@@ -1,6 +1,6 @@
 	.global _g_tmprom, _g_tmprom_size
 	.global _g_syscard, _g_syscard_size
-	.align 4
+	.balign 16
 _g_tmprom:
 #ifdef HUCARD
 	.incbin HUCARD

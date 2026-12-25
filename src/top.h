@@ -1,16 +1,16 @@
 #ifndef FXENG_TOP_H_
 #define FXENG_TOP_H_
 
-#include <eris/types.h>
-#include <eris/std.h>
-#include <eris/v810.h>
+#include <pcfx/types.h>
+#include <pcfx/std.h>
+#include <pcfx/v810.h>
 
-#include <eris/pad.h>
-#include <eris/timer.h>
-#include <eris/tetsu.h>
-#include <eris/king.h>
-#include <eris/low/7up.h>
-#include <eris/romfont.h>
+#include <pcfx/contrlr.h>
+#include <pcfx/timer.h>
+#include <pcfx/tetsu.h>
+#include <pcfx/king.h>
+#include <pcfx/vdc.h>
+#include <pcfx/romfont.h>
 
 #define NULL 0
 typedef uint32_t size_t;

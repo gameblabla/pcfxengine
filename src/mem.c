@@ -130,8 +130,8 @@ u8 arcade_ram_read(u32 offset)
     return arcade_main[offset];
 
   int state = irq_disable();
-  eris_king_set_kram_read(arcade_word(offset), 0);
-  u16 word = eris_king_kram_read();
+  king_set_kram_read(arcade_word(offset), 0);
+  u16 word = king_kram_read();
   irq_restore(state);
   return word >> ((offset & 1) * 8);
 }
@@ -147,10 +147,10 @@ void arcade_ram_write(u32 offset, u8 value)
   int state = irq_disable();
   u32 addr = arcade_word(offset);
   unsigned shift = (offset & 1) * 8;
-  eris_king_set_kram_read(addr, 0);
-  u16 word = eris_king_kram_read();
-  eris_king_set_kram_write(addr, 0);
-  eris_king_kram_write((word & ~(0xFF << shift)) | (value << shift));
+  king_set_kram_read(addr, 0);
+  u16 word = king_kram_read();
+  king_set_kram_write(addr, 0);
+  king_kram_write((word & ~(0xFF << shift)) | (value << shift));
   irq_restore(state);
 }
 #endif

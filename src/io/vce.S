@@ -2,7 +2,7 @@
 #define VCE_BASE 0x300
 
 	.section .text
-	.align	4
+	.balign	16
 
 /* PC Engine color (GRB, 3 bits each) to PC-FX palette entry: Y in the upper
  * byte, then 4 bits each of U and V with 8 as neutral. The PC-FX shows
@@ -149,7 +149,7 @@ _vce_io_r:
 1:
 	jmp	[lp]
 
-	.align	4
+	.balign	16
 _vce_io_w_jmptbl:
 	.long	_vce_io_w_0
 	.long	_vce_io_w_null

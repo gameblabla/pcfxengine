@@ -5,7 +5,7 @@
 #endif
 
 	.section .text
-	.align	4
+	.balign	16
 	.balign	1024	/* see RT_PAD */
 
 #define LVL_7UPEMU 12
@@ -30,7 +30,7 @@ _vdc_steps:
 	.short	1,32,64,128
 
 /* Code ranges where r20 holds the guest countdown (start, end). */
-	.align	4
+	.balign	16
 _kick_ranges:
 	.long	_cpu_live, _cpu_live_end
 	.long	_cpu_live2, _cpu_live2_end

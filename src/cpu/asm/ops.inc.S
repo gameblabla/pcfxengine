@@ -1005,7 +1005,7 @@ _cpu_live2_end:
 
 /* One aligned load gives the signed cost and the handler address.
  * All executable code lives in the PC-FX's 2 MiB main RAM. */
-	.align 4
+	.balign 16
 	.global	_cpu_tbl_base
 _cpu_tbl_base:
 	.long	cpuop_brk + (-8 << 24) /* 00 */

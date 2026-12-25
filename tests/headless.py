@@ -8,6 +8,9 @@ import wave
 
 ROOT = Path(__file__).resolve().parents[1]
 EMU = Path(os.environ.get("PCFX_HEADLESS", ROOT.parent / "DoomPCFX/pcfxemu/pcfx-headless")).resolve()
+# The tools of the build, see TOOLCHAIN in the Makefile
+LLVM = Path(os.environ.get("V810_LLVM", Path.home() / "Documents/DEV/v810-llvm/pcfx-v810-llvm/install")) / "bin"
+NM = "v810-nm" if os.environ.get("TOOLCHAIN") == "gcc" else LLVM / "llvm-nm"
 
 
 def probe(cd):

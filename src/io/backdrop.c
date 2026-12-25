@@ -24,19 +24,19 @@ void backdrop_off(void)
   if(!LOW8(LOW_BACKDROP)) return;
   LOW8(LOW_BACKDROP) = 0;
   ui_tetsu_set_mode(0);
-  eris_tetsu_set_priorities(0, 0, 1, 2, 3, 4, 5);
-  eris_tetsu_set_king_palette(KING_PAL_BASE, KING_PAL_BASE, KING_PAL_BASE, KING_PAL_BASE);
-  eris_king_set_bat_cg_addr(KING_BG0, 0, 0);
+  tetsu_set_priorities(0, 0, 1, 2, 3, 4, 5);
+  tetsu_set_king_palette(KING_PAL_BASE, KING_PAL_BASE, KING_PAL_BASE, KING_PAL_BASE);
+  king_set_bat_cg_addr(KING_BG0, 0, 0);
   vce_show(0, vce_palcache[0]);
   vce_show(FILL_ENTRY, vce_palcache[FILL_ENTRY]);
 }
 
 static void fill(int x0, int y0, int x1, int y1)
 {
-  eris_king_set_kram_write(FILL_KRAM, 1);
+  king_set_kram_write(FILL_KRAM, 1);
   for(int y = 0; y < 240; ++y)
     for(int x = 0; x < 32; ++x)
-      eris_king_kram_write(x >= x0 && x < x1 && y >= y0 && y < y1 ? FILL_PIXELS : 0);
+      king_kram_write(x >= x0 && x < x1 && y >= y0 && y < y1 ? FILL_PIXELS : 0);
 }
 
 /* Once per guest frame */
@@ -66,9 +66,9 @@ void backdrop_update(void)
   LOW8(LOW_BACKDROP) = 1;
   if(!on || inside != inside_now) vce_show(FILL_ENTRY, inside);
   if(!on) {
-    eris_tetsu_set_king_palette(FILL_ENTRY - 2, FILL_ENTRY - 2, FILL_ENTRY - 2, FILL_ENTRY - 2);
-    eris_king_set_bat_cg_addr(KING_BG0, 0, FILL_CG);
-    eris_tetsu_set_priorities(1, 1, 0, 2, 3, 4, 5);
+    tetsu_set_king_palette(FILL_ENTRY - 2, FILL_ENTRY - 2, FILL_ENTRY - 2, FILL_ENTRY - 2);
+    king_set_bat_cg_addr(KING_BG0, 0, FILL_CG);
+    tetsu_set_priorities(1, 1, 0, 2, 3, 4, 5);
     ui_tetsu_set_mode(1);
   }
   if(!on || border != border_now) vce_show(0, border);

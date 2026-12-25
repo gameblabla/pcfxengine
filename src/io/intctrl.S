@@ -1,5 +1,5 @@
 	.section .text
-	.align	4
+	.balign	16
 
 	.global	_intctrl_init
 	.global	_intctrl_reset

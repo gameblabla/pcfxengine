@@ -1,6 +1,7 @@
 /* Host-side register and codec tests. Only the hardware ports are stubbed. */
+#define GAMEFX_NO_INLINE
 #include <assert.h>
-#include <eris/types.h>
+#include <pcfx/types.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -30,12 +31,12 @@ static u16 in16(int p)
   regs[reg] = 0;
   return v;
 }
-static void eris_king_set_kram_write(u32 a, int inc)
+static void king_set_kram_write(u32 a, int inc)
 {
   assert(inc == 1);
   cursor = a;
 }
-static void eris_king_kram_write(u16 v)
+static void king_kram_write(u16 v)
 {
   assert(cursor >= 0x20000 && cursor < 0x40000);
   kram[cursor++] = v;
@@ -48,9 +49,9 @@ static u8 *g_mpr_write[8];
 static u8 mem_r8(u16 a) { return guest[a]; }
 #include "io/cdrom.c"
 
-void eris_low_adpcm_set_control(adpcm_rate r, u8 a, u8 b, u8 c, u8 d) {}
-void eris_low_adpcm_set_volume(u8 c, u8 l, u8 r) {}
-void eris_low_cdda_set_volume(u8 l, u8 r) {}
+void adpcm_set_control(adpcm_rate r, u8 a, u8 b, u8 c, u8 d) {}
+void adpcm_set_volume(u8 c, u8 l, u8 r) {}
+void cdda_set_volume(u8 l, u8 r) {}
 void eris_cd_set_attempts(int n) {}
 void eris_cd_bus_settle(void) {}
 int eris_scsi_command(u8 *c, u32 n) { return 0; }
@@ -146,7 +147,7 @@ static u32 reference(struct converter *c, const u8 *ram, u16 addr, u32 count,
         word |= (u32)encode(c, target, rate) << shift;
         shift += 4;
         if (shift == 16) {
-          eris_king_kram_write(word);
+          king_kram_write(word);
           ++words;
           word = shift = 0;
         }
@@ -158,7 +159,7 @@ static u32 reference(struct converter *c, const u8 *ram, u16 addr, u32 count,
   if (shift) {
     for (; shift < 16; shift += 4)
       word |= (u32)encode(c, target, rate) << shift;
-    eris_king_kram_write(word);
+    king_kram_write(word);
     ++words;
   }
   return words;
@@ -180,10 +181,10 @@ static void compare(void)
     u16 addr = 0xf000 + d;
     for (int k = 0; k < 40; ++k) {
       u32 count = k % 5 == 4 ? 77 * d % 1024 + 1 : 1024;
-      eris_king_set_kram_write(0x20000, 1);
+      king_set_kram_write(0x20000, 1);
       u32 n = reference(&a, ram, addr, count, d, r);
       memcpy(expected, kram + 0x20000, n * 2);
-      eris_king_set_kram_write(0x20000, 1);
+      king_set_kram_write(0x20000, 1);
       assert(convert(&b, ram, addr, count, d, r) == n);
       assert(!memcmp(expected, kram + 0x20000, n * 2));
       assert(!memcmp(&a, &b, sizeof a));

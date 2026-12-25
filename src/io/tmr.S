@@ -1,5 +1,5 @@
 	.section .text
-	.align	4
+	.balign	16
 	.global	_tmr_init
 	.global	_tmr_reset
 	.global	_tmr_io_r

@@ -14,7 +14,8 @@
 #include "jit.h"
 
 	.section .bss
-	.align	8
+	.balign	1024	/* its place in the instruction cache, see RT_PAD */
+	.space	384
 	.global	_jit_cache, _jit_cache_end
 _jit_cache:
 	.space	JIT_CACHE_SIZE

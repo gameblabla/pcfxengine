@@ -21,7 +21,7 @@
 #define ERG_CPU		r5
 
 	.section .text
-	.align	4
+	.balign	16
 
 	.global	_cpujit_begin
 

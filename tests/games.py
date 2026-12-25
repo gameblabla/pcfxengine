@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from headless import EMU, ROOT
+from headless import EMU, NM, ROOT
 
 ROMS = ROOT / "tests/roms"
 # Region expected by each card. The rest run on a Japanese console.
@@ -31,7 +31,7 @@ def build(path, rom, *options, defs=""):
 
 
 def symbols(path):
-    out = subprocess.check_output(["v810-nm", "fxeng.elf"], cwd=path, text=True)
+    out = subprocess.check_output([NM, "fxeng.elf"], cwd=path, text=True)
     return {p[2]: int(p[0], 16) for p in map(str.split, out.splitlines()) if len(p) == 3}
 
 

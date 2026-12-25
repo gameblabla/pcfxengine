@@ -7,7 +7,11 @@
 	.set	_g_mprmap_val, LOW_MPRVAL
 
 	.section .text
-	.align	4
+	.balign	1024	/* its place in the instruction cache, see RT_PAD */
+#ifndef MEM_PAD
+#define MEM_PAD 720
+#endif
+	.space	MEM_PAD
 /* The countdown in r20 is live throughout, see vdc.S. */
 	.global	_mem_text, _mem_text_end
 _mem_text:

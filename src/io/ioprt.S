@@ -4,7 +4,7 @@
  */
 
 	.section .text
-	.align	4
+	.balign	16
 
 #include "low.h"
 
@@ -33,7 +33,7 @@ _ioprt_pad:	/* pad bits, active low */
 /* void ioprt_init(void); */
 _ioprt_init:
 	mov	IOPRT_PAD, r6
-	jr	_eris_pad_init
+	jr	_contrlr_pad_init
 
 /* void ioprt_reset(void); */
 _ioprt_reset:
@@ -56,7 +56,7 @@ _ioprt_io_r:
 	jal	_pad_script
 #else
 	mov	IOPRT_PAD, r6
-	jal	_eris_pad_read
+	jal	_contrlr_pad_read
 #endif
 	not	r10, r12
 	mov	1, r10

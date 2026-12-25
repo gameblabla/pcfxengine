@@ -15,7 +15,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from headless import EMU, ROOT
+from headless import EMU, NM, ROOT
 
 PROF = Path(os.environ.get("PCFX_HEADLESS_PROF", str(EMU) + "-prof"))
 
@@ -34,7 +34,7 @@ def build(out):
 
 def symbols(out):
     syms = []
-    for line in subprocess.check_output(["v810-nm", "-n", "fxeng.elf"], cwd=out, text=True).splitlines():
+    for line in subprocess.check_output([NM, "-n", "fxeng.elf"], cwd=out, text=True).splitlines():
         parts = line.split()
         if len(parts) == 3 and parts[1] in "tTdDbB":
             syms.append((int(parts[0], 16), parts[2]))

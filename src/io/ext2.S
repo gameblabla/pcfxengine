@@ -1,6 +1,6 @@
 #include "low.h"
 	.section .text
-	.align	4
+	.balign	16
 
 	.global	_ext2_init
 	.global	_ext2_reset

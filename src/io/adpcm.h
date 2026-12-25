@@ -119,7 +119,7 @@ static void build_tables(int rate)
     word |= (u32)(sign | n) << shift;                                          \
     shift += 4;                                                                \
     if (shift == 16) {                                                         \
-      eris_king_kram_write(word);                                              \
+      king_kram_write(word);                                              \
       ++words;                                                                 \
       word = shift = 0;                                                        \
     }                                                                          \

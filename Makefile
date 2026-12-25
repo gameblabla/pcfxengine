@@ -58,15 +58,13 @@ endif
 
 ifeq ($(DEBUG),1)
 CFLAGS        += -O0 -g
-ASFLAGS       += -O0 -g
+ASFLAGS       += -g
 LDFLAGS       += -g
 else
-CFLAGS        += -Ofast
-ASFLAGS       += -Ofast
-LDFLAGS       += -Ofast
+CFLAGS        += -O3
 endif
 
-CFLAGS        += -I/opt/v810-gcc/include -mno-prolog-function -std=gnu99 -ffreestanding
+CFLAGS        += -std=gnu99 -ffreestanding
 
 ELF_TARGET     = fxeng.elf
 BIN_TARGET     = fxeng.bin
@@ -76,21 +74,42 @@ CFLAGS        += -Isrc/
 ASFLAGS       += -Isrc/
 
 TARGETS       += $(ELF_TARGET) $(BIN_TARGET)
-PREFIX         = v810-
-CC             = $(PREFIX)gcc
-AS             = $(PREFIX)gcc
-AR             = $(PREFIX)ar
-LD             = $(PREFIX)ld
-OBJCOPY        = $(PREFIX)objcopy
-CFLAGS        += -I$(V810DEV)/include/ -nostdlib -mbig-switch -mv810
-LIBS           = -leris -lpcfx
-LDFLAGS       += -L$(V810DEV)/lib/ -T$(V810DEV)/v810/lib/ldscripts/v810.x $(V810DEV)/v810/lib/crt0.o --as-needed --gc-sections
+# llvm = https://github.com/gameblabla/v810-llvm-pcfx, gcc = v810-gcc 4.9 in PATH, to compare with
+TOOLCHAIN     ?= llvm
+V810_LLVM     ?= $(HOME)/Documents/DEV/v810-llvm/pcfx-v810-llvm/install
+LIBGAMEFX     ?= $(HOME)/Documents/DEV/FE_game/pcfx/libgamefx
+GAMEFX_BUILD   = gamefx-$(TOOLCHAIN)
+ifeq ($(TOOLCHAIN),llvm)
+CC             = $(V810_LLVM)/bin/clang --target=v810-unknown-pcfx
+AS             = $(CC)
+LD             = $(V810_LLVM)/bin/ld.lld
+NM             = $(V810_LLVM)/bin/llvm-nm
+OBJCOPY        = $(V810_LLVM)/bin/llvm-objcopy
+CFLAGS        += -Wno-deprecated-non-prototype -Wno-constant-conversion
+GAMEFX_TOOLS   = V810_LLVM=$(V810_LLVM)
+else
+CC             = v810-gcc
+AS             = v810-gcc
+LD             = v810-ld
+NM             = v810-nm
+OBJCOPY        = v810-objcopy
+CFLAGS        += -mno-prolog-function -mbig-switch -mv810
+GAMEFX_TOOLS   = V810_LLVM=
+endif
+CFLAGS        += -I$(LIBGAMEFX)/include -nostdlib
+LIBS           = -L$(GAMEFX_BUILD) -lgamefx
+LDFLAGS       += -T$(LIBGAMEFX)/ldscripts/v810.x $(GAMEFX_BUILD)/crt0.o --as-needed --gc-sections
 
 .PHONY: all cd clean install .FORCE
 
 all: $(OBJECTS) $(TARGETS)
 
 $(CD_OBJECTS): .FORCE lbas.h
+
+# Objects of the two toolchains cannot be linked together.
+$(OBJECTS): .toolchain
+.toolchain: .FORCE
+	@echo $(TOOLCHAIN) | cmp -s - $@ || echo $(TOOLCHAIN) > $@
 
 src/cpu/asm/core.o: src/cpu/asm/ops.inc.S src/cpu/asm/prims.inc.S src/cpu/jit/rt.S src/cpu/jit/jit.h
 # Speed comes from a small footprint in the instruction cache here.
@@ -107,9 +126,11 @@ src/cpu/c/core.o: src/cpu/c/core.c src/cpu/c/ops.inc.c src/cpu/c/prims.inc.c
 	$(AS) $(ASFLAGS) $< -c -o $@
 %.o: %.c
 	$(CC) $(CFLAGS) $< -c -o $@
-%.elf: $(OBJECTS)
+$(GAMEFX_BUILD)/libgamefx.a: .FORCE
+	@$(MAKE) -s -f $(LIBGAMEFX)/Makefile BUILD=$(CURDIR)/$(GAMEFX_BUILD) $(GAMEFX_TOOLS)
+%.elf: $(OBJECTS) $(GAMEFX_BUILD)/libgamefx.a
 	$(LD) $(LDFLAGS) $(OBJECTS) $(LIBS) -o $@
-	@end=$$($(PREFIX)nm $@ | awk '$$3=="__end" {print "0x"$$1}'); \
+	@end=$$($(NM) $@ | awk '$$3=="__end" {print "0x"$$1}'); \
 	test $$((end)) -le $$((0x1fc000)) || { echo "Image exceeds RAM with 16 KiB stack reserve. Try HUCARD="; exit 1; }
 %.bin: %.elf
 	$(OBJCOPY) -O binary $< $@
@@ -124,7 +145,7 @@ lbas.h:
 	bincat - lbas.h $(BIN_TARGET) $(ADD_FILES)
 
 clean:
-	rm -rf $(OBJECTS) $(TARGETS) lbas.h $(CDOUT).cue $(CDOUT).bin
+	rm -rf $(OBJECTS) $(TARGETS) lbas.h $(CDOUT).cue $(CDOUT).bin gamefx-llvm gamefx-gcc .toolchain
 
 cdclean:
 	rm -rf $(OBJECTS) $(TARGETS) $(CDOUT).cue $(CDOUT).bin

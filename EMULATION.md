@@ -58,8 +58,12 @@ behind the 7up. `tests/border.py` checks this.
 
 ## Booting a HuCard or CD
 
-Build with the V810 toolchain, liberis and libpcfx (including
-`eris_cd_read_dma`). Set `V810DEV` and put its bin directory on PATH.
+Build with [v810-llvm](https://github.com/gameblabla/v810-llvm-pcfx) (e6a06b6a4cff
+or later) and libgamefx, a fork of libpcfx. Set `V810_LLVM` to the install
+directory of the former and `LIBGAMEFX` to the source of the latter if they are
+not where the Makefile looks. Each build compiles its own libgamefx.
+`TOOLCHAIN=gcc` uses `v810-gcc` 4.9 from PATH instead, to compare.
+ld.lld warns about the alignment of `.bss`, which has no effect.
 Supply a raw 256 KiB `syscard3.pce` at the project root. ROMs stay
 local and are ignored by Git. The PC-FX boot executable embeds the
 System Card and optional HuCard, so both are in RAM before the swap.
@@ -123,8 +127,8 @@ the 2 MiB RAM budget.
 
 ## Regression test
 
-Run `python3 tests/headless.py` with the V810 toolchain on PATH,
-V810DEV set and a PC-FX BIOS available to pcfxemu. Set PCFX_HEADLESS
+Run `python3 tests/headless.py` with the toolchain set up as above
+and a PC-FX BIOS available to pcfxemu. Set PCFX_HEADLESS
 to override the sibling pcfxemu binary. The test builds temporary
 CD images with a generated diagnostic ROM, checks guest RAM signatures
 and checks for a varying audio signal in each profile. The Arcade
@@ -140,10 +144,10 @@ playback completion. It checks pitch and duration of a generated tone
 at divisor 3 and reads the marker back after playback. No retail game
 image is needed.
 
-Run the host register and converter tests with the SDK headers installed.
+Run the host register and converter tests with the headers of libgamefx.
 
 ```sh
-cc -O2 -Wall -Isrc -idirafter "$V810DEV/include" tests/adpcm.c -o /tmp/adpcm-test
+cc -O2 -Wall -Isrc -idirafter "$LIBGAMEFX/include" tests/adpcm.c -o /tmp/adpcm-test
 /tmp/adpcm-test
 ```
 
@@ -298,7 +302,10 @@ only the instruction cache entry at the start of a new block is cleared.
 Where a block lands in the instruction cache changes the speed by a percent or
 two. To compare two versions, average some builds with different `-DJIT_PAD=n`
 (bytes, a multiple of 8), which moves all blocks.
-The runtime routines are at a fixed place in the cache (`RT_PAD` in `jit.h`).
+The runtime routines (`RT_PAD` in `jit.h`), the memory routines (`MEM_PAD` in
+`memintf.S`) and the start of the translated code (in `rt.S`) are at fixed places
+in the cache. The Fractal Engine demo is 2% slower if the latter moves by half
+the cache.
 
 The cache takes 192 KiB and the block tables 256 KiB (see `jit.h`).
 
@@ -310,12 +317,12 @@ the Valis opening:
 
 | | asm | jit |
 | --- | ---: | ---: |
-| Bugcatcher | 21.7% | 95.4% |
-| Keith Courage | 33.6% | 97.8% |
-| Reflectron | 37.3% | 98.4% |
-| Super Mario Bros. port | 22.0% | 99.5% |
-| Uwol | 25.7% | 89.0% |
-| Fractal Engine demo | 6.8% | 73.0% |
+| Bugcatcher | 19.2% | 95.5% |
+| Keith Courage | 28.8% | 97.8% |
+| Reflectron | 35.5% | 98.4% |
+| Super Mario Bros. port | 20.0% | 99.6% |
+| Uwol | 23.7% | 89.4% |
+| Fractal Engine demo | 7.1% | 72.8% |
 | Valis opening, frames | 523 | 381 |
 
 Keith Courage and Reflectron only fall behind at scene changes. Code in
@@ -333,7 +340,7 @@ instruction there also looks for translated code.
 | `tests/palette.py` | Block transfers of colors give the same palette as a model |
 | `tests/waitloop.py` | Skipping wait loops with subroutine calls leaves the same state as running them |
 | `tests/speed.py` | Speed, and that no card froze |
-| `tests/jitdump.py` | Disassembles translated blocks from a RAM dump |
+| `tests/jitdump.py` | Disassembles translated blocks from a RAM dump, with `v810-objdump` |
 
 Put headerless HuCards in `tests/roms`, which Git ignores. Lockstep builds
 with `DET=1`: VBlank, raster interrupts and input then follow guest time, and

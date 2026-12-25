@@ -4,31 +4,31 @@ void ui_king_setup(void)
 {
 	int i;
 	u16 microprog[16];
-	eris_king_init();
+	king_init();
 
-	eris_king_set_bg_prio(KING_BGPRIO_3, KING_BGPRIO_HIDE, KING_BGPRIO_HIDE, KING_BGPRIO_HIDE, 0);
-	eris_king_set_bg_mode(KING_BGMODE_4_PAL, 0, 0, 0);
-	eris_king_set_kram_pages(0, 0, 0, 0);
+	king_set_bg_prio(KING_BGPRIO_3, KING_BGPRIO_HIDE, KING_BGPRIO_HIDE, KING_BGPRIO_HIDE, 0);
+	king_set_bg_mode(KING_BGMODE_4_PAL, 0, 0, 0);
+	king_set_kram_pages(0, 0, 0, 0);
 
 	for(i = 0; i < 16; i++) {
 		microprog[i] = KING_CODE_NOP;
 	}
 
 	microprog[0] = KING_CODE_BG0_CG_0;
-	eris_king_disable_microprogram();
-	eris_king_write_microprogram(microprog, 0, 16);
-	eris_king_enable_microprogram();
+	king_disable_microprogram();
+	king_write_microprogram(microprog, 0, 16);
+	king_enable_microprogram();
 
-	eris_king_set_bat_cg_addr(KING_BG0, 0, 0);
-	eris_king_set_bat_cg_addr(KING_BG0SUB, 0, 0);
-	eris_king_set_scroll(KING_BG0, 0, 0);
-	eris_king_set_bg_size(KING_BG0, KING_BGSIZE_256, KING_BGSIZE_256, KING_BGSIZE_256, KING_BGSIZE_256);
+	king_set_bat_cg_addr(KING_BG0, 0, 0);
+	king_set_bat_cg_addr(KING_BG0SUB, 0, 0);
+	king_set_scroll(KING_BG0, 0, 0);
+	king_set_bg_size(KING_BG0, KING_BGSIZE_256, KING_BGSIZE_256, KING_BGSIZE_256, KING_BGSIZE_256);
 
-	eris_king_set_kram_read(0, 1);
-	eris_king_set_kram_write(0, 1);
+	king_set_kram_read(0, 1);
+	king_set_kram_write(0, 1);
 	// Clear BG0's RAM
 	for(i = 0; i < 0x1E00; i++) {
-		eris_king_kram_write(0);
+		king_kram_write(0);
 	}
 }
 
@@ -38,7 +38,7 @@ static volatile u32 boot_pad;
 void ui_vdc_irq_handler(void)
 {
   in16(0x500);
-  if(booting) boot_pad = eris_pad_read(0);
+  if(booting) boot_pad = contrlr_pad_read(0);
   else ui_update();
 }
 
@@ -47,10 +47,14 @@ void ui_7upb_setup(void)
   irq_set_handler(LVL_7UPB, ui_vdc_irq_handler);
   irq_level_enable(LVL_7UPB);
 
-  eris_low_sup_init(1);
-  eris_low_sup_set_video_mode(1, 2,2,4,0x1F, 0x0F,0x02,0x00,0xEF);
-  eris_low_sup_set_control(1, 0,0,0);
-  eris_low_sup_set_interrupts(1, 1,0,0,0);
+  /* Clears VRAM. Then only the timing matters, for a VBlank interrupt. */
+  vdc_init_5MHz(1);
+  for(int reg = VDC_REG_DVSSR; reg >= VDC_REG_CR; --reg) vdc_setreg(1, reg, 0);
+  vdc_setreg(1, VDC_REG_HSR, 0x0202);
+  vdc_setreg(1, VDC_REG_HDR, 0x041F);
+  vdc_setreg(1, VDC_REG_VPR, 0x0F02);
+  vdc_setreg(1, VDC_REG_VCR, 0x00EF);
+  vdc_setreg(1, VDC_REG_CR, VDC_CR_IRQ_VC);
 }
 
 void ui_tetsu_set_mode(int bg0disp)
@@ -67,14 +71,14 @@ void ui_tetsu_set_mode(int bg0disp)
 
 void ui_tetsu_set_pal(void)
 {
-  eris_tetsu_set_palette(KING_PAL_BASE+0, 0x0088);
-	eris_tetsu_set_palette(KING_PAL_BASE+1, 0xE088);
-	eris_tetsu_set_palette(KING_PAL_BASE+2, 0xE0F0);
-	eris_tetsu_set_palette(KING_PAL_BASE+3, 0x602C);
-	eris_tetsu_set_palette(KING_PAL_BASE+4, 0x5080);
-	eris_tetsu_set_palette(KING_PAL_BASE+5, 0xC422);
-	eris_tetsu_set_palette(KING_PAL_BASE+6, 0x9999);
-	eris_tetsu_set_palette(KING_PAL_BASE+7, 0x1234);
+  tetsu_set_palette(KING_PAL_BASE+0, 0x0088);
+	tetsu_set_palette(KING_PAL_BASE+1, 0xE088);
+	tetsu_set_palette(KING_PAL_BASE+2, 0xE0F0);
+	tetsu_set_palette(KING_PAL_BASE+3, 0x602C);
+	tetsu_set_palette(KING_PAL_BASE+4, 0x5080);
+	tetsu_set_palette(KING_PAL_BASE+5, 0xC422);
+	tetsu_set_palette(KING_PAL_BASE+6, 0x9999);
+	tetsu_set_palette(KING_PAL_BASE+7, 0x1234);
 }
 
 void ui_tetsu_setup(void)
@@ -88,7 +92,7 @@ void printch(u32 sjis, u32 kram, int tall)
 {
 	u16 px;
 	int x, y;
-	u8* glyph = eris_romfont_get(sjis, tall ? ROMFONT_ANK_8x16 : ROMFONT_ANK_8x8);
+	u8* glyph = romfont_get(sjis, tall ? ROMFONT_ANK_8x16 : ROMFONT_ANK_8x8);
 	for(y = 0; y < (tall ? 16 : 8); y++) {
 		px = 0;
 		for(x = 0; x < 8; x++) {
@@ -96,8 +100,8 @@ void printch(u32 sjis, u32 kram, int tall)
 				px |= ink << (x << 1);
 			}
 		}
-		eris_king_set_kram_write(kram + (y << 5), 1);
-		eris_king_kram_write(px);
+		king_set_kram_write(kram + (y << 5), 1);
+		king_kram_write(px);
 	}
 }
 void printstr(char* str, int x, int y, int tall)
@@ -132,7 +136,7 @@ void ui_setup(void);
  */
 void ui_init(void)
 {
-  eris_pad_init(0);
+  contrlr_pad_init(0);
   /* Setup KING */
   ui_king_setup();
   /* Setup VCE */
@@ -254,7 +258,7 @@ void ui_dbg_update(void)
 
 void ui_update(void)
 {
-  u32 pad = eris_pad_read(0);
+  u32 pad = contrlr_pad_read(0);
   u32 paddown = (ui_oldpad ^ pad) & pad;
   u32 padup = (ui_oldpad ^ pad) & ui_oldpad;
 
@@ -290,9 +294,9 @@ void ui_update(void)
 
 static void clear_menu(void)
 {
-  eris_king_set_kram_write(0, 1);
+  king_set_kram_write(0, 1);
   for(int i = 0; i < 32 * 240; ++i)
-    eris_king_kram_write(0);
+    king_kram_write(0);
 }
 
 void ui_boot(void)
@@ -302,9 +306,9 @@ void ui_boot(void)
     int swap = 0;
     g_cd_mode = !g_tmprom_size;
     ui_tetsu_set_pal();
-    eris_tetsu_set_palette(0, 0x18a7);
-    eris_tetsu_set_palette(KING_PAL_BASE+2, 0xd0b3);
-    eris_tetsu_set_palette(KING_PAL_BASE+3, 0x8988);
+    tetsu_set_palette(0, 0x18a7);
+    tetsu_set_palette(KING_PAL_BASE+2, 0xd0b3);
+    tetsu_set_palette(KING_PAL_BASE+3, 0x8988);
     ui_tetsu_set_mode(1);
     for(;;) {
       clear_menu();
@@ -348,7 +352,7 @@ void ui_boot(void)
 start:
     while(boot_pad & 1) {}
     ui_tetsu_set_mode(0);
-    eris_tetsu_set_palette(0, 0x0088);
+    tetsu_set_palette(0, 0x0088);
     clear_menu();
     ui_setup();
   }

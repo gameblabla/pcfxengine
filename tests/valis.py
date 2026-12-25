@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
-from headless import EMU, ROOT
+from headless import EMU, NM, ROOT
 
 
 def measure(log):
@@ -46,7 +46,7 @@ def run(cue, core, frames):
         (path / "cdlink.txt").write_text((ROOT / "cdlink.txt").read_text().replace("./out.bin", "./fxeng.bin"))
         subprocess.run(["make", "-sj4", "HUCARD=", f"CPU_CORE={core}"], cwd=tmp, check=True)
         subprocess.run(["pcfx-cdlink", "cdlink.txt", "boot"], cwd=tmp, check=True)
-        symbols = subprocess.check_output(["v810-nm", "fxeng.elf"], cwd=tmp, text=True)
+        symbols = subprocess.check_output([NM, "fxeng.elf"], cwd=tmp, text=True)
         offsets = {name: int(addr, 16) for addr, _, name in map(str.split, symbols.splitlines())
                    if name in ("_g_cpu", "_g_cpuram")}
         (path / "pad").write_text("1300 0x01\n1330 NONE\n1450 0x01\n1480 NONE\n3000 START\n3150 NONE\n")

@@ -1,5 +1,5 @@
 	.section .text
-	.align	4
+	.balign	16
 
 #define SNDBOX_BASE 0x100
 
