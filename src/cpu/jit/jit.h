@@ -16,6 +16,12 @@
 #define JIT_TABLES 16
 #endif
 /* A block is translated when it is reached this many times. */
+/* Where the routines in rt.S start in the instruction cache, in bytes. vdc.S is
+ * aligned too, so that code changes elsewhere do not make them evict each other.
+ * Changes speed by about a percent, 640 was the best of all multiples of 128. */
+#ifndef RT_PAD
+#define RT_PAD 640
+#endif
 #ifndef JIT_VISITS
 #define JIT_VISITS 2
 #endif

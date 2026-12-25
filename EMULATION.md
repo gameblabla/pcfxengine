@@ -287,6 +287,7 @@ only the instruction cache entry at the start of a new block is cleared.
 Where a block lands in the instruction cache changes the speed by a percent or
 two. To compare two versions, average some builds with different `-DJIT_PAD=n`
 (bytes, a multiple of 8), which moves all blocks.
+The runtime routines are at a fixed place in the cache (`RT_PAD` in `jit.h`).
 
 The cache takes 192 KiB and the block tables 256 KiB (see `jit.h`).
 
@@ -298,12 +299,12 @@ the Valis opening:
 
 | | asm | jit |
 | --- | ---: | ---: |
-| Bugcatcher | 21.7% | 91.9% |
+| Bugcatcher | 21.7% | 92.4% |
 | Keith Courage | 33.6% | 97.7% |
 | Reflectron | 37.3% | 98.4% |
 | Super Mario Bros. port | 22.0% | 99.6% |
-| Uwol | 25.7% | 90.1% |
-| Fractal Engine demo | 6.8% | 65.3% |
+| Uwol | 25.7% | 89.8% |
+| Fractal Engine demo | 6.8% | 64.9% |
 | Valis opening, frames | 523 | 380 |
 
 Keith Courage and Reflectron only fall behind at scene changes. Code in

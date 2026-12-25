@@ -202,6 +202,8 @@ jit_miss:
 	add	4, sp
 	jmp	[lp]
 
+	.balign	1024
+	.space	RT_PAD
 	.global	_jit_live, _jit_live_end
 _jit_live:
 

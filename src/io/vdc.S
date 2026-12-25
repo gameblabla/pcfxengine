@@ -6,6 +6,7 @@
 
 	.section .text
 	.align	4
+	.balign	1024	/* see RT_PAD */
 
 #define LVL_7UPEMU 12
 #define VDC_BASE 0x400
