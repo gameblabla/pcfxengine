@@ -9,6 +9,8 @@ interrupt in 290 frames a line late, which may show in single frames.
 A second card scrolls every line on its own, like the title of Valis, with
 the same kind of handler. Each line has to show its own offset. The share of
 full speed is printed, as this costs both the guest and the replay the most.
+
+A third card reads the pad all the time while interrupts arrive.
 """
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -80,12 +82,26 @@ def wave_rom(on):
     return finish(c, irq)
 
 
+def pad_rom():
+    """Count pad reads that are not "nothing pressed" in $20. Sprite DMA
+    interrupts hit them at any point, which must not change the result."""
+    c = setup()
+    c += bytes.fromhex("a9 05 8d 02 14") + reg(0x13, 0x7000) + reg(15, 0x11) + reg(5, 0x88)
+    c += bytes.fromhex("64 20 58 ad 00 10 29 0f c9 0f f0 f7 e6 20 80 f3")
+    return finish(c, bytes.fromhex("48 ad 00 00 68 40"))
+
+
+def check_pad(core):
+    return core, record(core, pad_rom())[2]
+
+
 def check(core, delay):
     return (core, delay, *judge(record(core, rom(delay))[0]))
 
 
 def record(core, image):
-    """Video of the last frames, and guest frames per PC-FX frame."""
+    """Video of the last frames, guest frames per PC-FX frame and changes of
+    the byte at $20 meanwhile."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
         card = path / "raster.rom"
@@ -107,10 +123,11 @@ def record(core, image):
 
         t = threading.Thread(target=read, daemon=True)
         t.start()
-        games.run(work, FRAMES, "--y4m", "video", "--ram-csv", "log", "--ram-word", hex(speed.FRAMES))
+        games.run(work, FRAMES, "--y4m", "video", "--ram-csv", "log", "--ram-word", hex(speed.FRAMES), "--ram-word", "0x2020")
         t.join()
-        rows = [int(r.split(",")[1]) for r in (work / "log").read_text().splitlines()[1:]]
-    return frames, (rows[-1] - rows[-1 - CHECKED]) / CHECKED
+        rows = [[int(v) for v in r.split(",")[1:]] for r in (work / "log").read_text().splitlines()[1:]]
+    old, new = rows[-1 - CHECKED], rows[-1]
+    return frames, (new[0] - old[0]) / CHECKED, (new[1] - old[1]) & 255
 
 
 def judge(frames):
@@ -127,8 +144,8 @@ def judge(frames):
 
 
 def check_wave(core):
-    flat, _ = record(core, wave_rom(False))
-    frames, rate = record(core, wave_rom(True))
+    flat = record(core, wave_rom(False))[0]
+    frames, rate, _ = record(core, wave_rom(True))
     wrong = 0
     for f in frames:
         for r in range(228):
@@ -141,6 +158,7 @@ def check_wave(core):
 def main():
     with ThreadPoolExecutor(6) as pool:
         waves = pool.map(check_wave, ("asm", "jit"))
+        pads = pool.map(check_pad, ("asm", "jit"))
         results = list(pool.map(lambda a: check(*a), [(c, d) for c in ("asm", "jit") for d in (1, 200)]))
     for core, delay, moved, place in results:
         print(f"{core}, delay {delay}: {moved} of {CHECKED} frames moved, split "
@@ -148,6 +166,9 @@ def main():
     for core, wrong, rate in waves:
         print(f"{core}, every line: {wrong:.1f} of 228 lines wrong per frame, {100*rate:.0f}% speed")
         assert wrong <= 2
+    for core, bad in pads:
+        print(f"{core}: {bad} wrong pad reads")
+        assert not bad
     assert not any(r[2] > 2 or not r[3] for r in results)
     print("Raster split checks passed")
 

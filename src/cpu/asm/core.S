@@ -439,13 +439,13 @@ event_irq:
 	br	event_done
 
 /* Make the current instruction the last one before an event. Only
- * valid inside cpu_run (asm I/O handlers reached from the core). */
+ * valid inside cpu_run (asm I/O handlers reached from the core). Only
+ * clobbers r1: reads of the pad and the timer return here with r10 set. */
 	.global	_cpu_force_event
 _cpu_force_event:
-	movhi	hi(_g_cpu+CPU_SPAN), r0, r1
-	ld.w	lo(_g_cpu+CPU_SPAN)[r1], r10
-	sub	ERG_LEFT, r10
-	st.w	r10, lo(_g_cpu+CPU_SPAN)[r1]
+	ld.w	LOW_CPU+CPU_SPAN[r0], r1
+	sub	ERG_LEFT, r1
+	st.w	r1, LOW_CPU+CPU_SPAN[r0]
 	mov	0, ERG_LEFT
 	jmp	[lp]
 
