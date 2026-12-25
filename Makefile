@@ -122,10 +122,11 @@ all: $(OBJECTS) $(TARGETS)
 
 $(CD_OBJECTS): .FORCE lbas.h
 
-# Objects of the two toolchains cannot be linked together.
+# Objects of the two toolchains, or of other options, cannot be linked together.
+OPTIONS = $(TOOLCHAIN) $(CPU_CORE) $(CD_MEMORY) $(HUCARD) $(BOOT_HUCARD) $(REGION) $(DEBUG) $(DEFS)
 $(OBJECTS): .toolchain
 .toolchain: .FORCE
-	@echo $(TOOLCHAIN) | cmp -s - $@ || echo $(TOOLCHAIN) > $@
+	@echo '$(OPTIONS)' | cmp -s - $@ || echo '$(OPTIONS)' > $@
 
 src/cpu/asm/core.o: src/cpu/asm/ops.inc.S src/cpu/asm/prims.inc.S src/cpu/jit/rt.S src/cpu/jit/jit.h
 # Speed comes from a small footprint in the instruction cache here.
