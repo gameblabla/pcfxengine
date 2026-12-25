@@ -57,7 +57,7 @@ OBJECTS        = src/main.o src/emu.o src/det.o \
 		src/rom/hes.o src/rom/rom.o src/rom/tmprom.o \
 		src/cpu/cpu.o src/cpu/idle.o \
 		src/bios/bios.o src/bios/psg.o src/bios/trap.o \
-		src/io/cdrom.o src/io/arcade.o src/io/ext2.o \
+		src/io/cdrom.o src/io/disc.o src/io/arcade.o src/io/ext2.o \
 			src/io/intctrl.o src/io/ioprt.o \
 			src/io/psg.o src/io/tmr.o \
 			src/io/vce.o src/io/backdrop.o src/io/vdc.o src/io/vdcline.o \
@@ -165,7 +165,8 @@ $(O)src/cpu/jit/jit.o: CFLAGS += -O2
 $(O)src/cpu/jit/jit.o: src/cpu/jit/jit.h
 $(O)src/rom/tmprom.o: .FORCE
 $(O)src/mem.o $(O)src/io/arcade.o: src/cdmem.h .FORCE
-$(O)src/io/cdrom.o: src/io/adpcm.h src/bios/bios.h
+$(O)src/io/disc.o: src/io/disc.h src/cdmem.h
+$(O)src/io/cdrom.o: src/io/disc.h src/io/adpcm.h src/bios/bios.h
 $(O)src/bios/bios.o $(O)src/bios/psg.o: src/bios/bios.h src/bios/psgdata.h src/low.h .FORCE
 $(O)src/cpu/c/core.o: src/cpu/c/core.c src/cpu/c/ops.inc.c src/cpu/c/prims.inc.c
 

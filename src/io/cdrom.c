@@ -2,6 +2,7 @@
 #include "adpcm.h"
 #include "cdmem.h"
 #include "low.h"
+#include "disc.h"
 #include <eris/cd.h>
 #include <eris/scsi.h>
 #include <pcfx/sound.h>
@@ -19,6 +20,14 @@ static u8 data[256] __attribute__((aligned(4)));
  * as large, see cdmem.h. */
 static u8 disc[DISC_SECTORS * 2048] __attribute__((aligned(4)));
 static u32 disc_lba, disc_count;
+/* What the drive is reading to KRAM, or has read and disc does not have yet. The guest runs on and sees a drive
+ * that is busy. need is how much of it the guest asked for, taken how much was copied. No sectors: nothing. */
+static struct { u32 lba, count, need, taken; } job;
+static u8 ordered;	/* a command for audio is under way */
+/* For tests that depend on the time of the guest: wait for the drive, as all reads once did. */
+#ifndef CD_BLOCKING
+#define CD_BLOCKING DET
+#endif
 static const u8 *source = data;	/* of the reply */
 static u8 audio_irq;
 /* End of the audio in CD frames, 0 if unknown, and when to look for it. */
@@ -26,12 +35,11 @@ static u32 audio_end, audio_poll;
 static u32 fade_ticks;
 /* Fast clocks that the access took, for the guest. See cd_io_r in ext2.S. */
 u32 cd_cycles;
-/* The V810 waits for the drive, which holds up the guest. On a PC Engine the
- * guest runs on and sees VBlanks during any seek. Valis needs one: it starts a
- * load with interrupts masked, and the BIOS turns the VBlank interrupt
- * off after the seek. The VBlank flagged before that has to be left over for
- * the program that was loaded, or it hangs with a black screen. So let a guest
- * frame pass, which delivers the VBlank that came in the meantime. */
+/* The V810 waits for the drive with commands other than reads, which holds up the guest. On a PC Engine
+ * the guest runs on and sees VBlanks during any seek. So let a guest frame pass, which delivers the VBlank
+ * that came in the meantime. Valis needs one during a read: it starts a load with interrupts masked, and the
+ * BIOS turns the VBlank interrupt off after the seek. The VBlank flagged before that has to be left over for
+ * the program that was loaded, or it hangs with a black screen. */
 #define DRIVE_CYCLES 119665
 
 /* The drive of the PC-FX always reads data at double speed. It has no command to change that. So the menu
@@ -40,15 +48,22 @@ u32 cd_cycles;
 #define SECTOR_CYCLES 95454
 #define SEEK_SECTORS 3	/* until the first one is there, as in Mednafen */
 static u32 due;	/* when the next sector arrives */
-u8 cd_burst;	/* do not wait, only count. The caller does, with cd_early. */
+static u8 behind;	/* the drive of the PC-FX is later than that */
 
 /* Guest time in fast clocks, as of the last event */
 static u32 now(void) { return g_cpu.frames * DRIVE_CYCLES - g_cpu.frame_left; }
 
 int cd_waiting(void) { return phase == WAIT; }
 
-/* Would the drive of a PC Engine still be busy with the last sector? */
-int cd_early(void) { return LOW8(LOW_CD_1X) == 1 && (s32)(now() - (due - SECTOR_CYCLES)) < 0; }
+static void ordered_done(int error);
+/* Wait for that */
+void cd_finish_command(void)
+{
+  if (ordered)
+    ordered_done(disc_wait() < 0);
+}
+
+int cd_busy(void) { return phase == WAIT || phase == DATA; }
 
 static void set_volume(void)
 {
@@ -97,48 +112,119 @@ static void reply(u32 n)
 extern u8 jit_loaded;	/* see jit.c */
 #endif
 
-static int read_disc(u32 n)
+static u32 least(u32 a, u32 b) { return a < b ? a : b; }
+
+static void request(u32 at, u32 n, u32 need)
 {
-  disc_lba = lba;
-  disc_count = 0;
-  cd_cycles += DRIVE_CYCLES;
+  job.lba = at;
+  job.count = n;
+  job.need = need;
+  job.taken = 0;
 #if JIT
   jit_loaded = 1;
 #endif
-  if (!eris_cd_read_dma(lba, disc, n * 2048, ARCADE_SCRATCH, DISC_SECTORS * 1024))
-    return 0;
-  disc_count = n;
+#if CD_BLOCKING
+  cd_cycles += DRIVE_CYCLES;
+#endif
+  disc_start(at, n);
+}
+
+/* Some more of the job to RAM, where the guest must have used all of what was there before the first of it.
+ * All 128 KiB at once would take almost two frames. When KRAM is empty, the drive goes on with the rest of
+ * the request, and ahead of it, while the guest takes these. */
+#define COPY_SECTORS 8
+static void copy_some(void)
+{
+  if (!job.taken) {
+    disc_lba = job.lba;
+    disc_count = 0;
+  }
+  u32 n = least(COPY_SECTORS, job.count - job.taken);
+  disc_copy(disc + disc_count * 2048, job.taken, n);
+  disc_count += n;
+  job.taken += n;
+  if (job.taken < job.count)
+    return;
+  job.count = 0;
+  u32 next = disc_lba + disc_count;
+  s32 left = lba + sectors - next;
+  if (sectors && left > 0)
+    request(next, DISC_SECTORS, least(left, DISC_SECTORS));
+}
+
+/* Is the sector at lba in RAM? 0: not yet, -1: it cannot be read */
+static int fetch_sector(void)
+{
+  if (ordered) {	/* the guest did not wait for that */
+    disc_wait();
+    ordered = 0;
+  }
+  while (lba - disc_lba >= disc_count) {
+    if (!job.count) {
+      u32 n = least(sectors, DISC_SECTORS);
+      request(lba, disc_count && lba == disc_lba + disc_count ? DISC_SECTORS : n, n);
+    }
+#if CD_BLOCKING
+    int state = disc_wait();
+#else
+    int state = disc_poll();
+#endif
+    if (!state)
+      return 0;
+    if (state > 0 && lba - job.lba < job.count)
+      copy_some();
+    else {
+      u32 at = job.lba, n = job.count, need = job.need;
+      job.count = 0;	/* failed, or the guest wants something else by now */
+      if (state < 0 && lba == at) {
+        if (n == need)
+          return -1;
+        request(at, need, need);	/* Reading ahead can run into the end of the track. */
+      }
+    }
+  }
   return 1;
+}
+
+/* Before other commands, which may also change the disc or tell of a change */
+static void stop_reading(void)
+{
+  if (disc_busy())
+    disc_wait();
+  ordered = 0;
+  job.count = disc_count = 0;
 }
 
 static void read_chunk(void)
 {
-  if (lba - disc_lba >= disc_count) {
-    u32 n = sectors > DISC_SECTORS ? DISC_SECTORS : sectors;
-    int ahead = disc_count && lba == disc_lba + disc_count;
-    /* Reading ahead can run into the end of the track. */
-    if (!(ahead && read_disc(DISC_SECTORS)) && !read_disc(n)) {
-      finish(3);
-      return;
-    }
+  int state = fetch_sector();
+  if (state < 0) {
+    finish(3);
+    return;
   }
-  u32 first = lba - disc_lba, n = disc_count - first;
-  if (n > sectors)
-    n = sectors;
-  if (LOW8(LOW_CD_1X) == 1) {
-    if (!cd_burst) {
-      s32 late = now() - due;
-      if (late < 0) {
-        phase = WAIT;
-        port[3] &= ~READY;
-        update_irq();
-        return;
-      }
-      if (late > SECTOR_CYCLES)
-        due = now();	/* the guest did not keep up */
-      n = 1;
+  int early = !state;
+  if (!state)
+    behind = 1;
+  else if (LOW8(LOW_CD_1X) == 1) {
+    s32 late = now() - due;
+    early = late < 0;
+    if (late <= SECTOR_CYCLES)
+      behind = 0;
+    else if (!behind)
+      due = now();	/* the guest did not keep up */
+  }
+  if (early) {
+    phase = WAIT;
+    if (port[3] & READY) {
+      port[3] &= ~READY;
+      update_irq();
     }
-    due += n * SECTOR_CYCLES;
+    return;
+  }
+  u32 first = lba - disc_lba, n = least(disc_count - first, sectors);
+  if (LOW8(LOW_CD_1X) == 1) {
+    n = 1;
+    due += SECTOR_CYCLES;
   }
   lba += n;
   sectors -= n;
@@ -151,23 +237,10 @@ static void read_chunk(void)
 #ifndef DRIVE_TRIES
 #define DRIVE_TRIES 4000000 /* about ten seconds */
 #endif
-static void free_bus(void)
-{
-  eris_cd_bus_settle();
-  if (eris_scsi_get_phase() == SCSI_PHASE_BUS_FREE)
-    return;
-  /* A drive that is still at work takes no other command, and one sent anyway
-   * leaves the bus hanging for good. */
-  eris_scsi_reset();
-  for (int tries = 0; tries < 200000; ++tries)
-    if (eris_scsi_get_phase() == SCSI_PHASE_BUS_FREE)
-      break;
-}
-
 /* Seeking across the whole disc takes a second or more. */
 static int drive(u8 *cdb, int size, int count)
 {
-  free_bus();
+  disc_free_bus();
   eris_scsi_command(cdb, size);
   int got = 0;
   for (int tries = 0; tries < DRIVE_TRIES; ++tries) {
@@ -179,7 +252,7 @@ static int drive(u8 *cdb, int size, int count)
     if (p == SCSI_PHASE_BUS_FREE)
       break;
   }
-  free_bus();
+  disc_free_bus();
   return 0;
 }
 
@@ -197,7 +270,7 @@ static void execute(void)
   sectors = 0;
   /* A read also stops audio, and the disc may have been changed. */
   if (cmd[0] != 3 && cmd[0] != 8) {
-    disc_count = 0;
+    stop_reading();
     cd_cycles += DRIVE_CYCLES;
   }
   switch (cmd[0]) {
@@ -219,6 +292,7 @@ static void execute(void)
     lba = ((cmd[1] & 31) << 16) | (cmd[2] << 8) | cmd[3];
     sectors = cmd[4] ? cmd[4] : 256;
     due = now() + SEEK_SECTORS * SECTOR_CYCLES;
+    behind = 0;
     return read_chunk();
   case 0xde:
     cmd[1] &= 3;
@@ -253,16 +327,34 @@ static void execute(void)
   default:
     return finish(5);
   }
-  if (cmd[0] && !drive(cmd, 10, n)) {
-    if (cmd[0] == 0xd9)
-      audio_irq = 0;
-    return finish(5);
+  if (cmd[0] >= 0xd8 && cmd[0] <= 0xda) {
+    /* A seek to a track can take a second. The guest runs on and sees a busy drive. */
+    disc_command(cmd);
+    ordered = 1;
+    phase = WAIT;
+    if (CD_BLOCKING)
+      cd_finish_command();
+    return;
   }
+  if (cmd[0] && !drive(cmd, 10, n))
+    return finish(5);
   if (n) {
     if (data[0] == 1)
       data[0] = 2;
     data[1] = 0;
     return reply(n);
+  }
+  finish(0);
+}
+
+static void ordered_done(int error)
+{
+  ordered = 0;
+  if (phase != WAIT)	/* the guest reset the drive */
+    return;
+  if (error) {
+    audio_irq = 0;
+    return finish(5);
   }
   finish(0);
   if (cmd[0] == 0xd9 && audio_irq) {
@@ -502,10 +594,17 @@ static void sample_poll(void)
 
 void cd_poll(void)
 {
-  if (phase == WAIT) {
+  if (ordered) {
+    int state = disc_poll();
+    if (state)
+      ordered_done(state < 0);
+  } else if (phase == WAIT) {
     read_chunk();
     sample_dma();
   }
+  /* What was there before is used up once the first of it was copied. */
+  if (job.count && job.taken)
+    copy_some();
   if ((port[15] & 8) && fade_ticks < 859) {
     ++fade_ticks;
     set_volume();
@@ -514,7 +613,7 @@ void cd_poll(void)
    * the end. Sub-Q shares the sector response buffer. The
    * command blocks for more than a frame, so wait for half of the time left
    * before asking again. */
-  if (audio_irq && (phase == FREE || phase == STATUS) && (s32)(g_cpu.frames - audio_poll) >= 0) {
+  if (audio_irq && !disc_busy() && (phase == FREE || phase == STATUS) && (s32)(g_cpu.frames - audio_poll) >= 0) {
     static u8 q[10] = {0xdd, 10, 0, 0, 0, 0, 0, 0, 0, 0};
     u32 wait = 16;
     if (drive(q, 10, 10)) {
@@ -589,15 +688,15 @@ static void advance(void)
 
 void ext1_init(void)
 {
-  if (g_cd_mode)
-    eris_cd_set_attempts(3);
 }
 
 void ext1_reset(void)
 {
-  audio_irq = fade_ticks = sense = 0;
-  if (g_cd_mode)
+  audio_irq = fade_ticks = sense = sectors = 0;
+  if (g_cd_mode) {
+    stop_reading();
     sample_control(0, 128);
+  }
   phase = FREE;
   for (int i = 0; i < 16; ++i)
     port[i] = 0;
@@ -634,8 +733,6 @@ u32 cd_writable(u32 to, u32 n, u8 **host)
   *host = p + ofs;
   return n;
 }
-
-static u32 least(u32 a, u32 b) { return a < b ? a : b; }
 
 #if PCE_CD_MEMORY
 #ifndef NO_BULK
@@ -946,7 +1043,7 @@ void cd_take(u32 n)
 /* Take the status and message. Returns the sense code of an error or 0. */
 int cd_end(void)
 {
-  if (phase == DATA || phase == WAIT) {
+  if (phase == DATA || phase == WAIT) {	/* it does not want the rest */
     sectors = 0;
     finish(0);
   }
