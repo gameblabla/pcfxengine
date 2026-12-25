@@ -193,6 +193,31 @@ class Gen:
                 at(0x2E if left else 0x6E, a[left])
         self.emit(*r.choice(((), (), (0x90, 0), (0xF0, 0), (0x30, 0), (0x50, 0), (0x85, 0x7F), (0x08, 0x68))))
 
+    def carries(self):
+        """Pass a carry on through some bytes: CLA / ADC m / STA m, LDA m / ADC #0 / STA m or with SBC"""
+        r = self.r
+        a = r.randrange(0x78)
+        if r.random() < .5:
+            self.emit(0xA9, r.choice((0xFF, 0, r.randrange(256))), 0x85, a + 1)
+        self.emit(r.choice((0x18, 0x38)), 0xA5, a, r.choice((0x69, 0xE9)), r.choice((1, 0xFF, r.randrange(256))), 0x85, a)
+        kind = r.randrange(4)
+        for n in range(1, r.randrange(2, 6)):
+            m = a + n
+            if kind == 0: self.emit(0x62, 0x65, m, 0x85, m)
+            elif kind == 1: self.emit(0xA9, 0, 0x65, m, 0x85, m)
+            else: self.emit(0xA5, m, 0x69 if kind == 2 else 0xE9, 0, 0x85, m if r.random() < .95 else a)
+        self.emit(*r.choice(((), (0xA5, a), (0xA9, 5), (0xA9, 5, 0x18), (0x90, 0), (0xF0, 0), (0xC9, 3), (0x08, 0x68))))
+
+    def vdc_pair(self):
+        """Low and high byte for a VDC register with something in between"""
+        r = self.r
+        io = 0x8000 * self.nes
+        self.emit(0x03, r.choice((0, 1, 2, 2, 2, 7, 19)))
+        self.emit(r.choice((0x8D, 0x8E, 0x8C, 0x9C)), *W16(io + 2))
+        for _ in range(r.randrange(4)):
+            self.simple()
+        self.emit(r.choice((0x8D, 0x8E, 0x8C, 0x9C)), *W16(io + 3))
+
     def patch(self):
         """Overwrite an operand a little further on, or some way back."""
         r = self.r
@@ -245,8 +270,10 @@ class Gen:
             elif k < .5: self.emit(self.r.choice(IMPLIED))
             elif k < .6: self.rmw()
             elif k < .74: self.misc()
-            elif k < .82: self.pair()
-            elif k < .92: self.forward(depth)
+            elif k < .79: self.pair()
+            elif k < .82: self.carries()
+            elif k < .84: self.vdc_pair()
+            elif k < .93: self.forward(depth)
             elif depth < 2: self.counted(depth)
 
 
@@ -326,6 +353,7 @@ def main():
     p.add_argument("--guest", type=int, default=100)
     p.add_argument("--frames", type=int, default=2000)
     p.add_argument("--defs", default="", help="extra defines for the second core")
+    p.add_argument("--loose", action="store_true", help="see lockstep.py")
     args = p.parse_args()
     ok = True
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(5) as pool:

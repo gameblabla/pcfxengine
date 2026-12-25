@@ -307,6 +307,7 @@ _rt_interp:
 	ld.h	0[lp], r29
 	andi	0xFFFF, r29, r29
 jit_leave:
+	andi	0xFF, ERG_A, ERG_A	/* blocks leave junk in there if nobody needs A */
 	JIT_FOLD
 	cmp	0, ERG_LEFT
 	bgt	1f

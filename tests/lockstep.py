@@ -21,7 +21,7 @@ import games
 def log_of(path, rom, n, args, options, trace=0):
     core = args.cores.split(",")[n]
     path.mkdir()
-    defs = f"-DDET_FRAMES={args.guest} -DDET_TRACE={trace} "
+    defs = f"-DDET_FRAMES={args.guest} -DDET_TRACE={trace} -DDET_LOOSE={int(args.loose)} "
     defs += args.defs if n else ""
     games.build(path, rom, "DET=1", f"CPU_CORE={core}", *options, defs=defs.strip())
     games.run(path, args.frames, "--dump", "ram", "ram", "--screenshot", "shot.png")
@@ -71,6 +71,7 @@ def main():
     p.add_argument("--guest", type=int, default=600, help="guest frames to compare")
     p.add_argument("--frames", type=int, default=4000, help="PC-FX frames to run")
     p.add_argument("--defs", default="", help="extra defines for the second core")
+    p.add_argument("--loose", action="store_true", help="let the translator drop flags that nobody reads, and do not compare them")
     args = p.parse_args()
     ok = True
     with ThreadPoolExecutor(5) as pool:

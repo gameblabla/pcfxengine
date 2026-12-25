@@ -15,7 +15,7 @@
 	.global	_vdc_reset
 	.global	_vdc_io_r
 	.global	_vdc_io_w
-	.global	_vdc_w_sel, _vdc_w_lo, _vdc_w_hi, _vdc_w_pair
+	.global	_vdc_w_sel, _vdc_w_lo, _vdc_w_hi, _vdc_w_pair, _vdc_w_both
 	.global	_vdc_text, _vdc_text_end
 	.global	_vdc_flags, _vdc_regbuf
 
@@ -358,7 +358,7 @@ _vdc_hot:
  * _rt_ldy adds Y to a pointer in r10, and
  * _rt_ld takes the guest address in r10, sign-extended to 32 bits (up to 255
  * past $7FFF is fine). All return the byte in r10, zero-extended, with the
- * host Z flag, and clobber r11 (I/O: r1, r6-r19). */
+ * host Z flag, and clobber r11 (I/O: r1, r6-r12, r14-r19). */
 	.global	_rt_ldiy, _rt_ldind, _rt_ld, _rt_ldy, _rt_ldwy
 /* (zp),Y with the pointer in the middle of the word in r10 */
 _rt_ldwy:
@@ -390,13 +390,15 @@ _rt_ld:
 	ld.b	0[r10], r10
 	andi	0xFF, r10, r10
 	jmp	[lp]
-1:	add	-4, sp
+1:	add	-8, sp
 	st.w	lp, 0[sp]
+	st.w	r13, 4[sp]	/* see vdc_w_both */
 	add	-1, r10
 	andi	0x1FFF, r10, r10
 	jal	_mem_r8_io
+	ld.w	4[sp], r13
 	ld.w	0[sp], lp
-	add	4, sp
+	add	8, sp
 	andi	0xFF, r10, r10
 	jmp	[lp]
 
@@ -431,19 +433,38 @@ _vdc_w_lo:
 1:	st.b	r7, REGBUF+4[r0]
 	jmp	[lp]
 
+/* The low byte is in r13, the high byte in r7. */
+_vdc_w_both:
+	andi	0xFF, r13, r13
+	shl	8, r7
+	or	r13, r7
 /* Both bytes at once, r7 = 16-bit value. */
 _vdc_w_pair:
 	ld.b	REG[r0], r10
-	shl	1, r10
-	st.h	r7, REGBUF[r10]
-	br	1f
+	cmp	2, r10
+	bne	5f
+	st.h	r7, REGBUF+4[r0]
+4:	out.h	r7, VDC_BASE+4[r0]
+	/* VWR advances MAWR by the CR step, */
+	ld.h	REGBUF[r0], r10
+	ld.h	STEP[r0], r1
+	add	r1, r10
+	st.h	r10, REGBUF[r0]
+	jmp	[lp]
 _vdc_w_hi:
 	ld.b	REG[r0], r10
-	shl	1, r10
+	cmp	2, r10
+	bne	6f
+	st.b	r7, REGBUF+5[r0]
+	ld.h	REGBUF+4[r0], r7
+	br	4b
+6:	shl	1, r10
 	st.b	r7, REGBUF+1[r10]
 	ld.h	REGBUF[r10], r7
-1:	cmp	4, r10
-	be	4f
+	br	1f
+5:	shl	1, r10
+	st.h	r7, REGBUF[r10]
+1:
 #if !DET
 	addi	-10, r10, r1
 	cmp	6, r1
@@ -461,13 +482,6 @@ _vdc_w_hi:
 	ld.h	lo(_vdc_steps)[r7], r7
 	st.h	r7, STEP[r0]
 3:	jmp	[lp]
-4:	out.h	r7, VDC_BASE+4[r0]
-	/* VWR advances MAWR by the CR step, */
-	ld.h	REGBUF[r0], r10
-	ld.h	STEP[r0], r1
-	add	r1, r10
-	st.h	r10, REGBUF[r0]
-	jmp	[lp]
 2:	/* and the prefetch after setting MARR advances MARR. */
 	ld.h	STEP[r0], r1
 	add	r1, r7

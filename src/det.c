@@ -15,6 +15,14 @@
 #ifndef DET_STEP
 #define DET_STEP 128
 #endif
+/* DET_LOOSE=1 leaves out what the translator may get wrong because nobody
+ * reads it: A, the flags, and the stack, where interrupts save them. */
+#ifndef DET_LOOSE
+#define DET_LOOSE 0
+#endif
+#define P_MASK (DET_LOOSE ? 0x3C : 0xFF)
+#define A_MASK (DET_LOOSE ? 0 : 0xFF)
+#define IN_HASH(i) (!DET_LOOSE || (i) < 0x40 || (i) >= 0x80)
 #define FRAME 119665
 #define LINE 455
 
@@ -28,11 +36,11 @@ static void trace(s32 pos)
 {
   if(!DET_TRACE || g_cpu.frames != DET_TRACE || traced >= 2048) return;
   u32 *t = det_trace[traced++];
-  t[0] = g_cpu.pc | (g_cpu.p << 16) | (g_cpu.irq_pend << 24);
-  t[1] = g_cpu.a | (g_cpu.x << 8) | (g_cpu.y << 16) | (g_cpu.s << 24);
+  t[0] = g_cpu.pc | ((g_cpu.p & P_MASK) << 16) | (g_cpu.irq_pend << 24);
+  t[1] = (g_cpu.a & A_MASK) | (g_cpu.x << 8) | (g_cpu.y << 16) | (g_cpu.s << 24);
   t[2] = pos;
   u32 h = 0, *r = (u32*)g_cpuram, *v = (u32*)LOW_VDC;
-  for(int i = 0; i < 0x800; ++i) h = h * 33 + r[i];
+  for(int i = 0; i < 0x800; ++i) if(IN_HASH(i)) h = h * 33 + r[i];
   for(int i = 0; i < 17; ++i) h = h * 33 + v[i];
   t[3] = h;
 }
@@ -60,10 +68,10 @@ void det_event(s32 elapsed)
     now -= FRAME;
     if(vdc_regbuf[5] & 8) g_cpu.irq_pend |= 2;
     vdc_flags |= 0x20;
-    u32 h = g_cpu.pc ^ (g_cpu.p << 16) ^ (g_cpu.timer_left << 8);
-    h = h * 33 + (g_cpu.a | (g_cpu.x << 8) | (g_cpu.y << 16) | (g_cpu.s << 24));
+    u32 h = g_cpu.pc ^ ((g_cpu.p & P_MASK) << 16) ^ (g_cpu.timer_left << 8);
+    h = h * 33 + ((g_cpu.a & A_MASK) | (g_cpu.x << 8) | (g_cpu.y << 16) | (g_cpu.s << 24));
     u32 *ram = (u32*)g_cpuram, *v = (u32*)LOW_VDC;
-    for(int i = 0; i < 0x800; ++i) h = h * 33 + ram[i];
+    for(int i = 0; i < 0x800; ++i) if(IN_HASH(i)) h = h * 33 + ram[i];
     for(int i = 0; i < 17; ++i) h = h * 33 + v[i];
     h = h * 33 + now;
     det_log[g_cpu.frames++] = h;
