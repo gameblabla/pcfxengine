@@ -494,6 +494,10 @@ the reasoning behind the design. What was built differs in a few points:
 - A bank of CD RAM with translated code is write protected. A store that
   hits translated bytes drops all code of that bank. `LOW_JCODE` has the map of
   translated bytes for each page, so other stores to the bank are quick.
+- If only the timer ran out, `jit_event` takes the interrupt without leaving translated code, and RTI
+  goes straight back. Everything else about events is still up to `cpu_event`. Uwol takes 117 of these
+  interrupts per frame and needs a fifth fewer cycles. `-DNO_FAST_EVENT=1` turns both off, and the test
+  mode takes all events in `cpu_event`.
 - Code size matters more than instruction count: the 1 KiB instruction
   cache rarely keeps a block until its next run. Longer sequences are
   shared routines in `rt.S`. Loops that copy to VRAM, also those
@@ -519,7 +523,8 @@ The most used runtime routines are next to each other and end where those of
 `vdc.S` begin (`RT_PAD` in `jit.h`), so they never evict each other. They, the memory routines (`MEM_PAD` in
 `memintf.S`) and the start of the translated code (in `rt.S`) are at fixed places
 in the cache. The Fractal Engine demo is 2% slower if the latter moves by half
-the cache.
+the cache. `src/cpu/jit/rt2.S` is linked last and has a fixed place too (`RT2_PAD`), so its routines do not move any
+others. New runtime code belongs there: the same routines in the middle of `rt.S` made Sapphire take 3% more cycles.
 
 The block tables take 256 KiB, or 384 KiB in builds without HuCards (see `jit.h`). The cache takes 512 KiB in builds without HuCards and 192 KiB with them.
 The Arcade Card leaves less for both. The tables have 15 bits for the place of a block, so blocks start at
@@ -535,12 +540,12 @@ the Valis opening:
 
 | | asm | jit |
 | --- | ---: | ---: |
-| Bugcatcher | 19.2% | 95.2% |
-| Keith Courage | 28.8% | 97.8% |
-| Reflectron | 35.5% | 98.6% |
-| Super Mario Bros. port | 20.0% | 99.6% |
-| Uwol | 23.7% | 90.6% |
-| Fractal Engine demo | 7.1% | 94.1% |
+| Bugcatcher | 19.2% | 95.3% |
+| Keith Courage | 28.8% | 98.2% |
+| Reflectron | 35.5% | 99.7% |
+| Super Mario Bros. port | 20.0% | 99.7% |
+| Uwol | 23.7% | 95.4% |
+| Fractal Engine demo | 7.1% | 95.7% |
 | Valis opening, frames | 523 | 379 |
 
 Keith Courage and Reflectron only fall behind at scene changes. Code in

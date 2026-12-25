@@ -27,13 +27,12 @@ _jit_cache_end:
 	.macro	JIT_LOOKUP none
 	mov	r29, r10
 	sar	11, r10		/* loads ignore the low address bits */
-	mov	r29, r12
-	shl	1, r12
 	ld.w	LOW_JTAB[r10], r11
 	cmp	2, r11
 	bnh	\none
 	JIT_CHUNK r29
-	add	r12, r11
+	add	r29, r11
+	add	r29, r11
 	ld.h	0[r11], r13
 	.endm
 
@@ -46,18 +45,7 @@ _jit_cache_end:
 
 /* Leave JIT mode: rebuild P and the clock shift. */
 	.macro	JIT_FOLD
-	or	r22, ERG_P
-	andi	0x80, r21, r10
-	shr	1, r10
-	or	r10, ERG_P
-	andi	0xFF, r23, r0
-	setf	z, r10
-	shl	1, r10
-	or	r10, ERG_P
-	andi	0x8080, r23, r10
-	setf	nz, r10
-	shl	7, r10
-	or	r10, ERG_P
+	JIT_FOLD_TO ERG_P
 	mov	0, ERG_SHIFT
 	.endm
 
@@ -101,10 +89,13 @@ _rt_idle_n:
 rt_idle_done:
 	ld.h	2[lp], r29
 	andi	0xFFFF, r29, r29
-	jal	_cpu_kick_check
 #if !DET
+	cmp	0, ERG_LEFT
+	ble	jit_leave		/* the event covers what _cpu_kick_check looks for */
+	jal	_cpu_kick_check
 	jr	jit_leave
 #else
+	jal	_cpu_kick_check
 	jr	_rt_dispatch
 #endif
 
@@ -524,6 +515,13 @@ _rt_interp:
 	ld.h	0[lp], r29
 	andi	0xFFFF, r29, r29
 jit_leave:
+#if !DET && !NO_FAST_EVENT
+	cmp	0, ERG_LEFT
+	bgt	jit_leave_slow
+	jr	jit_event
+	.global	jit_leave_slow
+jit_leave_slow:
+#endif
 	andi	0xFF, ERG_A, ERG_A	/* blocks leave junk in there if nobody needs A */
 	JIT_FOLD
 	cmp	0, ERG_LEFT
@@ -685,7 +683,10 @@ _rt_tam:
 /* RTI and PLP (next PC) continue in interpreter registers. */
 	.global	_rt_rti, _rt_plp
 	.balign	4
+#if NO_FAST_EVENT
 _rt_rti:
+#endif
+rti_slow:
 	addi	1, ERG_S, r10
 	andi	0x21FF, r10, r10
 	ori	0x100, r10, r10
@@ -741,105 +742,48 @@ _rt_php:
 
 /* _rt_ldiy, _rt_ldind, _rt_ldy and _rt_ld are in vdc.S. */
 
-/* A difference of two 16-bit table entries with split bytes, as in a multiply
- * with tables of squares: SEC / LDA (p),Y / SBC (p+4),Y / STA d / LDA (p+2),Y /
- * SBC (p+6),Y. r12 = host address of p, which is 3 past a multiple of 4, and
- * r7 = that of d. _rt_diffx is for TAX in place of the STA. Returns the low
- * byte in r10, zero-extended, and the high one in r6 with junk above it.
- * Clobbers what _rt_ld does.
- *
- * The bytes may be compared sign-extended: that keeps their order. */
-	.global	_rt_diff, _rt_diffx
+/* RTI fills the place that _rt_diff had, so that what follows stays where it is, see rt2.S. */
 	.balign	4
-_rt_diffx:
-	movea	LOW_JIT_VOID, r0, r7
-_rt_diff:
-	ld.b	0[r12], r14
-	ld.w	1[r12], r6
-	ld.w	5[r12], r8
-	andi	0xFF, r14, r14
-	mov	r6, r10
-	mov	r6, r11
-	mov	r8, r15
-	shl	24, r10
-	shr	24, r11
-	shl	24, r15
-	sar	16, r10
-	sar	16, r15
-	or	r14, r10	/* p */
-	or	r11, r15	/* p+4 */
-	shl	8, r6
-	shl	8, r8
-	sar	16, r6		/* p+2 */
-	sar	16, r8		/* p+6 */
-	add	ERG_Y, r10
-	add	ERG_Y, r15
-	add	ERG_Y, r6
-	add	ERG_Y, r8
-	mov	r10, r9
-	mov	r15, r11
-	mov	r6, r16
-	mov	r8, r17
-	sar	11, r9
-	sar	11, r11
-	sar	11, r16
-	sar	11, r17
-	ld.w	LOW_JRD[r9], r9
-	ld.w	LOW_JRD[r11], r11
-	ld.w	LOW_JRD[r16], r16
-	ld.w	LOW_JRD[r17], r17
-	mov	r9, r18
-	or	r11, r18
-	or	r16, r18
-	or	r17, r18
-	andi	1, r18, r0	/* only I/O is odd */
-	bne	1f
-	add	r9, r10
-	add	r11, r15
-	ld.b	0[r10], r10
-	ld.b	0[r15], r15
-	add	r16, r6
-	add	r17, r8
-	sub	r15, r10
-	setf	c, r11
-	st.b	r10, 0[r7]	/* before the other loads, they may read it */
-	ld.b	0[r6], r6
-	ld.b	0[r8], r8
-	andi	0xFF, r10, r10
-	sub	r8, r6
-	sub	r11, r6
-	jmp	[lp]
-1:	addi	-24, sp, sp
-	st.w	lp, 0[sp]
-	st.w	r6, 4[sp]
-	st.w	r15, 8[sp]
-	st.w	r8, 12[sp]
-	st.w	r7, 16[sp]
-	jal	_rt_ld
-	st.w	r10, 20[sp]
-	ld.w	8[sp], r10
-	jal	_rt_ld
-	ld.w	20[sp], r11
-	sub	r10, r11
-	setf	c, r12
-	ld.w	16[sp], r7
-	st.b	r11, 0[r7]
-	st.w	r11, 8[sp]
-	st.w	r12, 20[sp]
-	ld.w	4[sp], r10
-	jal	_rt_ld
-	st.w	r10, 4[sp]
-	ld.w	12[sp], r10
-	jal	_rt_ld
-	ld.w	4[sp], r6
-	sub	r10, r6
-	ld.w	20[sp], r11
-	sub	r11, r6
-	ld.w	8[sp], r10
-	andi	0xFF, r10, r10
-	ld.w	0[sp], lp
-	addi	24, sp, sp
-	jmp	[lp]
+rti_place:
+#if !NO_FAST_EVENT
+	.balign	4
+_rt_rti:
+	/* Straight back to translated code if the stack does not wrap, D and T are clear and no event is due */
+	andi	0xFF, ERG_S, r10
+	addi	-0xFC, r10, r0
+	bgt	9f
+	ld.b	1[ERG_S], r11
+	ld.h	LOW_CPU+0x10[r0], r12
+	andi	PFLG_D|PFLG_T, r11, r0
+	bne	9f
+	ld.b	LOW_KICK[r0], r15
+	not	r12, r13
+	shr	8, r12
+	and	r13, r12
+	andi	7, r12, r12
+	or	r15, r12
+	bne	9f
+	cmp	0, ERG_LEFT
+	ble	9f
+	ld.b	2[ERG_S], r29
+	ld.b	3[ERG_S], r12
+	andi	PFLG_C, r11, r22
+	andi	0xFF, r29, r29
+	shl	8, r12
+	or	r12, r29
+	add	3, ERG_S
+	mov	r11, r21
+	shl	1, r21
+	andi	PFLG_Z, r11, r23
+	xori	PFLG_Z, r23, r23
+	andi	PFLG_N, r11, r10
+	shl	8, r10
+	or	r10, r23
+	andi	PFLG_I|PFLG_B, r11, ERG_P
+	jr	_rt_jmpw
+9:	jr	rti_slow
+#endif
+	.space	260 - (. - rti_place)
 
 /* JMP (r10), r10 sign-extended */
 	.global	_rt_jmpi
