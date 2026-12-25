@@ -64,8 +64,13 @@ System Card title. The same System Card handles both disc formats.
 The CD interface exposes 64 KiB at banks 80–87 and 192 KiB at 68–7F
 (hex). Bank F7 holds a formatted, volatile backup area. Saves do not
 survive a power cycle. The guest issues SCSI commands at $1800–$180F.
-READ(6) uses synchronous READ(10) chunks of up to eight sectors via
-KING KRAM word 0x8000. The drive handles CD audio, TOC and sub-Q.
+READ(6) uses synchronous READ(10) commands via KING KRAM word 0x8000. The
+drive takes about half a second to start, so a command fetches the whole
+request, up to 64 sectors, and that many ahead if it follows on from the
+last one. The byte loop of the System Card is recognized by its code and
+replaced a page at a time. It is still charged its time, since games run
+scripts in the VBlank during a load. The drive handles CD audio, TOC and
+sub-Q. Audio that ends with an interrupt keeps the drive busy until then.
 
 ADPCM RAM is a byte-exact 64 KiB circular buffer with independent
 cursors, a delayed CPU read latch and a saturating 17-bit length
@@ -120,7 +125,8 @@ cc -O2 -Wall -Isrc -idirafter "$V810DEV/include" tests/adpcm.c -o /tmp/adpcm-tes
 ```
 
 These cover all rate divisors, length hold and saturation, IRQ flags,
-delayed polls and aligned and unaligned DMA spanning more than 64 KiB.
+delayed polls, aligned and unaligned DMA spanning more than 64 KiB and the
+page copy for the System Card.
 
 ## ASM performance and timing checks
 
@@ -232,7 +238,11 @@ the reasoning behind the design. What was built differs in a few points:
 - A is only masked to 8 bits when something needs it, and SAX only swaps the
   roles of two registers until the block ends.
 - The interpreter runs everything else, code in work RAM, decimal
-  mode, SET, block transfers and access to the timer, $1402 and CD ports.
+  mode, SET, most block transfers and access to the timer, $1402 and CD ports.
+  Transfers of up to 4 bytes within work RAM and TIA of 2 bytes to the VDC are
+  translated.
+- An operand in CD RAM that the guest has changed twice is read when the block
+  runs. Otherwise each change would drop the translations of the bank.
 - A bank of CD RAM with translated code is write protected. A store that
   hits translated bytes drops all code of that bank.
 - Code size matters more than instruction count: the 1 KiB instruction
@@ -267,7 +277,7 @@ instruction there also looks for translated code.
 | --- | --- |
 | `tests/lockstep.py` | Both cores compute the same registers, RAM and VDC state on every card in `tests/roms` |
 | `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves and cross banks. Odd seeds use the memory layout of NES ports. Try `--defs=-DJIT_FLUSH_EVERY=37` |
-| `tests/raster.py` | A split screen stays in place on both cores while the guest is busy |
+| `tests/raster.py` | A split screen stays in place on both cores while the guest is busy, a picture that scrolls every line on its own is right, and interrupts do not change pad reads |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump |
 
