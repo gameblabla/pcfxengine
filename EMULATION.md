@@ -67,6 +67,11 @@ one near the top. The warning also checks which line the guest waits for, so tha
 not trigger it, and `LOW_RP_SKEW` is set when the guest takes the interrupt, not when it is raised.
 A frame that is done before the display gets to a split is shown at once.
 
+The guest may take the early interrupt only after the next VBlank of the 7up, which must not forget it
+(`LOW_RP_LATE` 2). Otherwise the raster clock stays behind, and the scroll of the status bar goes to the top of the picture.
+A guest also takes some lines to write BXR and BYR byte by byte. The frame on display keeps its old values
+until the new ones are complete, see `update`.
+
 Random fights of 1500 frames in Valis have about 0.05 broken frames each. The rest comes from new
 code behind jump tables, which `jit_ahead` does not see. This depends on the code layout, so compare several (`.space` in the text section) and many fights. Making late frames
 wait for the next VBlank, or not interrupting the guest early in its frame, did not help.
@@ -217,8 +222,10 @@ translating the same code again, so:
   with what it was (`rt_same`).
 
 Stage 1 runs at about 95% speed, and at 85 to 95% with a bomb on screen. It is slower for some seconds after a load, while
-its code is translated. About 1% of the frames with a bomb still show wrong patterns in its middle, as the guest is late.
-Mednafen does not show these. Other Arcade Card games were not tried.
+its code is translated. About 1 to 2% of the frames with a bomb still show wrong patterns in its middle, as the guest is late.
+Mednafen does not show these. The two-player demo of stage 2, which starts some time after a game over, runs at 83 to 84%.
+It takes 6150 fields, it was 9250, and none of them has a wrong split (it was 7%). The stages after that were not
+tried, nor other Arcade Card games.
 
 ## Regression test
 

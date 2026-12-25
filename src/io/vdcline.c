@@ -168,13 +168,30 @@ static Split *find(Split *l)
   return found;
 }
 
-/* Copy the last entry to frame l, which is on display or comes next. */
-static void update(Split *l)
+/* Does b differ from a in the high byte only? Then the guest probably wrote the low one
+ * just now, and the other follows. */
+static inline int half(int a, int b)
+{
+  return a != b && !((a ^ b) & 0xFF);
+}
+
+/* Copy the last entry to frame l, which is on display or comes next, after a write to
+ * register reg. The guest takes some lines to write BXR and BYR byte by byte, and the display
+ * may get to the split meanwhile. So keep the old values until the new ones are complete. The
+ * recorded frame has the right ones in any case. */
+static void update(Split *l, int reg)
 {
   Split *to = find(l);
   if(!to) return;
+  Split new = rec[count-1];
+  if(count > 1) {
+    if(half(to->bxr, new.bxr)) new.bxr = to->bxr;
+    if(new.byr & NO_BYR) {
+      if(reg != 8) new.byr = to->byr;
+    } else if(!(to->byr & NO_BYR) && half(to->byr, new.byr)) new.byr = to->byr;
+  }
   u32 psw = irq_off();
-  if(RP_LIVE == l || (LOW8(LOW_RP_READY) && RP_SPARE == l)) *to = rec[count-1];
+  if(RP_LIVE == l || (LOW8(LOW_RP_READY) && RP_SPARE == l)) *to = new;
   irq_back(psw);
 }
 
@@ -306,8 +323,8 @@ int vdc_line_write(int reg, s32 left, s32 late)
       u32 psw = irq_off();
       Split *live = RP_LIVE, *next = LOW8(LOW_RP_READY) ? RP_SPARE : 0;
       irq_back(psw);
-      update(live);
-      if(next) update(next);
+      update(live, reg);
+      if(next) update(next, reg);
     }
   }
   if(reg >= 7) return 0;
