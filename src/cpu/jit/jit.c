@@ -315,7 +315,11 @@ static const u8 optab[256][2] = {
   O(BEQ,REL), O(SBC,IY), O(SBC,IND), O(BAD,IMP), /* F0 */
   O(BAD,IMP), O(SBC,ZPX), O(INC,ZPX), O(SMB,ZP), /* F4 */
   O(BAD,IMP), O(SBC,ABY), O(PLX,IMP), O(NOP,IMP), /* F8 */
+#if BIOS_HLE
+  O(BAD,IMP), O(SBC,ABX), O(INC,ABX), O(BBS,ZPREL), /* FC, calls the BIOS */
+#else
   O(NOP,IMP), O(SBC,ABX), O(INC,ABX), O(BBS,ZPREL), /* FC */
+#endif
 };
 #undef O
 
@@ -2948,6 +2952,17 @@ static int try_loop(u16 start)
     int op = try_fetch(pc), kind = optab[op][0], mode = optab[op][1], len = modelen[mode];
     u8 b1 = len > 1 ? try_fetch(pc + 1) : 0, b2 = len > 2 ? try_fetch(pc + 2) : 0, m;
     u16 at = 0, next = pc + len;
+#if BIOS_HLE
+    /* Nearly all games wait for the end of a song with this call. */
+    if(op == BIOS_OPCODE) {
+      if(g_mprmap_val[pc >> 13] || !g_cd_mode || try_fetch(pc + 1) != BIOS_CD_STAT || a) return 0;
+      NZ8(a = ext1_io_r(0, 0, 0) & 0x80);
+      c = 1;
+      cost += BIOS_STAT_CYCLES;
+      pc += 2;
+      continue;
+    }
+#endif
     int take = 0;
     cost -= cpu_tbl_base[op] >> 24;
     switch(mode) {

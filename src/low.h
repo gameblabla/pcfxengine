@@ -35,6 +35,7 @@
 #define LOW_BACKDROP	0x1294	/* the border has its own color, see io/backdrop.c */
 #define LOW_JIT_LATE	0x1290	/* cycles charged ahead by translated code */
 #define LOW_JIT_VOID	0x1296	/* a byte that nobody reads, see rt_diffx */
+#define LOW_BIOS_LEFT	0x1298	/* countdown while C runs a BIOS call, see bios/trap.S */
 #define LOW_JIT_EMIT	0x12A0	/* state of the emitter, see jit.c */
 #define LOW_JCODE	0x12D0	/* like LOW_JRD: code_map of a protected bank less page base / 8, or 0 */
 #define LOW_DET		0x1300	/* deterministic test mode state */

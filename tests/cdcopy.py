@@ -103,7 +103,7 @@ def program():
     return b, steps
 
 
-def make_disc(path):
+def make_disc(path, program):
     (path / "audio.bin").write_bytes(bytes(2352 * 300))
     track = bytearray(2048 * 300)
     code, steps = program()
@@ -128,20 +128,20 @@ FILE "game.bin" BINARY
     return steps
 
 
-def run(path, defs, frames):
+def run(path, defs, frames, program=program, options=(), title=True):
     path.mkdir()
     shutil.copytree(ROOT / "src", path / "src", ignore=shutil.ignore_patterns("*.o", "*.pce"))
     for file in ("Makefile", "syscard3.pce"):
         shutil.copy(ROOT / file, path)
     (path / "cdlink.txt").write_text((ROOT / "cdlink.txt").read_text().replace("./out.bin", "./fxeng.bin"))
-    steps = make_disc(path)
-    (path / "pad").write_text("1300 0x01\n1330 NONE\n1450 0x01\n1480 NONE\n1700 START\n1850 NONE\n")
+    steps = make_disc(path, program)
+    (path / "pad").write_text("1300 0x01\n1330 NONE\n1450 0x01\n1480 NONE\n" + "1700 START\n1850 NONE\n" * title)
     with (path / "log.txt").open("w") as log:
-        subprocess.run(["make", "-sj4", "HUCARD=", f"TEST_DEFS={defs}"], cwd=path, check=True, stdout=log, stderr=log)
+        subprocess.run(["make", "-sj4", "HUCARD=", f"TEST_DEFS={defs}", *options], cwd=path, check=True, stdout=log, stderr=log)
         subprocess.run(["pcfx-cdlink", "cdlink.txt", "boot"], cwd=path, check=True, stdout=log, stderr=log)
         subprocess.run([EMU, "boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
                         "--frames", str(frames), "--ram-csv", "csv", "--ram-word", "0x1028", "--ram-word", hex(STEP),
-                        "--dump", "ram", "ram"], cwd=path, check=True, stdout=log, stderr=log)
+                        "--dump", "ram", "ram", "--state-out", "state"], cwd=path, check=True, stdout=log, stderr=log)
     out = subprocess.check_output([NM, "fxeng.elf"], cwd=path, text=True)
     sym = {p[2]: int(p[0], 16) for p in map(str.split, out.splitlines()) if len(p) == 3}
     ram = (path / "ram").read_bytes()
@@ -157,9 +157,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--frames", type=int, default=3400)
     p.add_argument("--defs", default="")
+    p.add_argument("--bios", default="card", help="hle: native code, which has no loops to compare the time of")
     args = p.parse_args()
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(2) as pool:
-        runs = list(pool.map(lambda n: run(Path(tmp) / f"r{n}", (args.defs, "-DNO_BULK=1")[n], args.frames), (0, 1)))
+        runs = list(pool.map(lambda n: run(Path(tmp) / f"r{n}", (args.defs, "-DNO_BULK=1")[n], args.frames,
+                                      options=[f"BIOS={args.bios}"], title=args.bios == "card"), (0, 1)))
     for name, (ram, bank, seen, steps, sym) in zip(("bulk", "loops"), runs):
         assert steps in seen, f"{name}: stopped in step {max(seen, default=0)} of {steps}"
         first, big = DATA[:RAM_LEN], DATA[8*2048:8*2048+BIG_LEN]
@@ -179,7 +181,7 @@ def main():
         took = [y - x for x, y in t]
         host = [r[2][n+1][0] - r[2][n][0] for r in runs]
         print(f"step {n}: {took[0]} and {took[1]} timer interrupts, PC-FX frames {host[0]} and {host[1]}")
-        assert took[1] > 5 and abs(took[0] - took[1]) <= 1
+        assert args.bios == "hle" or took[1] > 5 and abs(took[0] - took[1]) <= 1
     print("System Card copies passed")
 
 

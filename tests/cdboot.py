@@ -1,6 +1,7 @@
 """Boot an original CD-ROM2 IPL through System Card 3 and a live CD swap."""
 from headless import EMU, ROOT
 from pathlib import Path
+import argparse
 import array
 import shutil
 import subprocess
@@ -67,7 +68,7 @@ FILE "game.bin" BINARY
 ''')
 
 
-def check():
+def check(bios_kind):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
         shutil.copytree(ROOT / "src", path / "src", ignore=shutil.ignore_patterns("*.o", "*.pce"))
@@ -75,17 +76,15 @@ def check():
             shutil.copy(ROOT / file, path)
         (path / "cdlink.txt").write_text((ROOT / "cdlink.txt").read_text().replace("./out.bin", "./fxeng.bin"))
         make_disc(path)
-        subprocess.run(["make", "-sj4"], cwd=tmp, check=True)
+        subprocess.run(["make", "-sj4", "HUCARD=", f"BIOS={bios_kind}"], cwd=tmp, check=True)
         subprocess.run(["pcfx-cdlink", "cdlink.txt", "boot"], cwd=tmp, check=True)
         (path / "pad").write_text("""1300 0x01
 1330 NONE
 1450 0x01
 1480 NONE
-3000 START
-3150 NONE
-""")
+""" + "3000 START\n3150 NONE\n" * (bios_kind == "card"))
         subprocess.run([EMU, "boot.cue", "--auto-run", "--commands", "pad",
-                        "--swap-disc", "1400", "game.cue", "--frames", "4200",
+                        "--swap-disc", "1400", "game.cue", "--frames", "4200" if bios_kind == "card" else "2700",
                         "--wav", "out.wav", "--dump", "ram", "ram"], cwd=tmp, check=True)
         ram = (path / "ram").read_bytes()
         # A guest that starts anywhere else may still get here by luck.
@@ -110,4 +109,6 @@ def check():
 
 
 if __name__ == "__main__":
-    check()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bios", default="card", help="hle = native code instead of the card's")
+    check(parser.parse_args().bios)

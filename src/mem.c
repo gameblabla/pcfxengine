@@ -56,7 +56,8 @@ void mem_reset(void)
 
   /* setup the hw mapping */
   for(i = 0; i < 0x100; i++) {
-    if(g_cd_mode && i >= 0x40 && i < 0xF8) {
+    /* The System Card ends at $40, that of bios.c after two banks. */
+    if(g_cd_mode && (i >= 0x40 || (i >= 2 && g_romsize == 0x4000)) && i < 0xF8) {
       ptr = unmapped;
     }else if(i < 0xF8) {
       ptr = g_cpurom + ((i * 0x2000) % g_romsize);

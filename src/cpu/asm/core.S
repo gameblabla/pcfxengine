@@ -746,6 +746,42 @@ _cpu_pop:
 cpuop_BAD:
 	jr	opcode_end
 
+#if BIOS_HLE
+/* A call to the CD BIOS, see bios/bios.c. All registers of the guest are in
+ * g_cpu meanwhile and the countdown is in LOW_BIOS_LEFT. */
+cpuop_bios:
+	st.h	ERG_PC, 0x04[ERG_CPU]
+	st.b	ERG_S, 0x08[ERG_CPU]
+	st.b	ERG_P, 0x0B[ERG_CPU]
+	st.b	ERG_A, 0x0A[ERG_CPU]
+	st.b	ERG_X, 0x0C[ERG_CPU]
+	st.b	ERG_Y, 0x0D[ERG_CPU]
+	st.w	ERG_LEFT, LOW_BIOS_LEFT[r0]
+	st.b	r0, LOW_RUN[r0]
+	jal	_bios_trap
+	movea	LOW_CPU, r0, ERG_CPU
+	ld.h	0x04[ERG_CPU], ERG_PC
+	ld.h	0x08[ERG_CPU], ERG_S
+	ld.b	0x0B[ERG_CPU], ERG_P
+	ld.b	0x0A[ERG_CPU], ERG_A
+	ld.b	0x0C[ERG_CPU], ERG_X
+	ld.b	0x0D[ERG_CPU], ERG_Y
+	andi	0xFFFF, ERG_PC, ERG_PC
+	andi	0xFF, ERG_P, ERG_P
+	andi	0xFF, ERG_A, ERG_A
+	andi	0xFF, ERG_X, ERG_X
+	andi	0xFF, ERG_Y, ERG_Y
+	ld.w	LOW_BIOS_LEFT[r0], ERG_LEFT
+	mov	1, r10
+	st.b	r10, LOW_RUN[r0]
+	andi	PFLG_I, ERG_P, r0
+	bne	1f
+	jal	_cpu_unmasked
+	jr	jump_end_T
+1:	jal	_cpu_kick_check
+	jr	jump_end_T
+#endif
+
 #if JIT
 #include "../jit/rt.S"
 #endif

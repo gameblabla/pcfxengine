@@ -20,6 +20,7 @@ typedef uint32_t size_t;
 #include "cpu/cpu.h"
 #include "rom/rom.h"
 #include "rom/hes.h"
+#include "bios/bios.h"
 
 #include "io/vdc.h"
 #include "io/vce.h"

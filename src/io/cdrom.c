@@ -554,7 +554,12 @@ extern u8 code_map[][0x400], bank_protected[];	/* see jit.c */
 
 /* How many of the n bytes from guest address to on can be stored without the
  * translator or a device noticing? At most up to the end of the bank. */
+#if BIOS_HLE
+u32 cd_writable(u32 to, u32 n, u8 **host)
+#define writable cd_writable
+#else
 static u32 writable(u32 to, u32 n, u8 **host)
+#endif
 {
   u32 page = to >> 13, ofs = to & 0x1fff;
   u8 *p = g_mpr_write[page];
@@ -661,6 +666,31 @@ static void copy_data(u32 pc, s32 left)
   }
 }
 
+/* Up to n reads of $180A at once, or 0 if they do more than read. */
+static u32 take_samples(u8 *to, u32 n)
+{
+  /* Reads past the length only set flags, which stay as they are after the
+   * first one. Valis reads all of its pictures like this. */
+  int counting = !(port[13] & 16) && remaining, ended = !(port[13] & 16) && !remaining;
+  if (counting)
+    n = least(n, remaining);
+  if (!n || (ended && (!(port[12] & 1) || (port[3] & 12) != 8)))
+    return 0;
+  u8 latch = read_latch;
+  for (u32 i = 0; i < n; ++i) {
+    to[i] = latch;
+    latch = samples[read_addr++];
+  }
+  read_latch = latch;
+  /* As the last of these reads leaves it */
+  if (counting) {
+    remaining -= n;
+    sample_half(remaining + 1 < 32768);
+  } else if (!ended)
+    sample_half(remaining < 32768);
+  return n;
+}
+
 /* LDA $180A in the subroutine that waits for ADPCM RAM and reads a byte. Two
  * loops of the System Card store it at ($FA). */
 static void copy_samples(u32 pc, s32 left)
@@ -696,28 +726,10 @@ static void copy_samples(u32 pc, s32 left)
     n = least(n, 255);
   } else
     return;
-  /* Reads past the length only set flags, which stay as they are after the
-   * first one. Valis reads all of its pictures like this. */
-  int counting = !(port[13] & 16) && remaining, ended = !(port[13] & 16) && !remaining;
-  if (counting)
-    n = least(n, remaining);
-  if (ended && (!(port[12] & 1) || (port[3] & 12) != 8))
-    return;
   n = writable(at, least(n, fitting(left, cost, 2)), &to);
+  n = take_samples(to, n);
   if (!n)
     return;
-  u8 latch = read_latch;
-  for (u32 i = 0; i < n; ++i) {
-    to[i] = latch;
-    latch = samples[read_addr++];
-  }
-  read_latch = latch;
-  /* As the last of these reads leaves it */
-  if (counting) {
-    remaining -= n;
-    sample_half(remaining + 1 < 32768);
-  } else if (!ended)
-    sample_half(remaining < 32768);
   SET_WORD(zp, 0xf8, count - n);
   SET_WORD(zp, 0xfa, at + n);
   if (counts_y)
@@ -879,3 +891,70 @@ void ext1_io_w(u16 adr, u8 dat, u32 pc, s32 left)
     break;
   }
 }
+
+#if BIOS_HLE
+/* ---- what the native BIOS calls, see bios/bios.c ---- */
+
+/* Send a command of n bytes. A status that nobody took yet is dropped. */
+void cd_command(const u8 *c, int n)
+{
+  phase = FREE;
+  port[3] &= ~(DONE | READY);
+  port[11] = 0;
+  for (int i = 0; i < n; ++i)
+    cmd[i] = c[i];
+  execute();
+}
+
+/* The part of the reply that is there already */
+u32 cd_data(const u8 **from)
+{
+  *from = source + pos;
+  return phase == DATA ? length - pos : 0;
+}
+
+void cd_take(u32 n)
+{
+  pos += n;
+  if (pos < length)
+    return;
+  if (sectors)
+    read_chunk();
+  else
+    finish(0);
+}
+
+/* Take the status and message. Returns the sense code of an error or 0. */
+int cd_end(void)
+{
+  if (phase == DATA) {
+    sectors = 0;
+    finish(0);
+  }
+  int bad = phase == STATUS && result, code = sense == 2 ? 0x0b : sense == 3 ? 0x11 : 0x20;
+  phase = FREE;
+  port[3] &= ~(DONE | READY);
+  update_irq();
+  if (!bad)
+    return 0;
+  sense = 0;
+  return code;
+}
+
+/* Bytes from and to ADPCM RAM at its current addresses. At least one of n is read. */
+u32 adpcm_get(u8 *to, u32 n)
+{
+  u32 got = port[12] & 8 ? 0 : take_samples(to, n);
+  if (got)
+    return got;
+  *to = ext1_io_r(10, 0, 0);
+  return 1;
+}
+
+void adpcm_put(const u8 *from, u32 n)
+{
+  for (u32 i = 0; i < n; ++i)
+    samples[write_addr++] = from[i];
+  count_writes(n);
+}
+#endif

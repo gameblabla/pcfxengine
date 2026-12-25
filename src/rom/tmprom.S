@@ -17,5 +17,11 @@ _g_syscard:
 	.error "Expected a 256 KiB System Card"
 	.endif
 #endif
+#if BIOS_HLE
+	/* Two banks for bios/bios.c to fill. RTS, in case of a call to anywhere else */
+	.if (. - _g_syscard) == 0
+	.fill	16384, 1, 0x60
+	.endif
+#endif
 _g_syscard_size:
 	.long . - _g_syscard
