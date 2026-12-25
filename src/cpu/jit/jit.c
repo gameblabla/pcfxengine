@@ -62,6 +62,7 @@ u16 *cache_pos;	/* rt.S reads it too */
 #if JIT_SPARSE
 static u32 cache_free;	/* the room for new blocks ends here, see make_room */
 static int cache_wrapped;
+extern int old_link_count;
 #else
 #define cache_free ((u32)jit_cache + JIT_CACHE_SIZE)
 #define cache_wrapped 0
@@ -191,6 +192,11 @@ static int fixed_bank = -1;
 static u8 mode_ok;
 static u8 io_pages = 1;	/* one bit per page, as assumed by translated code */
 
+#if PCE_CD_MEMORY == 2
+static u8 port_pages;	/* one bit per page in which translated code expects the Arcade Card's ports, see ports */
+#define IS_PORT(bank) (((bank) & 0xFC) == 0x40)
+#endif
+
 /* The I/O pages now, or -1 if translated code cannot run at all. */
 static int layout(void)
 {
@@ -201,10 +207,28 @@ static int layout(void)
   return io;
 }
 
+/* The pages that hold ports although most code takes it for granted that they do not. Sapphire maps
+ * them now and then, for a long transfer. Until it is done, only the tables without such code are used. */
+#if PCE_CD_MEMORY == 2
+#define PORTS (*(volatile u8*)LOW_PORTS)	/* rt.S reads it too */
+static u8 assumes[JIT_TABLES], block_assumes;	/* pages that loads in this table or block take for memory */
+static void find_ports(void)
+{
+  int n = 0;
+  for(int i = 2; i < 8; ++i) n |= IS_PORT(g_mprmap_val[i]) << i;
+  PORTS = n & ~port_pages;
+}
+#else
+#define PORTS 0
+#endif
+
 static void update_table(int i)
 {
   int bank = g_mprmap_val[i], n = JIDX[bank*8 + i];
   if(!mode_ok || (bank >= 0xF7 && !(WORK_CODE && !NO_WORK && i == 1))) JTAB[i] = 0;	/* page 1 is F8 then */
+#if PCE_CD_MEMORY == 2
+  else if(n && assumes[n - 1] & PORTS) JTAB[i] = 0;
+#endif
   else JTAB[i] = n ? TABLE_BASE(n - 1, i) : 2;
 }
 
@@ -212,6 +236,12 @@ static void update_table(int i)
 static void update_tables(void)
 {
   mode_ok = layout() == io_pages;
+#if PCE_CD_MEMORY == 2
+  find_ports();
+  /* Others jump straight to code in page 7. */
+  int n = JIDX[g_mprmap_val[7]*8 + 7];
+  if(n && assumes[n - 1] & PORTS) mode_ok = 0;
+#endif
   for(int i = 0; i < 8; ++i) update_table(i);
 }
 
@@ -221,6 +251,7 @@ static void jit_flush(void);
 static void clear_table(int t, int page)
 {
 #if JIT_SPARSE
+  assumes[t] = 0;
   for(int i = 0; i < JIT_CHUNKS; ++i) if(chunk_of[i] == t + 1) chunk_of[i] = 0;
   for(int i = 0; i < 8; ++i) SPARSE[t][i] = (u32)jit_no_chunk - (page * 8 + i) * CHUNK * 2;
 #else
@@ -236,7 +267,11 @@ void jit_update(int page)
     jit_flush();
   }
   if(page >= 0) update_page(page);
-  if(page >= 2 && mode_ok && (g_mprmap_val[page] == 0xFF) == (io_pages >> page & 1)) update_table(page);
+  if(page >= 2 && mode_ok && (g_mprmap_val[page] == 0xFF) == (io_pages >> page & 1)
+#if PCE_CD_MEMORY == 2
+     && !PORTS && !IS_PORT(g_mprmap_val[page])
+#endif
+    ) update_table(page);
   else update_tables();
 }
 
@@ -252,6 +287,7 @@ static void jit_flush(void)
 #if JIT_SPARSE
   cache_free = (u32)jit_cache + JIT_CACHE_SIZE;
   cache_wrapped = 0;
+  old_link_count = 0;
 #endif
   cache_old = 1;
   ++jit_generation;
@@ -304,6 +340,16 @@ void jit_poll(void)
       jit_flush();
     }
   }
+#if PCE_CD_MEMORY == 2
+  static int port_polls;
+  int more = PORTS;
+  if(!more) port_polls = 0;
+  else if(++port_polls >= 8) {
+    port_polls = 0;
+    port_pages |= more;
+    jit_flush();
+  }
+#endif
   int now = layout();
   if(now < 0 || now == io_pages || now != last) seen = 0;
   last = now;
@@ -319,6 +365,9 @@ void jit_reset(void)
 #endif
   io_pages = 1;
   fixed_bank = -1;
+#if PCE_CD_MEMORY == 2
+  port_pages = 0;
+#endif
   jit_flush();
   for(int i = 0; i < 8; ++i) update_page(i);
   update_tables();
@@ -1050,12 +1099,19 @@ static int hoistable(const Ins *i)
   return i->mode == ZP || i->mode == ZPREL || i->mode == IMZP || (i->mode == AB && work_ram(i->arg));
 }
 
-/* Can a bank of the Arcade Card be there? Then it takes a check, as in _rt_ld. */
+/* Can a bank of the Arcade Card be there? Then it takes a check, as in _rt_ld. Games only
+ * map one for a moment, so only expect it in pages where one stayed, see ports. */
 #if PCE_CD_MEMORY == 2
-#define MAY_BE_PORT(a) (!work_ram(a) && (a) >> 13 != block_page && (a) >> 13 != 7 && ram_exists)
+#define MAY_BE_PORT(a) ((port_pages | PORTS) >> ((a) >> 13) & 1 && !work_ram(a) && (a) >> 13 != block_page)
 #else
 #define MAY_BE_PORT(a) 0
 #endif
+static void assume_memory(u16 a)
+{
+#if PCE_CD_MEMORY == 2
+  block_assumes |= 1 << (a >> 13);
+#endif
+}
 
 static void load(const Ins *i)
 {
@@ -1085,6 +1141,7 @@ static void load(const Ins *i)
       r3(MOVHI, (h + 0x8000) >> 16, 0, 11);
       r3(LDB, h, 11, load_reg);
     } else {
+      assume_memory(a);
       r3(LDW, jslot(JRD, a), 0, 11);
       r3(LDB, a, 11, load_reg);
     }
@@ -1098,6 +1155,7 @@ static void load(const Ins *i)
       r3(MOVHI, (h + 0x8000) >> 16, idx, 11);
       r3(LDB, h, 11, load_reg);
     } else {
+      assume_memory(a);
       r3(LDW, jslot(JRD, a), 0, 11);
       r2(ADD, idx, 11);
       r3(LDB, a, 11, load_reg);
@@ -3241,9 +3299,33 @@ static void new_chunk(int t, u16 pc)
 #endif
 
 #if JIT_SPARSE
+/* Jumps to blocks that are dropped before the one with the jump. _rt_exit writes them down, and
+ * does not make any if there is no room. */
+u32 old_links[JIT_LINKS];
+int old_link_count;
+
+/* The blocks between two host addresses are dropped: undo the jumps there. */
+static void unlink_old(u32 from, u32 to)
+{
+  u16 *keep = out;
+  int left = 0;
+  for(int i = 0; i < old_link_count; ++i) {
+    u16 *at = (u16*)old_links[i];
+    if((u32)at - from < to - from) continue;
+    u32 target = (u32)at + ((s32)((u32)at[0] << 22) >> 6 | at[1]);
+    if(target - from < to - from) {
+      out = at;
+      jump(JAL, rt_exit);	/* the PC still follows */
+      continue;
+    }
+    old_links[left++] = (u32)at;
+  }
+  old_link_count = left;
+  out = keep;
+}
+
 /* The cache is a ring of parts. Drop the blocks that start in the next one, the oldest, so
- * that Sapphire does not have to wait for all of its code at once. A block only jumps
- * straight to others that are dropped with it or later, see lasts and _rt_exit. */
+ * that Sapphire does not have to wait for all of its code at once. */
 static void make_room(void)
 {
   if((u32)cache_pos > (u32)jit_cache + JIT_CACHE_SIZE - 0x1000) {
@@ -3255,6 +3337,7 @@ static void make_room(void)
   while((u32)cache_pos > cache_free - 0x1000) cache_free += 1 << JIT_PART;
   if(cache_free > (u32)jit_cache + JIT_CACHE_SIZE) cache_free = (u32)jit_cache + JIT_CACHE_SIZE;
   const u32 count = ((cache_free - (u32)jit_cache) >> JIT_SHIFT) - first;
+  unlink_old((u32)BLOCK(first), cache_free);
   for(int i = 0; i < JIT_CHUNKS; ++i) if(chunk_of[i]) {
     int used = 0;
     for(s16 *e = chunks[i]; e < chunks[i] + CHUNK; e += 2) if(*(u32*)e) {	/* few are */
@@ -3345,6 +3428,9 @@ static u32 translate(u16 pc, u32 tab)
 #if PCE_CD_MEMORY
   ram_exists = IS_RAM(RAM_FIRST);
 #endif
+#if PCE_CD_MEMORY == 2
+  block_assumes = 0;
+#endif
   u32 start = (u32)cache_pos;
   int n = decode(pc, &end);
 #if JIT_AHEAD
@@ -3379,6 +3465,9 @@ static u32 translate(u16 pc, u32 tab)
   }
   cache_pos = (u16*)(((u32)out + 7) & ~7);
   if(end == END_INTERP) mark_next(ins[n].pc);
+#if PCE_CD_MEMORY == 2
+  assumes[JIDX[bank * 8 + page] - 1] |= block_assumes;
+#endif
 
 #if PCE_CD_MEMORY
   if(block_ram) {

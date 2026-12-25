@@ -223,13 +223,31 @@ static u32 run(const Port *p, u32 a, u32 n)
 /* Interrupts are off for that many words at most. */
 #define BURST 32
 
+static void copy(u8 *to, const u8 *from, u32 n)
+{
+  typedef u32 __attribute__((may_alias)) Word;
+  typedef u16 __attribute__((may_alias)) Half;
+  u32 odd = (u32)to ^ (u32)from;
+  if(!(odd & 1) && n > 8) {
+    for(; (u32)to & (odd & 2 ? 1 : 3); --n) *to++ = *from++;
+    if(!(odd & 2)) for(; n >= 16; n -= 16, to += 16, from += 16) {
+      u32 a = ((const Word*)from)[0], b = ((const Word*)from)[1], c = ((const Word*)from)[2], d = ((const Word*)from)[3];
+      ((Word*)to)[0] = a;
+      ((Word*)to)[1] = b;
+      ((Word*)to)[2] = c;
+      ((Word*)to)[3] = d;
+    }
+    for(; n >= 2; n -= 2, to += 2, from += 2) *(Half*)to = *(const Half*)from;
+  }
+  while(n--) *to++ = *from++;
+}
+
 static void get(Port *p, u8 *to, u32 n)
 {
   while(n) {
     u32 a = address(p), k = run(p, a, n), host = arcade_pages[a / PAGE_SIZE];
     if(MAIN(host)) {
-      const u8 *from = (u8*)host + a % PAGE_SIZE;
-      for(u32 i = 0; i < k; ++i) to[i] = from[i];
+      copy(to, (u8*)host + a % PAGE_SIZE, k);
     } else if(k < 2 || (a & 1)) {
       k = 1;
       *to = arcade_ram_read(a);
@@ -256,8 +274,7 @@ static void put(Port *p, const u8 *from, u32 n)
   while(n) {
     u32 a = address(p), k = run(p, a, n), host = arcade_pages[a / PAGE_SIZE];
     if(MAIN(host)) {
-      u8 *to = (u8*)host + a % PAGE_SIZE;
-      for(u32 i = 0; i < k; ++i) to[i] = from[i];
+      copy((u8*)host + a % PAGE_SIZE, from, k);
     } else if(k < 2 || (a & 1)) {
       k = 1;
       arcade_ram_write(a, *from);
@@ -322,9 +339,21 @@ static int transfer(u32 from, u32 to, u32 n, int kind, int test)
   u16 *vdc = (u16*)LOW_VDC;
   while(n) {
     u32 k = n > sizeof(part) ? sizeof(part) : n, word = 0;
-    get(p, part, k);
-    for(u32 i = 0; i < k; i += 2) {
-      word = *(u16*)(part + i);
+    const u8 *src = part;
+    u32 a = address(p), host = arcade_pages[a / PAGE_SIZE];
+    if(MAIN(host) && !(a & 3) && run(p, a, k) == k) {	/* most of them */
+      src = (u8*)host + a % PAGE_SIZE;
+      advance(p, k);
+    } else get(p, part, k);
+    u32 i = 0;
+    for(; i + 4 <= k; i += 4) {
+      word = *(const u32*)(src + i);
+      out16(0x404, word);
+      word >>= 16;
+      out16(0x404, word);
+    }
+    if(i < k) {
+      word = *(const u16*)(src + i);
       out16(0x404, word);
     }
     vdc[2] += vdc[1] * (k >> 1);	/* MAWR, see vdc.S */

@@ -433,8 +433,9 @@ _rt_exit:
 	jmp	[r13]		/* flushed: the exit is gone */
 3:
 #if JIT_SPARSE
-	/* Not if the target is dropped before this exit, see make_room: both have to be in
-	 * the same part, or the target further on from cache_pos around the ring. */
+	/* If the target is dropped before this exit, see make_room, write the jump down. That is
+	 * so unless both are in the same part, or the target is further on from cache_pos around
+	 * the ring. */
 	movhi	hi(_jit_cache), r0, r10
 	movea	lo(_jit_cache), r10, r10
 	mov	r13, r11
@@ -452,7 +453,18 @@ _rt_exit:
 	sub	r10, r12
 	cmp	r11, r12
 	bl	4f
-	jmp	[r13]
+	movhi	hi(_old_link_count), r0, r10
+	ld.w	lo(_old_link_count)[r10], r11
+	addi	-JIT_LINKS, r11, r0
+	bge	5f
+	mov	r11, r12
+	shl	2, r12
+	add	1, r11
+	st.w	r11, lo(_old_link_count)[r10]
+	movhi	hi(_old_links), r12, r12
+	st.w	r19, lo(_old_links)[r12]
+	br	4f
+5:	jmp	[r13]
 4:
 #endif
 	mov	r13, r10
@@ -535,6 +547,11 @@ _rt_cli:
 _rt_tam1:
 	addi	-0xFF, ERG_A, r0
 	be	rt_tam_slow		/* I/O */
+#if PCE_CD_MEMORY == 2
+	ld.b	LOW_PORTS[r0], r10
+	cmp	0, r10
+	bne	rt_tam_slow		/* not all tables may be used now */
+#endif
 	ld.h	2[lp], r12
 	mov	ERG_A, r13
 	shl	2, r13
@@ -1260,15 +1277,30 @@ _rt_same:
 	be	9f
 	cmp	0, r12
 	blt	3f
+	/* Two words at a time, and both from one side first: these are in different pages of
+	 * the DRAM, and going from one to the other takes extra clocks. */
+	add	-2, r12
+	blt	4f
 2:	ld.w	0[r9], r10
+	ld.w	4[r9], r13
 	ld.w	0[lp], r11
-	add	4, r9
-	add	4, lp
+	ld.w	4[lp], r14
 	cmp	r10, r11
 	bne	8f
-	add	-1, r12
-	bne	2b
-	br	1b
+	cmp	r13, r14
+	bne	8f
+	add	8, r9
+	add	8, lp
+	add	-2, r12
+	bge	2b
+4:	cmp	-2, r12			/* one left? */
+	be	1b
+	ld.w	0[r9], r10
+	ld.w	0[lp], r11
+	add	4, lp
+	cmp	r10, r11
+	be	1b
+	br	8f
 3:	ld.w	0[r9], r10
 	ld.w	4[lp], r12
 	ld.w	0[lp], r11
