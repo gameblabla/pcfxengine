@@ -42,6 +42,7 @@ class Gen:
         self.nes = nes
         self.r, self.base, self.ram, self.code = r, base, ram, bytearray()
         self.loop = 0
+        self.leaves = []
 
     def emit(self, *b):
         self.code += bytes(b)
@@ -233,6 +234,41 @@ class Gen:
             self.emit(0xEA)
             self.emit(0x8D, *W16(self.base + n + 1))
 
+    def leaf(self):
+        """Call a short subroutine in this bank, which the translator puts into
+        the block of the caller. Some leave early, use the stack or patch code."""
+        r = self.r
+        good = [(a, c) for a, c in self.leaves if self.code[a:a+len(c)] == c]
+        if not good or r.random() < .4:
+            self.emit(0x80, 0)
+            n = len(self.code)
+            for _ in range(r.randrange(1, 5)):
+                k = r.random()
+                if k < .5: self.simple()
+                elif k < .65: self.rmw()
+                elif k < .75: self.pair()
+                elif k < .95:
+                    self.emit(r.choice(BRANCH), 0)
+                    m = len(self.code)
+                    self.simple()
+                    if r.random() < .2: self.emit(0x60)
+                    self.code[m-1] = len(self.code) - m
+                else: self.misc()
+            self.emit(0x60)
+            if len(self.code) - n > 120:
+                del self.code[n-2:]
+                return
+            self.code[n-1] = len(self.code) - n
+            good = [(n, bytes(self.code[n:]))]
+            self.leaves += good
+        for _ in range(r.randrange(1, 4)):
+            a = r.choice(good)[0]
+            d = a - len(self.code) - 2
+            if d >= -128 and r.random() < .5: self.emit(0x44, d & 255)
+            else: self.emit(0x20, *W16(self.base + a))
+            for _ in range(r.randrange(3)):
+                self.simple()
+
     def simple(self):
         if self.r.random() < .5:
             self.alu()
@@ -288,8 +324,9 @@ class Gen:
             elif k < .79: self.pair()
             elif k < .82: self.carries()
             elif k < .84: self.vdc_pair()
-            elif k < .93: self.forward(depth)
-            elif k < .95: self.back_out()
+            elif k < .88: self.leaf()
+            elif k < .94: self.forward(depth)
+            elif k < .96: self.back_out()
             elif depth < 2: self.counted(depth)
 
 

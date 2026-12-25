@@ -61,36 +61,28 @@ _jit_cache_end:
 	.endm
 
 /* Store r7 to guest address r12 and return to lp if that is data in a bank that
- * also has translated code, see mem_w8. Otherwise go on with the address in r6,
- * zero-extended. */
+ * also has translated code, see mem_w8. r6 = r12 >> 11. Otherwise go on with the
+ * address in r6, zero-extended. */
 	.macro	STORE_DATA
-	andi	0xFFFF, r12, r6
 #if PCE_CD_MEMORY
-	mov	r6, r11
-	shr	13, r11
-	ld.b	LOW_MPRVAL[r11], r10
-	shl	2, r11
-	ld.w	LOW_MPRMAP[r11], r11
+	ld.w	LOW_JCODE[r6], r11
+	mov	r12, r10
 	cmp	0, r11
 	be	7f			/* I/O */
-	andi	0xFF, r10, r10
-	andi	0x1FFF, r6, r12
-	addi	-0x68, r10, r10		/* RAM_FIRST */
-	add	r12, r11
-	shl	10, r10
-	mov	r12, r1
-	shr	3, r1
-	add	r1, r10
-	movhi	hi(_code_map), r10, r10
-	ld.b	lo(_code_map)[r10], r10
-	andi	7, r12, r12
-	shr	r12, r10
+	sar	3, r10
+	add	r10, r11
+	ld.b	0[r11], r10
+	andi	7, r12, r11
+	shr	r11, r10
 	andi	1, r10, r0
 	bne	7f
+	ld.w	LOW_JRD[r6], r11
+	add	r12, r11
 	st.b	r7, 0[r11]
 	jmp	[lp]
 7:
 #endif
+	andi	0xFFFF, r12, r6
 	.endm
 
 /* ---- not live: C may be running ---- */
@@ -254,15 +246,13 @@ _rt_idle_call:
 	jmp	[lp]
 1:	jr	idle_call_try
 
-rts_wrap:
-	addi	1, ERG_S, r10
-	andi	0x21FF, r10, r10	/* $2200 wraps to $2100 */
-	ori	0x100, r10, r10
-	addi	1, r10, ERG_S
-	andi	0x21FF, ERG_S, ERG_S
-	ori	0x100, ERG_S, ERG_S
-	ld.b	0[r10], r29
-	ld.b	0[ERG_S], r11
+rts_wrap:			/* $2200 wraps to $2100 */
+	bne	2f
+	ld.b	1[ERG_S], r29
+	br	3f
+2:	ld.b	1-0x100[ERG_S], r29
+3:	ld.b	2-0x100[ERG_S], r11
+	addi	2-0x100, ERG_S, ERG_S
 	br	1f
 
 	.global	_rt_rts
@@ -404,6 +394,22 @@ _rt_tam1:
 	cmp	0, r14
 	be	1f
 	st.w	r0, LOW_MPRWRITE[r15]
+#if PCE_CD_MEMORY
+	/* Only CD RAM is ever protected: code_map + (bank - 0x68 - page) * 1 KiB */
+	mov	ERG_A, r14
+	sub	r12, r14
+	shl	10, r14
+	movhi	hi(_code_map-0x68*0x400), r14, r14
+	movea	lo(_code_map-0x68*0x400), r14, r14
+	mov	r12, r11
+	shl	2, r11
+	st.w	r14, LOW_JCODE[r11]
+	addi	-0x2000, r14, r14
+	cmp	-4, r12
+	bne	3f
+	st.w	r14, LOW_JCODE+16[r0]
+3:
+#endif
 	mov	1, r11
 	br	2f
 1:	add	r16, r11
@@ -585,9 +591,9 @@ _rt_stiy:
 _rt_sty:
 	add	ERG_Y, r10
 _rt_st:
-	mov	r10, r11
-	sar	11, r11
-	ld.w	LOW_JWR[r11], r11
+	mov	r10, r6
+	sar	11, r6
+	ld.w	LOW_JWR[r6], r11
 	mov	r10, r12
 	add	r11, r10
 	cmp	1, r11
@@ -602,9 +608,9 @@ _rt_st:
  * If the store hit translated code in any bank, this block may be stale. */
 	.global	_rt_stx
 _rt_stx:
-	mov	r10, r11
-	sar	11, r11
-	ld.w	LOW_JWR[r11], r11
+	mov	r10, r6
+	sar	11, r6
+	ld.w	LOW_JWR[r6], r11
 	mov	r10, r12
 	add	r11, r10
 	add	4, lp

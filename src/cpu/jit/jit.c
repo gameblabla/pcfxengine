@@ -25,6 +25,7 @@
 #define JRD ((u32*)LOW_JRD)
 #define JWR ((u32*)LOW_JWR)
 #define JTAB ((u32*)LOW_JTAB)
+#define JCODE ((u32*)LOW_JCODE)
 #define JIDX ((u8*)LOW_JIT_IDX)
 
 extern s32 cpu_tbl_base[256];
@@ -45,6 +46,15 @@ static int cache_old;	/* the instruction cache may hold code from before a flush
 u32 jit_generation; /* counts flushes and invalidations */
 static s32 budget;
 static u32 budget_frame;
+
+/* May flags that nobody reads be wrong, and the stack below its pointer? The
+ * test mode compares them. */
+#ifndef DET_LOOSE
+#define DET_LOOSE 0
+#endif
+#ifndef JIT_EXIT_FLAGS
+#define JIT_EXIT_FLAGS (!DET || DET_LOOSE)
+#endif
 
 #ifndef JIT_BLOCKS_PER_FRAME
 #define JIT_BLOCKS_PER_FRAME 60
@@ -89,6 +99,11 @@ static void update_page(int page)
   u32 base = sp * 0x2000;
   JRD[sp] = host ? host - base : 1;
   JWR[sp] = wr ? wr - base : 1;
+#if PCE_CD_MEMORY
+  u32 map = bank_protected[bank] ? (u32)code_map[bank - RAM_FIRST] - sp * 0x400 : 0;
+  JCODE[sp] = map;
+  if(page == 4) JCODE[4] = map ? map - 0x2000 : 0;
+#endif
   if(page == 4) {
     JRD[4] = host ? host - 0x8000 : 1;
     JWR[4] = wr ? wr - 0x8000 : 1;
@@ -228,7 +243,8 @@ enum {
   BPL, BMI, BVC, BVS, BCC, BCS, BNE, BEQ, BRA, BSR, JSR, JMP, JMI, RTS, RTI, PLP,
   PHP, PHA, PHX, PHY, PLA, PLX, PLY, CLC, SEC, CLV, CLI, SEI, CLA, CLX, CLY,
   SAX, SAY, SXY, INX, INY, DEX, DEY, TXA, TYA, TXS, TAY, TAX, TSX, NOP,
-  ST0, ST1, ST2, TMA, TAM, TII, TIA
+  ST0, ST1, ST2, TMA, TAM, TII, TIA,
+  CALL, RET	/* JSR or BSR and RTS of a subroutine inside the block, see leaf */
 };
 enum { IMP, IM, ZP, ZPX, ZPY, IND, IX, IY, REL, AB, ABX, ABY, ZPREL, IMZP, IMZPX, IMAB, IMABX, BLK };
 
@@ -816,7 +832,7 @@ static void load_inline(void)
 static int hoistable(const Ins *i)
 {
   if(i->kind == STA || i->kind == STX || i->kind == STY || i->kind == STZ
-     || i->kind == JSR || i->kind == JMP || i->kind == JMI) return 0;
+     || i->kind == JSR || i->kind == JMP || i->kind == JMI || i->kind == CALL) return 0;
   return i->mode == ZP || i->mode == ZPREL || i->mode == IMZP || (i->mode == AB && work_ram(i->arg));
 }
 
@@ -1018,6 +1034,14 @@ static int far_store(const Ins *i)
   case ABX: case ABY: return !(work_ram(i->arg) && PAGE_OK(i->arg));
   }
   return 1;
+}
+
+/* Can this instruction overwrite the block it is in, and leave it? See store. */
+static int may_hit_block(const Ins *i)
+{
+  int k = i->kind;
+  return block_ram && far_store(i) && (k == STA || k == STX || k == STY || k == STZ || k == TSB || k == TRB
+    || (k >= ASL && k <= INC && i->mode != IMP));
 }
 
 /* Does store() ignore the upper bits? */
@@ -1798,6 +1822,17 @@ static int emit(const Ins *i, int n)
   case TSX: andi(0xFF, S, X); set_nz_flags(X); break;
   case TXS: r3(ORI, 0x2100, X, S); break;
   case NOP: break;
+  case CALL:
+    if(!i->arg) break;
+    li(i->pc + modelen[i->mode] - 1, 10);
+    jump(JAL, rt_push16);
+    break;
+  case RET:
+    if(!i->arg) break;
+    r2(ADDI5, 2, S);
+    andi(0x21FF, S, S);
+    r3(ORI, 0x100, S, S);
+    break;
   case ST0: li(i->arg, 7); jump(JAL, vdc_w_sel); break;
   case ST1:
     if(n && i[1].kind == ST2 && !i[1].label) {
@@ -1924,9 +1959,6 @@ static int tam_inside(const Ins *i)
 /* Which flags may the code at pc need, and does it need A? It is reached from
  * the block being translated. Interrupts save and restore all of them, so what
  * gets overwritten first can be wrong. */
-#ifndef JIT_EXIT_FLAGS
-#define JIT_EXIT_FLAGS (!DET || DET_LOOSE)	/* the test mode compares them */
-#endif
 static int needed_at(u16 pc)
 {
 #if JIT_EXIT_FLAGS
@@ -1973,6 +2005,36 @@ static int leaves_loop(u16 pc, u16 target)
   return 0;
 }
 
+/* Calling and returning costs more than many short subroutines do themselves.
+ * If the one at pc in this bank is straight code up to its RTS, but for
+ * branches forward, and leaves the stack alone, it can become part of the block.
+ * Returns its cycles with the RTS, and the number of instructions, or 0. */
+static int leaf(u16 pc, int *count)
+{
+  int ofs = pc & 0x1FFF, far = 0, cyc = 0;
+#if NO_LEAF
+  return 0;
+#endif
+  for(int n = 1; n < MAXINS - 1 && ofs < 0x1FF8; ++n) {
+    const u8 *b = block_code + ofs;
+    int cls = op_class[*b], kind = optab[*b][0], len = cls & OP_LEN;
+    cyc += ((Ins*)op_info[*b])->cyc;
+    if(cyc > MAXCYC) return 0;
+    if(kind == RTS) {
+      *count = n;
+      return ofs >= far ? cyc : 0;
+    }
+    if(kind == BAD || kind == TII || kind == TIA || kind == TSX || kind == TXS || (kind >= PHP && kind <= PLY)) return 0;
+    if(cls & OP_ENDS) {
+      if(!is_branch(kind) || (s8)b[len - 1] < 0) return 0;
+      int to = ofs + len + b[len - 1];
+      if(to > far) far = to;
+    }
+    ofs += len;
+  }
+  return 0;
+}
+
 static int loop_calls(const Ins *i);
 static int calls;	/* the last instruction repeats a loop with calls, see jit_idle_call */
 
@@ -1982,8 +2044,10 @@ static int decode(u16 pc, int *end)
   const u8 *const code = block_code;
   const int in_ram = block_ram;
   int cyc = 0, ofs = pc & 0x1FFF;
+  Ins *call = NULL, *plain = NULL;	/* the call being inlined, one that cannot be */
   *end = END_FALL;
-  for(; i < stop; ++i) {
+  for(;; ++i) {
+    if(i >= stop) break;
     if(ofs >= 0x2000) break;	/* the next page is another bank */
     const u8 *b = code + ofs;
     int op = *b, cls = op_class[op], len = cls & OP_LEN;
@@ -2013,10 +2077,54 @@ static int decode(u16 pc, int *end)
     default: i->target = arg;	/* JMP */
     }
     if((in_ram && !live_operand(i, ofs, len)) || ((cls & OP_CHECK) && !translatable(i))) {
+      if(call) {
+undo:   /* Not this subroutine, then. Start over at the call. */
+        i = plain = call;
+        call = NULL;
+        cyc = i->before;
+        pc = i->pc;
+        ofs = pc & 0x1FFF;
+        --i;
+        continue;
+      }
       *end = END_INTERP;
       break;
     }
     if(i != ins && cyc + i->cyc > MAXCYC) break;
+    if((i->kind == JSR || i->kind == BSR) && i != plain) {
+      u16 to = i->kind == JSR ? i->arg : i->target;
+      int count, c = to >> 13 == block_page ? leaf(to, &count) : 0;
+      if(c && c + i->cyc <= MAXCYC) {
+        if(cyc + i->cyc + c > MAXCYC || i + count >= stop) break;	/* it fits in the next block */
+        call = i;
+        i->kind = CALL;
+        i->target = to;
+        i->imm = count;
+        i->arg = !JIT_EXIT_FLAGS;
+        i->before = cyc;
+        cyc += i->cyc;
+        pc = to;
+        ofs = pc & 0x1FFF;
+        continue;
+      }
+    }
+    if(call && i->kind == RTS) {
+      for(const Ins *k = call + 1; k < i; ++k) if(is_branch(k->kind)) {
+        const Ins *j = k + 1;
+        while(j < i && j->pc != k->target) ++j;
+        if(j->pc != k->target) goto undo;	/* into the middle of an instruction */
+      }
+      i->kind = RET;
+      i->arg = call->arg;
+      i->before = cyc;
+      cyc += i->cyc;
+      pc = call->pc + modelen[call->mode];
+      ofs = pc & 0x1FFF;
+      call = NULL;
+      continue;
+    }
+    /* A store that hits the code being run leaves the block. */
+    if(call && may_hit_block(i)) call->arg = 1;
     i->before = cyc;
     cyc += i->cyc;
     pc += len;
@@ -2053,18 +2161,19 @@ static int decode(u16 pc, int *end)
   for(Ins *k = i; k-- > ins;) {
     if(is_branch(k->kind)) {
       int in = -1;
-      for(Ins *j = k + 1; j < i; ++j) if(j->pc == k->target) {
-        k->local = j - ins;
-        j->label = 1;
-        in = (j->live & ~(j->flags >> 4)) | (j->flags & F_LIVE);
-        break;
+      for(Ins *j = k + 1; j < i; ++j) {
+        if(j->pc == k->target) {
+          k->local = j - ins;
+          j->label = 1;
+          in = (j->live & ~(j->flags >> 4)) | (j->flags & F_LIVE);
+          break;
+        }
+        if(j->kind == CALL) j += j->imm;	/* not from outside */
       }
       if(in < 0) in = live == F_LIVE ? 0 : needed_at(k->target);
       live |= in;
     } else if(k->kind == TAM) live = F_LIVE;
-    else if(in_ram && (k->kind == STA || k->kind == STX || k->kind == STY || k->kind == STZ
-            || (k->kind >= ASL && k->kind <= INC && k->mode != IMP) || k->kind == TSB || k->kind == TRB)
-            && far_store(k)) live = F_LIVE;
+    else if(may_hit_block(k)) live = F_LIVE;
     k->live = live;
     live = (live & ~(k->flags >> 4)) | (k->flags & F_LIVE);
   }
@@ -2154,7 +2263,7 @@ static void emit_block(int n, int end)
     }
     if(nstubs) check_range();
     if(i->label) host[i - ins] = out;
-    if(!(op_class[i->op] & OP_ENDS) || i->kind == TAM && (i != last || plain)) i += emit(i, last - i - !plain);
+    if(!(op_class[i->op] & OP_ENDS) || i->kind >= CALL || i->kind == TAM && (i != last || plain)) i += emit(i, last - i - !plain);
     else if(is_branch(i->kind) && i != last) {
       if(i->local >= 0) {
         Ins *to = &ins[(int)i->local];
@@ -2380,6 +2489,9 @@ static u32 translate(u16 pc, u32 tab)
     if(to < from) to = 0x2000;
     for(int i = from; i < to && i < 0x2000; ++i)
       if(!patched(i)) code_map[bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
+    for(const Ins *c = ins; c < ins + n; ++c) if(c->kind == CALL)
+      for(int i = c->target & 0x1FFF, to = c[c->imm].pc & 0x1FFF; i <= to; ++i)
+        if(!patched(i)) code_map[bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
     if(!bank_protected[bank]) {
       bank_protected[bank] = 1;
       for(int i = 0; i < 8; ++i) if(g_mprmap_val[i] == bank) update_page(i);
