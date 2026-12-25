@@ -390,6 +390,8 @@ _rt_ld:
 	ld.b	0[r10], r10
 	andi	0xFF, r10, r10
 	jmp	[lp]
+	.global	_rt_ld_io	/* I/O, r10 = address + 1 */
+_rt_ld_io:
 1:	add	-8, sp
 	st.w	lp, 0[sp]
 	st.w	r13, 4[sp]	/* see vdc_w_both */

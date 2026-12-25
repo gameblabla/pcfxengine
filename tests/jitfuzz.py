@@ -263,6 +263,21 @@ class Gen:
         self.emit(0xC6, c)
         self.emit(0xD0, (n - len(self.code) - 2) & 255)
 
+    def back_out(self):
+        """A loop that ends in BRA and is left by a branch backward"""
+        c = 0x90 + self.loop
+        self.loop += 1
+        self.emit(0xA9, self.r.randrange(2, 9), 0x85, c, 0x80, 2, 0x80, 0)
+        n = len(self.code)
+        for _ in range(self.r.randrange(4)):
+            self.simple()
+        self.emit(0xC6, c)
+        self.emit(0xF0, (n - len(self.code) - 4) & 255)
+        for _ in range(self.r.randrange(4)):
+            self.simple()
+        self.emit(0x80, (n - len(self.code) - 2) & 255)
+        self.code[n - 1] = len(self.code) - n
+
     def body(self, n, depth=0):
         for _ in range(n):
             k = self.r.random()
@@ -274,6 +289,7 @@ class Gen:
             elif k < .82: self.carries()
             elif k < .84: self.vdc_pair()
             elif k < .93: self.forward(depth)
+            elif k < .95: self.back_out()
             elif depth < 2: self.counted(depth)
 
 

@@ -453,9 +453,10 @@ typedef struct {
   u8 kind, need;
   u16 pc;
   s16 n;
+  u16 *back;
 } Stub;
-enum { ST_EXIT, ST_LOCAL, ST_IDLE, ST_CALLS };
-static Stub stubs[MAXINS + 2];
+enum { ST_EXIT, ST_LOCAL, ST_IDLE, ST_CALLS, ST_IO };
+static Stub stubs[2*MAXINS + 2];
 static int nstubs;
 static struct { u16 *at; int label; } fixes[MAXINS];
 static int nfixes;
@@ -533,7 +534,7 @@ extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt
   rt_stx(void), rt_jmpi(void), rt_idle(void), rt_idle_n(void), rt_idle_c(void), rt_idle_call(void),
   rt_rti(void), rt_plp(void), rt_ldiy(void),
   rt_ldind(void), rt_stiy(void), rt_stind(void), rt_tam1(void),
-  rt_pull(void), rt_ldy(void), rt_ldwy(void), rt_sty(void), rt_jmpw(void);
+  rt_pull(void), rt_ld_io(void), rt_ldy(void), rt_ldwy(void), rt_sty(void), rt_jmpw(void);
 extern void vdc_w_sel(void), vdc_w_lo(void), vdc_w_hi(void), vdc_w_pair(void), vdc_w_both(void);
 extern void vce_w_ctrl(void), vce_w_alo(void), vce_w_ahi(void), vce_w_dlo(void), vce_w_dhi(void);
 
@@ -713,6 +714,11 @@ static void emit_stubs(void)
     case ST_CALLS:
       emit_idle_call(s->pc);
       break;
+    case ST_IO:
+      jump(JAL, rt_ld_io);
+      mov(10, s->n);
+      jump(JR, s->back);
+      break;
     }
   }
   nstubs = 0;
@@ -791,6 +797,22 @@ static void io_read(u16 a)
  * uses reg instead if that costs nothing, and returns where the value is. */
 static int hoisted, ext8, load_reg = 10;
 static const Ins *both;	/* write to VDC port 3 that goes with an earlier one to port 2, see hold_low */
+static int tight;	/* the block is a loop, which probably stays in the instruction cache */
+
+/* rt_ld without the call: r10 = guest address, sign-extended. The byte goes to
+ * load_reg, with junk above it. */
+static void load_inline(void)
+{
+  mov(10, 11);
+  r2(SARI, 11, 11);
+  r3(LDW, LOW_JRD, 11, 11);
+  r2(ADD, 11, 10);
+  r2(CMPI, 1, 11);
+  branch_stub(CC_Z, ST_IO, 0, load_reg, 0);
+  r3(LDB, 0, 10, load_reg);
+  stubs[nstubs - 1].back = out;
+}
+
 static int hoistable(const Ins *i)
 {
   if(i->kind == STA || i->kind == STX || i->kind == STY || i->kind == STZ
@@ -842,6 +864,12 @@ static void load(const Ins *i)
       r2(ADD, idx, 11);
       r3(LDB, a, 11, load_reg);
     }
+    return;
+  }
+  if(tight && (i->mode == IY || i->mode == IND) && i->arg < 0xFF) {
+    zp_pointer(i->arg);
+    if(i->mode == IY) r2(ADD, Y, 10);
+    load_inline();
     return;
   }
   if((i->mode == IY || i->mode == IND) && !(i->arg & 1)) {
@@ -1928,6 +1956,23 @@ static int needed_at(u16 pc)
 #endif
 }
 
+/* Is the backward branch before pc only the way out of a loop that starts with
+ * this block? Then the block can go on up to the end of the loop. */
+static int leaves_loop(u16 pc, u16 target)
+{
+  if((u16)(block_pc - target) >= 0x8000 || target == block_pc) return 0;
+  int ofs = pc & 0x1FFF;
+  for(int count = 0; count < 12 && ofs < 0x1FF8; ++count) {
+    const u8 *b = block_code + ofs;
+    int cls = op_class[*b];
+    if(*b == 0x80 || *b == 0x4C)
+      return (*b == 0x80 ? (u16)((pc & 0xE000) + ofs + 2 + (s8)b[1]) : b[1] | b[2] << 8) == block_pc;
+    if(cls & (OP_ENDS | OP_CHECK) && optab[*b][1] != AB) return 0;
+    ofs += cls & OP_LEN;
+  }
+  return 0;
+}
+
 static int loop_calls(const Ins *i);
 static int calls;	/* the last instruction repeats a loop with calls, see jit_idle_call */
 
@@ -1978,7 +2023,7 @@ static int decode(u16 pc, int *end)
     ofs += len;
     if(cls & OP_ENDS) {
       if(is_branch(i->kind)) {
-        if((u16)(i->target - pc) >= 0x8000 || i->target == i->pc) {
+        if(((u16)(i->target - pc) >= 0x8000 && !leaves_loop(pc, i->target)) || i->target == i->pc) {
           *end = END_LOOP;
           ++i;
           break;
@@ -2069,6 +2114,7 @@ static void emit_block(int n, int end)
   u16 *host[MAXINS];
   int idle = 0;
   block_cost = ins[n].before;
+  tight = n <= 20 && (end == END_LOOP || last->kind == BRA || last->kind == JMP) && last->target == block_pc;
   if(end == END_LOOP) {
     block_cost += 2;	/* expect to loop */
     idle = idle_loop(last);
