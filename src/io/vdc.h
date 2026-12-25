@@ -7,6 +7,13 @@ void vdc_reset(void);
 u8 vdc_io_r(u16 adr);
 void vdc_io_w(u16 adr, u8 dat);
 
+/* vdcline.c */
+void vdc_line_reset(void);
+void vdc_frame_start(void);
+void vdc_frame_end(void);
+int vdc_line_write(int reg, s32 left, s32 late);
+
+extern volatile u8 vdc_flags;
 extern u16 vdc_regbuf[32];
 #define vdc_vblank_enabled() (vdc_regbuf[5] & 8)
 

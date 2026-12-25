@@ -26,6 +26,7 @@
 /* Guest frame: 1365 master clocks x 263 lines / 3 */
 #define FRAME_CYCLES	119665
 #define CPU_FRAMES	40
+#define CPU_RASTER	44
 #ifndef DET
 #define DET 0
 #endif
@@ -291,7 +292,24 @@ cpu_event:
 	mov	r10, r6
 	jal	_det_event
 #else
+	/* Raster interrupt, on guest time (io/vdcline.c). */
+	ld.w	CPU_RASTER[ERG_CPU], r13
+	sub	r10, r13
+	bgt	1f
+	stsr	psw, r14
+	ori	0x1000, r14, r12
+	ldsr	r12, psw
+	ld.b	LOW_VDC[r0], r12
+	ori	4, r12, r12
+	st.b	r12, LOW_VDC[r0]
+	ld.b	17[ERG_CPU], r12
+	ori	2, r12, r12
+	st.b	r12, 17[ERG_CPU]
+	ldsr	r14, psw
+	movhi	0x4000, r0, r13		/* once per frame */
+1:	st.w	r13, CPU_RASTER[ERG_CPU]
 event_frame:	/* r10 = elapsed cycles */
+	mov	0, r15		/* 1 = a frame starts, -1 = it ends */
 	/* Guest frame pacing. The 7up handler restarts the frame when it
 	 * delivers a VBlank to a guest that already ran a whole frame. */
 	stsr	psw, r14
@@ -307,6 +325,7 @@ event_frame:	/* r10 = elapsed cycles */
 	movhi	hi(FRAME_CYCLES), r0, r13
 	movea	lo(FRAME_CYCLES), r13, r13
 	st.w	r13, 28[ERG_CPU]
+	mov	1, r15
 	br	4f
 1:	ld.w	28[ERG_CPU], r13
 	cmp	0, r13
@@ -322,13 +341,17 @@ event_frame:	/* r10 = elapsed cycles */
 	ld.w	CPU_FRAMES[ERG_CPU], r12
 	add	1, r12
 	st.w	r12, CPU_FRAMES[ERG_CPU]
+	mov	1, r15
+	ld.b	LOW_VDC+4+10[r0], r12	/* CR */
+	andi	8, r12, r0
+	be	5f
 	ld.b	17[ERG_CPU], r12
 	ori	2, r12, r12
 	st.b	r12, 17[ERG_CPU]
-	movhi	hi(_vdc_flags), r0, r12
-	ld.b	lo(_vdc_flags)[r12], r11
+	ld.b	LOW_VDC[r0], r11
 	ori	0x20, r11, r11
-	st.b	r11, lo(_vdc_flags)[r12]
+	st.b	r11, LOW_VDC[r0]
+5:
 	movhi	hi(FRAME_CYCLES), r0, r12
 	movea	lo(FRAME_CYCLES), r12, r12
 	add	r12, r13
@@ -338,8 +361,16 @@ event_frame:	/* r10 = elapsed cycles */
 2:	mov	1, r12
 	st.b	r12, CPU_FRAME_READY[ERG_CPU]
 	mov	0, r13
+	mov	-1, r15
 3:	st.w	r13, 28[ERG_CPU]
 4:	ldsr	r14, psw
+	cmp	0, r15
+	be	2f
+	bgt	1f
+	jal	_vdc_frame_end
+	br	2f
+1:	jal	_vdc_frame_start
+2:
 
 #endif
 
@@ -376,7 +407,15 @@ event_irq:
 	cmp	r12, r11
 	ble	1f
 	mov	r12, r11
-1:	ld.b	18[ERG_CPU], r12
+1:
+#if !DET
+	ld.w	CPU_RASTER[ERG_CPU], r12
+	cmp	r12, r11
+	ble	1f
+	mov	r12, r11
+1:
+#endif
+	ld.b	18[ERG_CPU], r12
 	cmp	0, r12
 	be	1f
 	ld.w	20[ERG_CPU], r12

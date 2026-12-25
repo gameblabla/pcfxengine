@@ -19,7 +19,6 @@
 #define LINE 455
 
 extern u16 vdc_regbuf[32];
-extern u8 vdc_flags;
 u32 det_log[DET_FRAMES];
 /* Registers at each event of the frame DET_TRACE. */
 u32 det_trace[2048][4];

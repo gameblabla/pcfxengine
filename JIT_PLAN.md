@@ -6,7 +6,7 @@ been run on a real PC-FX yet.
 
 ## Status
 
-Phases 1 to 5 are implemented (`make CPU_CORE=jit`). EMULATION.md describes the
+Phases 1 to 5 are implemented, and `jit` is the default core. EMULATION.md describes the
 result and its speed. Still open:
 
 - Phase 0: the guest profiler patch is not in `tests/`. Lockstep compares two
@@ -18,7 +18,8 @@ result and its speed. Still open:
   got through 611 to 2,654 frames of the others in the time given.
 - Phase 4: Uwol runs at 75%, not 100%. It takes 117 timer interrupts per frame.
   k was not measured. Keith Courage and Reflectron lose frames at scene changes.
-- Phase 6: nothing has run on a console, so `asm` stays the default. The old
+- Phase 6: nothing has run on a console yet. `make CPU_CORE=asm` goes back
+  to the interpreter. The old
   `src/cpu/jitc` can no longer be selected but its files are still there.
 
 ## 1. Summary

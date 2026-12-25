@@ -1,6 +1,7 @@
 DEBUG = 0
 
-CPU_CORE       = asm
+# jit = assembly interpreter plus translator, asm = interpreter only
+CPU_CORE       = jit
 # 0 = HuCard, 1 = Super CD RAM, 2 = Super CD RAM plus Arcade backing
 CD_MEMORY     ?= 1
 HUCARD        ?= $(wildcard src/rom/shanghai.pce)
@@ -39,7 +40,7 @@ OBJECTS        = src/main.o src/emu.o src/det.o \
 		src/io/cdrom.o src/io/ext2.o \
 			src/io/intctrl.o src/io/ioprt.o \
 			src/io/psg.o src/io/tmr.o \
-			src/io/vce.o src/io/vdc.o \
+			src/io/vce.o src/io/vdc.o src/io/vdcline.o \
 		src/ui/ui.o
 
 ifeq ($(CPU_CORE),c)

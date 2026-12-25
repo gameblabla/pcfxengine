@@ -646,6 +646,23 @@ static void load(const Ins *i)
   z_at = out;
 }
 
+/* A block charges its cycles at the start. Tell writes to VDC registers 5 to
+ * 8, whose effect depends on the line, how many are for later instructions. */
+static void vdc_late(const Ins *i)
+{
+#if !DET
+  int late = block_cost - i->before - i->cyc;
+  if(late <= 0) return;
+  for(const Ins *j = i; j-- > ins;)
+    if(j->kind == ST0) {
+      if(j->arg < 5 || j->arg > 8) return;
+      li(late, 10);
+      r3(STH, LOW_JIT_LATE, 0, 10);
+      return;
+    }
+#endif
+}
+
 /* Store reg. Everything needed later must survive calls: see rt.S. */
 static void store(const Ins *i, int reg)
 {
@@ -667,6 +684,7 @@ static void store(const Ins *i, int reg)
         static void (*const vdc[])(void) = {vdc_w_sel, NULL, vdc_w_lo, vdc_w_hi};
         if(!vdc[a & 3]) return;
         mov(reg, 7);
+        if(a & 2) vdc_late(i);
         jump(JAL, vdc[a & 3]);
       } else if(a < 0x800) {
         static void (*const vce[])(void) = {vce_w_ctrl, NULL, vce_w_alo, vce_w_ahi, vce_w_dlo, vce_w_dhi, NULL, NULL};
@@ -1109,13 +1127,15 @@ static int emit(const Ins *i, int n)
   case ST1:
     if(n && i[1].kind == ST2 && !i[1].label) {
       r3(ORI, i->arg | (i[1].arg << 8), 0, 7);
+      vdc_late(i + 1);
       jump(JAL, vdc_w_pair);
       return 1;
     }
     li(i->arg, 7);
+    vdc_late(i);
     jump(JAL, vdc_w_lo);
     break;
-  case ST2: li(i->arg, 7); jump(JAL, vdc_w_hi); break;
+  case ST2: li(i->arg, 7); vdc_late(i); jump(JAL, vdc_w_hi); break;
   case TMA:
     spill(A, live);
     for(int b = 7; b >= 0; --b) if(i->arg & (1 << b)) {

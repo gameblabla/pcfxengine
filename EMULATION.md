@@ -1,20 +1,45 @@
 # PC Engine on PC-FX
 
-The default assembly interpreter routes the guest VDC to 7up-A. The
+The emulator routes the guest VDC to 7up-A. The
 debugger uses 7up-B and KING BG0. VWR transfers can use the word port
 directly when TIA starts at port 2, reads a single direct-mapped bank
 and writes complete pairs. Other transfers use byte accesses.
 
 The HuC6280 timer counts guest cycles. The interpreter charges block
 transfers as a group and takes interrupts between instructions.
-7up still generates raster, DMA and VBlank events on the PC-FX clock.
+7up still generates DMA and VBlank events on the PC-FX clock. Raster
+interrupts follow guest time, see below.
 The bridge coalesces VBlank IRQs within 119665 fast CPU clocks, assuming
 263 lines. This prevents a slow guest from receiving many frame IRQs
 during one update. A VBlank that arrives while the guest is still inside
-its frame is latched and delivered at the frame deadline. Raster effects, the 262-line mode and PSG sample
+its frame is latched and delivered at the frame deadline. The 262-line mode and PSG sample
 timing are approximate. TETSU uses its faster clock for both higher
 PC Engine pixel rates. The C core does not implement the assembly
 interpreter's timer accounting.
+
+## Raster effects
+
+Writing BYR restarts the background's line counter at the current line, so
+a write that comes N lines late moves the picture by N lines. The guest is
+never exactly in step with the display. Passing on 7up raster interrupts in
+real time made the picture of Bugcatcher, Reflectron and others jump up and
+down.
+
+The guest now takes raster interrupts at the guest cycle that belongs to
+the line. `src/io/vdcline.c` records its writes to BXR, BYR and the display
+enables with the line they affect, and the 7up handler replays them with
+raster interrupts of its own. If the guest repeats the splits of the frame
+on display, new values go straight into it. Otherwise the new frame is shown
+from the next VBlank. A guest that is too slow repeats its last frame.
+
+7up latches BYR some 270 clocks after a raster interrupt, about as long as
+the handler takes to get there. The replay therefore interrupts one line
+early and writes in the middle of that line. The TETSU line counter tells
+the handler if it is later than that, and it corrects BYR to match.
+
+The guest only sees status flags that the 7up handler passes on. Other VDC
+registers and VRAM are still written at once, so changing those in the
+middle of the picture remains approximate.
 
 ## Booting a HuCard or CD
 
@@ -60,7 +85,7 @@ alter the two blocks already queued. Subchannel streams and audio
 metering remain incomplete. The guest runs slower than the drive, so
 audio can finish well before an opening sequence does.
 
-The default assembly interpreter services audio between CPU slices.
+The assembly interpreter services audio between CPU slices.
 The diagnostic profiles `CD_MEMORY=1 SYSCARD=` and `CD_MEMORY=2` keep
 the CD RAM mapped for HuCard probes. Profile 2 also reserves 1040 KiB
 of main RAM and 1008 KiB of KING KRAM for the Arcade storage accessors.
@@ -186,8 +211,8 @@ supports `--swap-disc`.
 
 ## Translator
 
-`make CPU_CORE=jit` adds a HuC6280 to V810 translator (`src/cpu/jit`) to
-the assembly interpreter. `asm` is still the default because the
+The default core, `jit`, adds a HuC6280 to V810 translator (`src/cpu/jit`)
+to the assembly interpreter. `make CPU_CORE=asm` leaves it out. The
 translator has only run in the emulator, not on a console. JIT_PLAN.md has
 the reasoning behind the design. What was built differs in a few points:
 
@@ -217,11 +242,11 @@ the Valis opening:
 
 | | asm | jit |
 | --- | ---: | ---: |
-| Bugcatcher | 21.5% | 83.8% |
-| Keith Courage | 34.3% | 97.3% |
-| Reflectron | 36.7% | 98.4% |
-| Uwol | 25.8% | 75.2% |
-| Fractal Engine demo | 7.1% | 54.2% |
+| Bugcatcher | 21.5% | 80.9% |
+| Keith Courage | 33.6% | 97.2% |
+| Reflectron | 37.1% | 98.3% |
+| Uwol | 25.3% | 73.5% |
+| Fractal Engine demo | 7.0% | 54.2% |
 | Valis opening, frames | 546 | 381 |
 
 Keith Courage and Reflectron only fall behind at scene changes. Code in
@@ -234,10 +259,11 @@ instruction there also looks for translated code.
 | --- | --- |
 | `tests/lockstep.py` | Both cores compute the same registers, RAM and VDC state on every card in `tests/roms` |
 | `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves. Try `--defs=-DJIT_FLUSH_EVERY=37` |
+| `tests/raster.py` | A split screen stays in place on both cores while the guest is busy |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump |
 
 Put headerless HuCards in `tests/roms`, which Git ignores. Lockstep builds
 with `DET=1`: VBlank, raster interrupts and input then follow guest time, and
 a hash of the state is logged each guest frame. The other suites test the
-translator with `MAKEFLAGS=CPU_CORE=jit python3 tests/...`.
+interpreter alone with `MAKEFLAGS=CPU_CORE=asm python3 tests/...`.

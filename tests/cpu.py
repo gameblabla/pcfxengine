@@ -161,6 +161,8 @@ CHECKS = """
   g_cpu.frame_ready = g_cpu.frame_restart = 0;
   g_cpu.vblank_latched = 1;
   g_cpu.frame_left = 5;
+  g_cpu.raster_left = 1 << 30;
+  vdc_regbuf[5] = 8;
   CHECK(26, cpu_run(4) == 0 && !g_cpu.irq_pend && g_cpu.frame_left == 1);
   CHECK(27, cpu_run(4) == 0 && g_cpu.irq_pend == 2 && !g_cpu.vblank_latched
             && g_cpu.frame_left == 119665 - 3);
@@ -171,6 +173,21 @@ CHECKS = """
   g_cpu.frame_left = 2;
   CHECK(28, cpu_run(4) == 0 && !g_cpu.irq_pend && g_cpu.frame_ready
             && g_cpu.frame_left == 0);
+
+  /* A disabled VBlank restarts the frame without an interrupt. */
+  g_cpu.pc = 0x2000;
+  g_cpu.irq_pend = 0;
+  g_cpu.frame_ready = 0;
+  g_cpu.vblank_latched = 1;
+  g_cpu.frame_left = 2;
+  vdc_regbuf[5] = 0;
+  CHECK(29, cpu_run(4) == 0 && !g_cpu.irq_pend && g_cpu.frame_left > 119000);
+
+  /* Raster interrupts follow guest time and happen once. */
+  g_cpu.pc = 0x2000;
+  g_cpu.raster_left = 3;
+  CHECK(30, cpu_run(2) == 0 && !g_cpu.irq_pend && g_cpu.raster_left == 1);
+  CHECK(31, cpu_run(4) == 0 && g_cpu.irq_pend == 2 && g_cpu.raster_left > 1 << 29);
   for (;;) {}
 """
 
@@ -183,6 +200,6 @@ if __name__ == "__main__":
     rom[0x100] = 0xea
     ram = run(rom, CHECKS)
     pos = ram.index(bytes.fromhex("ba 65 02 dd")) + 4
-    results = ram[pos:pos+28]
-    assert results == bytes(range(1, 29)), results.hex()
+    results = ram[pos:pos+31]
+    assert results == bytes(range(1, 32)), results.hex()
     print("ASM slice, timer, flags and bank boundary checks passed")

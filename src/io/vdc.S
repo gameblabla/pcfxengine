@@ -51,43 +51,135 @@ _vdc_irq_handler:
 	st.w	r12, 8[sp]
 	st.w	r13, 12[sp]
 
-	/* Basically boils down to:
-	 * g_cpu.irq_pend |= IRQ_IRQ1;
-	 * acknowledge HW interrupt and buffer flags
-	 */
-	in.h	VDC_BASE[r0], r10
-	movhi	hi(_vdc_flags), r0, r13
-	andi	0x3F, r10, r10
+	in.h	VDC_BASE[r0], r10	/* acknowledges */
+	andi	4, r10, r0
+	be	1f
+
+	/* Raster: replay the next split of the guest (vdcline.c). The 7up
+	 * latches BYR and BXR some 270 clocks after the interrupt, which we
+	 * may or may not beat. So this is the interrupt of the line before:
+	 * let its latch pass, then there is a whole line to write in. */
+	ld.w	LOW_RP_NEXT[r0], r11
+	mov	6, r13
+	st.b	r13, LOW_RP_STARTED[r0]
+3:	add	8, r11
+	st.w	r11, LOW_RP_NEXT[r0]
+	ld.h	0[r11], r12
+	mov	6, r13
+	out.h	r13, VDC_BASE[r0]
+	out.h	r12, VDC_BASE+4[r0]
+	movea	40, r0, r12
+2:	add	-1, r12
+	bne	2b
+	/* r13 = lines missed if we are very late. The line counter has to
+	 * make up for them. */
+	in.h	0x300[r0], r13
+	shl	18, r13
+	ld.h	LOW_RP_BASE[r0], r12
+	shr	23, r13
+	sub	r12, r13
+	ld.h	-8[r11], r12
+	sub	r12, r13
+	cmp	15, r13
+	bnh	2f
+	mov	0, r13		/* on time, first entry or VSR has changed */
+2:	ld.h	-2[r11], r12
+	cmp	0, r12
+	blt	2f
+	add	r13, r12
+	mov	8, r13
+	out.h	r13, VDC_BASE[r0]
+	out.h	r12, VDC_BASE+4[r0]
+2:	ld.h	-4[r11], r12
+	mov	7, r13
+	out.h	r13, VDC_BASE[r0]
+	out.h	r12, VDC_BASE+4[r0]
+	ld.h	-6[r11], r12
+	st.h	r12, LOW_RP_DISP[r0]
+	ld.h	REGBUF+10[r0], r13
+	andi	0xFF33, r13, r13
+	or	r13, r12
+	ori	0x0C, r12, r12
+	mov	5, r13
+	out.h	r13, VDC_BASE[r0]
+	out.h	r12, VDC_BASE+4[r0]
+	/* Did the display pass the next one already? */
+	in.h	0x300[r0], r13
+	shl	18, r13
+	ld.h	LOW_RP_BASE[r0], r12
+	shr	23, r13
+	sub	r12, r13
+	ld.h	0[r11], r12
+	sub	r12, r13
+	cmp	15, r13
+	bh	2f
+	in.h	VDC_BASE[r0], r12	/* its interrupt may be pending */
+	or	r12, r10
+	br	3b
+2:	ld.b	REG[r0], r12
+	out.h	r12, VDC_BASE[r0]
+1:	andi	0x3B, r10, r10
+	be	4f
+
+	andi	0x20, r10, r0
+	be	1f
+	/* VBlank: rewind the replay, to the latest frame if there is one. */
+	ld.w	LOW_RP_LIVE[r0], r11
+	ld.b	LOW_RP_READY[r0], r12
+	cmp	0, r12
+	be	2f
+	ld.w	LOW_RP_SPARE[r0], r12
+	st.w	r11, LOW_RP_SPARE[r0]
+	mov	r12, r11
+	st.w	r11, LOW_RP_LIVE[r0]
+	st.b	r0, LOW_RP_READY[r0]
+2:	st.w	r11, LOW_RP_NEXT[r0]
+	st.b	r0, LOW_RP_STARTED[r0]
+	ld.h	2[r11], r12
+	st.h	r12, LOW_RP_DISP[r0]
+	ld.h	REGBUF+10[r0], r13
+	andi	0xFF33, r13, r13
+	or	r13, r12
+	ori	0x0C, r12, r12
+	mov	5, r13
+	out.h	r13, VDC_BASE[r0]
+	out.h	r12, VDC_BASE+4[r0]
+	ld.h	0[r11], r12
+	mov	6, r13
+	out.h	r13, VDC_BASE[r0]
+	out.h	r12, VDC_BASE+4[r0]
+	ld.b	REG[r0], r12
+	out.h	r12, VDC_BASE[r0]
+
 	/* 7up runs in real time. Limit VBlank to one per guest frame
 	 * (1365 master clocks x 263 lines / 3), without delaying other
 	 * sources. A slow interpreter can span many physical refreshes.
 	 * If the guest is still inside its frame, latch the VBlank for
 	 * cpu_event to deliver at the frame deadline. */
-	andi	0x20, r10, r0
-	be	1f
-	movhi	hi(_g_cpu), r0, r11
-	movea	lo(_g_cpu), r11, r11
 	mov	1, r12
-	ld.b	36[r11], r13 /* g_cpu.frame_ready */
-	cmp	0, r13
-	movhi	hi(_vdc_flags), r0, r13
-	bne	5f
 	st.b	r0, LOW_PAD_VALID[r0]
-	st.b	r12, 38[r11] /* g_cpu.vblank_latched */
+	ld.b	LOW_CPU+36[r0], r13 /* frame_ready */
+	cmp	0, r13
+	bne	5f
+	st.b	r12, LOW_CPU+38[r0] /* vblank_latched */
 	andi	0x1F, r10, r10
 	be	4f
 	br	1f
-5:	st.b	r0, 36[r11]
-	st.b	r12, 37[r11] /* g_cpu.frame_restart */
-	st.b	r0, LOW_PAD_VALID[r0]
-1:	movhi	hi(_g_cpu+0x11), r0, r11
-	ld.b	lo(_g_cpu+0x11)[r11], r12
+5:	st.b	r0, LOW_CPU+36[r0]
+	st.b	r12, LOW_CPU+37[r0] /* frame_restart */
+	/* The guest may not want to know. */
+	ld.b	REGBUF+10[r0], r13
+	andi	8, r13, r0
+	bne	1f
+	andi	0x1F, r10, r10
+	be	5f
+1:	ld.b	LOW_CPU+0x11[r0], r12
 	ori	2, r12, r12 /* IRQ_IRQ1 */
-	st.b	r12, lo(_g_cpu+0x11)[r11]
-	ld.b	lo(_vdc_flags)[r13], r12
+	st.b	r12, LOW_CPU+0x11[r0]
+	ld.b	FLAGS[r0], r12
 	or	r12, r10
-	st.b	r10, lo(_vdc_flags)[r13]
-
+	st.b	r10, FLAGS[r0]
+5:
 	/* Make the guest notice at its next instruction or block. If the
 	 * countdown is live in r20, end the span here: SPAN - r20, the time
 	 * elapsed, must not change. Otherwise leave a note. */
@@ -137,6 +229,7 @@ _vdc_init:
 	st.w	lp, 0[sp]
 
 #if !DET
+	jal	_vdc_line_reset
 	/* Setup the 7up-A IRQ handler */
 	movhi	hi(_vdc_irq_handler), r0, r7
 	mov	LVL_7UPEMU, r6
@@ -162,7 +255,11 @@ _vdc_reset:
 	add	1, r11
 	bne	1b
 	out.h	r0, VDC_BASE[r0]
+#if DET
 	jmp	[lp]
+#else
+	jr	_vdc_line_reset
+#endif
 
 /* Reading the word port only advances VRR when register 2 is
  * selected. Peek under selector 0 for low bytes, then restore it. */
@@ -171,10 +268,14 @@ _vdc_io_r:
 	shl	31, r6
 	bnc	1f
 	bne	2f
+	stsr	psw, r13	/* the 7up handler selects REG when it returns */
+	ori	0x1000, r13, r12
+	ldsr	r12, psw
 	out.h	r0, VDC_BASE[r0]
 	in.h	VDC_BASE+4[r0], r10
 	ld.b	REG[r0], r11
 	out.h	r11, VDC_BASE[r0]
+	ldsr	r13, psw
 	andi	0xFF, r10, r10
 	jmp	[lp]
 2:
@@ -201,15 +302,13 @@ _vdc_io_r:
 	st.b	r12, LOW_CPU+0x11[r0]
 	jmp	[lp]
 #else
-	/* Consume live and latched status together without losing an IRQ. */
+	/* The 7up's own status belongs to the handler, which passes on what
+	 * the guest should see. */
 	stsr	psw, r13
 	ori	0x1000, r13, r12
 	ldsr	r12, psw
-	in.h	VDC_BASE[r0], r10
-	ld.b	FLAGS[r0], r12
-	andi	0x3F, r12, r12
+	ld.b	FLAGS[r0], r10
 	st.b	r0, FLAGS[r0]
-	or	r12, r10
 	ld.b	LOW_CPU+0x11[r0], r12
 	andi	~2, r12, r12 /* IRQ_IRQ1 */
 	st.b	r12, LOW_CPU+0x11[r0]
@@ -233,8 +332,8 @@ _vdc_io_w:
 /* The entries below take the data in r7 and clobber r1, r7, r10. */
 _vdc_w_sel:
 	andi	0x1F, r7, r7
+	st.b	r7, REG[r0]	/* first, for the 7up handler */
 	out.h	r7, VDC_BASE[r0]
-	st.b	r7, REG[r0]
 	jmp	[lp]
 
 /* MARR, VWR and LENR have high-byte side effects. */
@@ -248,6 +347,11 @@ _vdc_w_lo:
 	be	2f
 	xori	36, r10, r0
 	be	2f
+#if !DET
+	addi	-10, r10, r1
+	cmp	6, r1
+	bnh	vdc_w_line
+#endif
 	ld.h	REGBUF[r10], r1
 	out.h	r1, VDC_BASE+4[r0]
 2:	jmp	[lp]
@@ -265,9 +369,14 @@ _vdc_w_hi:
 	shl	1, r10
 	st.b	r7, REGBUF+1[r10]
 	ld.h	REGBUF[r10], r7
-1:	out.h	r7, VDC_BASE+4[r0]
-	cmp	4, r10
+1:	cmp	4, r10
 	be	4f
+#if !DET
+	addi	-10, r10, r1
+	cmp	6, r1
+	bnh	vdc_w_line
+#endif
+	out.h	r7, VDC_BASE+4[r0]
 	cmp	2, r10
 	be	2f
 	cmp	10, r10
@@ -279,7 +388,8 @@ _vdc_w_hi:
 	ld.h	lo(_vdc_steps)[r7], r7
 	st.h	r7, STEP[r0]
 3:	jmp	[lp]
-4:	/* VWR advances MAWR by the CR step, */
+4:	out.h	r7, VDC_BASE+4[r0]
+	/* VWR advances MAWR by the CR step, */
 	ld.h	REGBUF[r0], r10
 	ld.h	STEP[r0], r1
 	add	r1, r10
@@ -290,6 +400,54 @@ _vdc_w_hi:
 	add	r1, r7
 	st.h	r7, REGBUF+2[r0]
 	jmp	[lp]
+
+#if !DET
+/* CR, RCR, BXR or BYR, r10 = register * 2. Translated code expects its
+ * registers to survive. */
+vdc_w_line:
+	addi	-56, sp, sp
+	st.w	lp, 0[sp]
+	st.w	r6, 4[sp]
+	st.w	r8, 8[sp]
+	st.w	r9, 12[sp]
+	st.w	r11, 16[sp]
+	st.w	r12, 20[sp]
+	st.w	r13, 24[sp]
+	st.w	r14, 28[sp]
+	st.w	r15, 32[sp]
+	st.w	r16, 36[sp]
+	st.w	r17, 40[sp]
+	st.w	r18, 44[sp]
+	st.w	r19, 48[sp]
+	st.w	r30, 52[sp]
+	mov	r10, r6
+	shr	1, r6
+	mov	r20, r7
+	ld.h	LOW_JIT_LATE[r0], r8
+	st.h	r0, LOW_JIT_LATE[r0]
+	jal	_vdc_line_write
+	cmp	0, r10
+	be	1f
+	jal	_cpu_force_event
+	br	2f
+1:	jal	_cpu_kick_check
+2:	ld.w	0[sp], lp
+	ld.w	4[sp], r6
+	ld.w	8[sp], r8
+	ld.w	12[sp], r9
+	ld.w	16[sp], r11
+	ld.w	20[sp], r12
+	ld.w	24[sp], r13
+	ld.w	28[sp], r14
+	ld.w	32[sp], r15
+	ld.w	36[sp], r16
+	ld.w	40[sp], r17
+	ld.w	44[sp], r18
+	ld.w	48[sp], r19
+	ld.w	52[sp], r30
+	addi	56, sp, sp
+	jmp	[lp]
+#endif
 
 /* TIA alternates low/high ports. Stream complete VWR pairs only if
  * the entire source is direct mapped in one bank. Return 0 to fall

@@ -46,6 +46,8 @@ struct CpuState {
   u8 pad4;
 /* +40: guest frames completed */
   u32 frames;
+/* +44: guest cycles to the next raster interrupt */
+  s32 raster_left;
 };
 
 extern CpuState g_cpu; /* in low RAM, see low.h */

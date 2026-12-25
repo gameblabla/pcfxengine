@@ -1,0 +1,216 @@
+/* Raster effects. The guest runs at its own pace, so it takes a raster
+ * interrupt on guest time and not when the 7up reaches the line. Writing BYR
+ * restarts the line counter of the background at the current line, so a late
+ * write would shift the picture by as many lines as the guest is behind.
+ *
+ * Instead, writes to BXR, BYR and the display enables are recorded with the
+ * line on which they take effect on a PC Engine. The 7up handler (vdc.S)
+ * replays the recorded frame with raster interrupts of its own, each a line
+ * early to have time for the writes. While the
+ * guest repeats the splits of the frame on display, it updates that frame in
+ * place and nothing is delayed. Otherwise the new frame is shown next. */
+#include "top.h"
+#include "low.h"
+
+#if !DET
+#define FRAME 119665
+#define LINE 455
+#define LINES 263
+/* From the start of the VBlank interrupt's line to a raster interrupt, less
+ * a line, and from there until BYR is latched for the next line. */
+#define RASTER_PHASE 341
+#define LATCH 92
+#define NEVER 0x40000000
+
+#define DISP 0x00C0
+#define NO_BYR 0x8000
+#define END 0x3FF	/* never matches the line counter */
+/* The first entry applies a few lines before the picture, where the line
+ * counter still counts on from the last one. The others apply during the
+ * line before their own. */
+#define FIRST (0x40 + 259)
+#define RCR_OF(line) (0x3F + (line))
+
+typedef struct {	/* offsets known to vdc.S */
+  u16 rcr;
+  u16 disp;
+  u16 bxr;
+  u16 byr;		/* or NO_BYR */
+} Split;
+
+#define RP_NEXT (*(Split *volatile*)LOW_RP_NEXT)
+#define RP_LIVE (*(Split *volatile*)LOW_RP_LIVE)
+#define RP_SPARE (*(Split *volatile*)LOW_RP_SPARE)
+#define RP_DISP (*(volatile u16*)LOW_RP_DISP)
+#define SELECT (*(volatile u8*)(LOW_VDC+1))
+#define STEP (*(volatile u16*)(LOW_VDC+2))
+#define CR vdc_regbuf[5]
+#define VDC_PORT 0x400
+
+static Split splits[3][LINES+2];
+static Split *rec;	/* being recorded */
+static int count;	/* entries in it, 0 once it was handed over */
+
+static inline u32 irq_off(void)
+{
+  u32 psw;
+  __asm__ volatile("stsr psw, %0\n\tori 0x1000, %0, r10\n\tldsr r10, psw" : "=r"(psw) : : "r10", "memory");
+  return psw;
+}
+
+static inline void irq_back(u32 psw)
+{
+  __asm__ volatile("ldsr %0, psw" : : "r"(psw) : "memory");
+}
+
+/* Interrupts must be off. */
+static void write_cr(void)
+{
+  out16(VDC_PORT, 5);
+  out16(VDC_PORT+4, (CR & 0xFF33) | 0x0C | RP_DISP);
+  out16(VDC_PORT, SELECT);
+}
+
+/* Lines from the VBlank interrupt to the first line of the picture. */
+static s32 top(void)
+{
+  s32 height = (vdc_regbuf[13] & 0x1FF) + 1;
+  return LINES - (height > 243 ? 243 : height);
+}
+
+/* Schedule the next raster interrupt after guest cycle pos of the frame. */
+static void schedule(s32 pos)
+{
+  s32 line = (vdc_regbuf[6] & 0x3FF) - 0x40;
+  g_cpu.raster_left = NEVER;
+  if(!(CR & 4) || line < 0 || line >= LINES) return;
+  s32 t = (top() + line - 1) * LINE + RASTER_PHASE;
+  if(t >= FRAME) t -= FRAME;
+  if(t > pos) g_cpu.raster_left = t - pos;
+}
+
+void vdc_line_reset(void)
+{
+  u32 psw = irq_off();
+  for(int i = 0; i < 3; ++i) {
+    splits[i][0] = (Split){FIRST, 0, 0, 0};
+    splits[i][1].rcr = END;
+  }
+  RP_LIVE = RP_NEXT = splits[0];
+  RP_SPARE = splits[1];
+  LOW8(LOW_RP_READY) = 0;
+  LOW8(LOW_RP_STARTED) = 1;
+  RP_DISP = 0;
+  rec = splits[2];
+  count = 1;
+  g_cpu.raster_left = NEVER;
+  write_cr();
+  out16(VDC_PORT, 6);
+  out16(VDC_PORT+4, END);
+  out16(VDC_PORT, SELECT);
+  irq_back(psw);
+}
+
+/* The guest finished a frame: show its splits from the next VBlank on, or
+ * now if the picture has not started yet. */
+void vdc_frame_end(void)
+{
+  if(!count) return;
+  rec[count].rcr = END;
+  count = 0;
+  Split *done = rec;
+  u32 psw = irq_off();
+  if(LOW8(LOW_RP_STARTED)) {
+    rec = RP_SPARE;
+    RP_SPARE = done;
+    LOW8(LOW_RP_READY) = 1;
+  } else {
+    rec = RP_LIVE;
+    RP_LIVE = RP_NEXT = done;
+    RP_DISP = done->disp;
+    write_cr();
+  }
+  irq_back(psw);
+}
+
+/* A VBlank was delivered to the guest. */
+void vdc_frame_start(void)
+{
+  vdc_frame_end();
+  rec[0] = (Split){FIRST, CR & DISP, vdc_regbuf[7], vdc_regbuf[8] & 0x1FF};
+  count = 1;
+  if(RP_LIVE[1].rcr == END) RP_LIVE[0] = rec[0];
+  /* VSW + VDS, both of which count from zero, after the start of VSYNC. */
+  *(volatile s16*)LOW_RP_BASE = (vdc_regbuf[12] & 0x1F) + 1 + (vdc_regbuf[12] >> 8) + 2 - 0x40;
+  schedule(FRAME - g_cpu.frame_left);
+}
+
+/* The guest wrote register reg (5 to 8) with left cycles on its countdown,
+ * late of which are for instructions after the write. Returns nonzero if the
+ * current span has to end because the next raster interrupt has moved. */
+int vdc_line_write(int reg, s32 left, s32 late)
+{
+  int over = g_cpu.frame_left <= 0;
+  s32 elapsed = g_cpu.span - left;
+  s32 pos = FRAME - g_cpu.frame_left + elapsed - late;
+
+  if(reg == 6 || reg == 5) {
+    static const u8 steps[4] = {1, 32, 64, 128};
+    if(reg == 5) STEP = steps[(CR >> 11) & 3];
+    s32 old = g_cpu.raster_left;
+    if(old != NEVER && old <= elapsed - late) {
+      /* The previous one was due before this write. */
+      u32 psw = irq_off();
+      vdc_flags |= 4;
+      g_cpu.irq_pend |= 2;
+      irq_back(psw);
+    }
+    schedule(over ? FRAME : pos);
+    /* The countdown in progress still has to be taken off. */
+    if(g_cpu.raster_left != NEVER) g_cpu.raster_left += elapsed - late;
+    if(reg == 6) return g_cpu.raster_left != old;
+    reg = g_cpu.raster_left != old ? 5 : 0;
+  }
+
+  s32 n = LINES;
+  if(!over && count) {
+    n = pos - ((top() - 1) * LINE + RASTER_PHASE + LATCH);
+    n = n < 0 ? 0 : n / LINE + 1;
+  }
+  u16 disp = CR & DISP;
+  if(n < LINES - top()) {
+    Split *s = &rec[count-1];
+    if(reg >= 7 || s->disp != disp) {
+      if(n > (count > 1 ? s->rcr - RCR_OF(0) : 0)) {
+        s[1] = *s;
+        ++s;
+        s->rcr = RCR_OF(n);
+        s->byr = NO_BYR;
+        ++count;
+      }
+      s->disp = disp;
+      s->bxr = vdc_regbuf[7];
+      if(reg == 8) s->byr = vdc_regbuf[8] & 0x1FF;
+      /* Entries of the frame on display are only valid up to its end. */
+      Split *l = RP_LIVE;
+      int i = 0;
+      while(i < count-1 && l[i].rcr == rec[i].rcr) ++i;
+      if(i == count-1 && l[i].rcr == s->rcr) {
+        u32 psw = irq_off();
+        if(RP_LIVE == l) l[i] = *s;
+        irq_back(psw);
+      }
+    }
+  }
+  if(reg >= 7) return 0;
+
+  u32 psw = irq_off();
+  if(RP_LIVE[1].rcr == END || (n == 0 && !LOW8(LOW_RP_STARTED))) {
+    if(RP_LIVE[1].rcr == END) RP_LIVE[0].disp = disp;
+    RP_DISP = disp;
+  }
+  write_cr();
+  irq_back(psw);
+  return reg;
+}
+#endif

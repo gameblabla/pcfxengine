@@ -24,6 +24,15 @@
 #define LOW_VDC		0x1140	/* flags, register, increment, then 32 registers */
 #define LOW_VCE_ADR	0x1190
 #define LOW_IDLE_NEG	0x1200	/* 64 branches known not to be wait loops */
+/* Replay of raster effects, see io/vdcline.c */
+#define LOW_RP_NEXT	0x1280	/* entry for the next 7up raster interrupt */
+#define LOW_RP_LIVE	0x1284	/* first entry of the frame on display */
+#define LOW_RP_SPARE	0x1288	/* the frame to show next, if READY */
+#define LOW_RP_DISP	0x128C	/* display enables now in the 7up's CR */
+#define LOW_RP_READY	0x128E
+#define LOW_RP_STARTED	0x128F	/* the picture started since the last VBlank */
+#define LOW_RP_BASE	0x1292	/* TETSU line of a raster interrupt, less RCR */
+#define LOW_JIT_LATE	0x1290	/* cycles charged ahead by translated code */
 #define LOW_DET		0x1300	/* deterministic test mode state */
 
 /* Bank F8 sits at its usual logical address, so a guest address in
