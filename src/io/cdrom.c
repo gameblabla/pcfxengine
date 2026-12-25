@@ -508,7 +508,49 @@ void ext1_reset(void)
     set_volume();
 }
 
-u8 ext1_io_r(u16 adr)
+/* The System Card reads into RAM with a loop of about ten instructions per
+ * byte. If this read comes from there, copy a page and leave the byte after
+ * it to the loop. A page takes it back to the same Y with the pointer one
+ * page on, and it uses X only to look at the phase again. The caller charges
+ * the time of the loop: games run scripts in the VBlank meanwhile, and Valis
+ * hangs if a load takes no time.
+ * Banks with translated code are not writable here: the store of the loop
+ * itself drops the translations, then the next read gets on with the copy. */
+u32 cd_copy_cycles;
+static void copy_page(u32 pc, u32 y)
+{
+  static const u8 loop[] = {
+    0xad, 0x08, 0x18, 0x91, 0xfa, 0xa5, 0xf8, 0xd0, 0x02, 0xc6, 0xf9,
+    0x3a, 0x85, 0xf8, 0x05, 0xf9, 0xf0, 0x0a, 0xc8, 0xd0, 0xeb, 0xe6,
+    0xfb, 0xca, 0xd0, 0xe6, 0x80, 0xc4};
+  u32 i;
+  if (phase != DATA || length - pos <= 256)
+    return;
+  pc = (pc - 3) & 0xffff;
+  for (i = 0; i < sizeof(loop); ++i)
+    if (mem_r8(pc + i) != loop[i])
+      return;
+  u8 *zp = g_mpr_write[1];
+  if (!zp)
+    return;
+  u32 left = ((zp[0xf8] | zp[0xf9] << 8) - 1) & 0xffff;
+  u32 to = (zp[0xfa] | zp[0xfb] << 8) + (y & 0xff);
+  /* The pointer and the count are not to be overwritten. */
+  if (left < 256 || to < 0x4000 || to > 0xff00)
+    return;
+  u8 *bank = g_mpr_write[to >> 13], *next = g_mpr_write[(to + 255) >> 13];
+  if (!bank || !next)
+    return;
+  const u8 *from = source + pos;
+  for (i = to; i < to + 256; ++i)
+    (i >> 13 == to >> 13 ? bank : next)[i & 0x1fff] = *from++;
+  pos += 256;
+  --zp[0xf9];
+  ++zp[0xfb];
+  cd_copy_cycles = 256 * 38 + 16;
+}
+
+u8 ext1_io_r(u16 adr, u32 pc, u32 y)
 {
   if (!g_cd_mode)
     return 0xff;
@@ -535,6 +577,7 @@ u8 ext1_io_r(u16 adr)
   case 8:
     if (phase != DATA)
       return 0;
+    copy_page(pc, y);
     value = source[pos];
     advance();
     return value;

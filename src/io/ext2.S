@@ -31,7 +31,16 @@ _ext2_io_w:
 _cd_io_r:
 	add	-4, sp
 	st.w	lp, 0[sp]
+	mov	r29, r7			/* PC and Y of the interpreter */
+	mov	r24, r8
 	jal	_ext1_io_r
+	movhi	hi(_cd_copy_cycles), r0, r12
+	ld.w	lo(_cd_copy_cycles)[r12], r11
+	cmp	0, r11
+	be	1f
+	st.w	r0, lo(_cd_copy_cycles)[r12]
+	shl	r21, r11		/* as timer_charge does */
+	sub	r11, r20
 	br	1f
 _cd_io_w:
 	add	-4, sp
