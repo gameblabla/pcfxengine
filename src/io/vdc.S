@@ -43,6 +43,7 @@ _kick_ranges:
 #if JIT
 	.long	_jit_live, _jit_live_end
 	.long	_jit_cache, _jit_cache_end
+	.long	_jit_live2, _jit_live2_end
 #endif
 	.long	0
 

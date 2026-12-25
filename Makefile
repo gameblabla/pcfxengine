@@ -75,7 +75,7 @@ else ifeq ($(CPU_CORE),jit)
 # The assembly interpreter plus a translator
 CFLAGS        += -DCPUCORE_ASM=1 -DJIT=1
 ASFLAGS       += -DJIT=1
-OBJECTS       += src/cpu/asm/core.o src/cpu/jit/jit.o
+OBJECTS       += src/cpu/asm/core.o src/cpu/jit/jit.o src/cpu/jit/rt2.o
 endif
 
 ifeq ($(DEBUG),1)
@@ -161,7 +161,8 @@ $(O).toolchain: .FORCE
 	@mkdir -p $(@D)
 	@echo '$(OPTIONS)' | cmp -s - $@ || echo '$(OPTIONS)' > $@
 
-$(O)src/cpu/asm/core.o: src/cpu/asm/ops.inc.S src/cpu/asm/prims.inc.S src/cpu/jit/rt.S src/cpu/jit/jit.h
+$(O)src/cpu/asm/core.o: src/cpu/asm/ops.inc.S src/cpu/asm/prims.inc.S src/cpu/asm/regs.h src/cpu/jit/rt.S src/cpu/jit/jit.h
+$(O)src/cpu/jit/rt2.o: src/cpu/asm/regs.h src/cpu/jit/jit.h
 # Speed comes from a small footprint in the instruction cache here.
 $(O)src/cpu/jit/jit.o: CFLAGS += -O2
 $(O)src/cpu/jit/jit.o: src/cpu/jit/jit.h

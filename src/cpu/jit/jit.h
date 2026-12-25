@@ -55,7 +55,11 @@
  * so that they end where _vdc_hot in vdc.S begins. That file is aligned too, so
  * code changes elsewhere do not make them evict each other. */
 #ifndef RT_PAD
-#define RT_PAD 548
+#define RT_PAD 552
+#endif
+/* Where the routines in rt2.S start: behind _vdc_hot and before those above */
+#ifndef RT2_PAD
+#define RT2_PAD 256
 #endif
 /* A block is translated when it is reached this many times. */
 #ifndef JIT_VISITS
@@ -71,6 +75,22 @@
 	add	r10, r11
 	ld.w	0[r11], r11
 #endif
+	.endm
+
+/* Add the flags to the P in \p. */
+	.macro	JIT_FOLD_TO p
+	or	r22, \p
+	andi	0x80, r21, r10
+	shr	1, r10
+	or	r10, \p
+	andi	0xFF, r23, r0
+	setf	z, r10
+	shl	1, r10
+	or	r10, \p
+	andi	0x8080, r23, r10
+	setf	nz, r10
+	shl	7, r10
+	or	r10, \p
 	.endm
 #endif
 
