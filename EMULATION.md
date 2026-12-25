@@ -13,8 +13,8 @@ The bridge coalesces VBlank IRQs within 119665 fast CPU clocks, assuming
 during one update. A VBlank that arrives while the guest is still inside
 its frame is latched and delivered at the frame deadline. Raster effects, the 262-line mode and PSG sample
 timing are approximate. TETSU uses its faster clock for both higher
-PC Engine pixel rates. The experimental C and JIT cores do not implement
-the assembly interpreter's timer accounting.
+PC Engine pixel rates. The C core does not implement the assembly
+interpreter's timer accounting.
 
 ## Booting a HuCard or CD
 
@@ -121,13 +121,6 @@ bank boundaries and for I/O. When no event is due, index increments and decremen
 BEQ or BNE directly. The branch bytes are read live and its cycles
 are charged separately.
 
-The experimental JIT has an empty `jit_get_block` and no slice return
-path in `cpu_run`. A usable JIT would need to track MPR changes, handle
-writes to executable RAM, synchronize generated code with the V810
-instruction cache and preserve interrupt and timer boundaries. The
-ASM approach avoids allocating a translation cache within the 2 MiB
-budget. The measurements above compare two interpreter versions.
-
 ### Valis opening benchmark
 
 Run `python3 tests/valis.py "/path/to/Mugen Senshi Valis - The Legend of a Fantasm Soldier (Japan).cue"`
@@ -149,12 +142,7 @@ less emulated PC-FX time for this polling-heavy section (3.37× throughput).
 This measures elapsed frames, including device work and interrupts.
 Host CPU utilization and active gameplay performance remain unmeasured.
 
-The interpreter recognizes absolute and zero-page CMP followed by a
-taken BEQ or BNE back to the CMP. Mapped memory stays unchanged until
-guest code can run outside that pair. The interpreter reuses the result
-while charging each instruction and stopping at the next event.
-I/O reads and bank-edge fetches follow the ordinary interpreter path.
-Zero-page LDA and STA also use MPR1 directly with separate read and write
+Zero-page LDA and STA use MPR1 directly with separate read and write
 maps and a fallback for I/O.
 
 ### Event scheduling
@@ -163,13 +151,19 @@ The ASM core keeps one countdown in a register. `g_cpu.span` holds the
 cycles granted to it, so span minus countdown is the time elapsed since
 the last event. When it expires, `cpu_event` commits that time to the
 slice, timer and guest frame, takes a pending interrupt and grants time
-up to the nearest deadline, at most 256 fast clocks. Instructions no
+up to the nearest deadline. Instructions no
 longer update the timer and frame counters or test for interrupts.
 
-Timer expiry stays exact to the instruction. IRQs raised by the 7up or
-CD interface can wait up to 256 clocks, about half a scanline. CLI, PLP,
-RTI and writes to $1402 force an event, so unmasking an interrupt takes
-effect at once. Timer port accesses add the elapsed part of the span.
+Timer expiry stays exact to the instruction. The 7up interrupt handler
+ends the span in place if it interrupted code that keeps the countdown in
+its register (the ranges in `_kick_ranges`). Otherwise it leaves a note
+that is tested before such code runs again. CLI, PLP and RTI force an event
+if an interrupt is due, so unmasking one takes effect at once.
+
+`src/cpu/idle.c` recognizes short loops that only wait for memory to
+change, including the HuC runtime's loop with its random seed counter, and
+skips whole iterations up to the next event. If the guest already finished
+its frame, the V810 halts until the VBlank.
 
 These figures compare 004aa42 with the event scheduler using the same
 toolchain, flags and emulator:
@@ -189,3 +183,61 @@ for the following one.
 `tests/valisprof.py` lists the hottest V810 code while Valis runs. Point
 PCFX_HEADLESS_PROF at a headless build made with `PROFILE=1` that
 supports `--swap-disc`.
+
+## Translator
+
+`make CPU_CORE=jit` adds a HuC6280 to V810 translator (`src/cpu/jit`) to
+the assembly interpreter. `asm` is still the default because the
+translator has only run in the emulator, not on a console. JIT_PLAN.md has
+the reasoning behind the design. What was built differs in a few points:
+
+- A block starts at an address reached four times and runs to the next
+  jump, backward branch or unsupported instruction, at most 24
+  instructions or 90 cycles. Links between blocks of a page are patched in
+  place. Up to 60 blocks are translated per guest frame.
+- A block subtracts its cycles first and leaves to the interpreter if an
+  event falls inside, so both cores take interrupts at the same instruction.
+  The exception is a wait loop, which translated code finishes first.
+- Translated code runs in fast mode with I/O in page 0 and work RAM in
+  page 1. The interpreter runs everything else, code in work RAM, decimal
+  mode, SET, block transfers and access to the timer, $1402 and CD ports.
+- A bank of CD RAM with translated code is write protected. A store that
+  hits translated bytes drops all code of that bank.
+- Code size matters more than instruction count: the 1 KiB instruction
+  cache rarely keeps a block until its next run. Longer sequences are
+  shared routines in `rt.S`.
+
+The cache takes 192 KiB and the block tables 256 KiB (see `jit.h`).
+
+### Speed
+
+Share of full speed over guest frames 200 to 1700 with scripted input
+(`python3 tests/speed.py --core jit`), and PC-FX frames for 380 ticks of
+the Valis opening:
+
+| | asm | jit |
+| --- | ---: | ---: |
+| Bugcatcher | 21.5% | 83.8% |
+| Keith Courage | 34.3% | 97.3% |
+| Reflectron | 36.7% | 98.4% |
+| Uwol | 25.8% | 75.2% |
+| Fractal Engine demo | 7.1% | 54.2% |
+| Valis opening, frames | 546 | 381 |
+
+Keith Courage and Reflectron only fall behind at scene changes. Code in
+work RAM and slow mode is up to 50% slower than with `asm`, since each
+instruction there also looks for translated code.
+
+### Checks
+
+| Command | Checks |
+| --- | --- |
+| `tests/lockstep.py` | Both cores compute the same registers, RAM and VDC state on every card in `tests/roms` |
+| `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves. Try `--defs=-DJIT_FLUSH_EVERY=37` |
+| `tests/speed.py` | Speed, and that no card froze |
+| `tests/jitdump.py` | Disassembles translated blocks from a RAM dump |
+
+Put headerless HuCards in `tests/roms`, which Git ignores. Lockstep builds
+with `DET=1`: VBlank, raster interrupts and input then follow guest time, and
+a hash of the state is logged each guest frame. The other suites test the
+translator with `MAKEFLAGS=CPU_CORE=jit python3 tests/...`.

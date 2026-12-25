@@ -8,6 +8,7 @@
 enum { IRQ_IRQ2 = 1, g_cd_mode = 1 };
 static struct {
   int irq_pend;
+  u32 frames;
 } g_cpu;
 static u32 reg, regs[96], cursor;
 static u16 kram[0x40000];

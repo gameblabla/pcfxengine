@@ -12,6 +12,8 @@ static u8 port[16], cmd[12], phase, result, sense, used;
 static u32 lba, sectors, pos, length;
 static u8 data[16384] __attribute__((aligned(4)));
 static u8 audio_irq;
+/* End of the audio in CD frames, 0 if unknown, and when to look for it. */
+static u32 audio_end, audio_poll;
 static u32 fade_ticks;
 
 static void set_volume(void)
@@ -88,6 +90,14 @@ static int drive(u8 *cdb, int size, int count)
   return 0;
 }
 
+static u32 msf(const u8 *p)
+{
+  u32 n = 0;
+  for (int i = 0; i < 3; ++i)
+    n = n * (i == 2 ? 75 : 60) + (p[i] >> 4) * 10 + (p[i] & 15);
+  return n;
+}
+
 static void execute(void)
 {
   int n = 0;
@@ -133,6 +143,8 @@ static void execute(void)
   case 0xd9:
     /* PCE 1 loops and 2 interrupts. PC-FX 4 loops and 3 plays stereo once. */
     audio_irq = (cmd[1] & 3) == 2;
+    audio_end = (cmd[9] & 0xc0) == 0x40 ? msf(cmd + 2) : 0;
+    audio_poll = g_cpu.frames;
     cmd[1] &= 3;
     cmd[1] = cmd[1] == 1 ? 4 : cmd[1] ? 3 : 0;
     break;
@@ -361,14 +373,22 @@ void cd_poll(void)
     ++fade_ticks;
     set_volume();
   }
-  /* Only poll at bus idle. Sub-Q shares the sector response buffer. */
-  if (audio_irq && phase == FREE) {
+  /* Only poll at bus idle. Sub-Q shares the sector response buffer. The
+   * command blocks for more than a frame, so wait for half of the time left
+   * before asking again. */
+  if (audio_irq && phase == FREE && (s32)(g_cpu.frames - audio_poll) >= 0) {
     static u8 q[10] = {0xdd, 10, 0, 0, 0, 0, 0, 0, 0, 0};
-    if (drive(q, 10, 10) && data[0] == 3) {
-      audio_irq = 0;
-      port[3] |= DONE;
-      update_irq();
+    u32 wait = 16;
+    if (drive(q, 10, 10)) {
+      u32 now = msf(data + 7);
+      if (data[0] == 3) {
+        audio_irq = 0;
+        port[3] |= DONE;
+        update_irq();
+      } else if (audio_end) /* 75 CD frames per 60 guest frames */
+        wait = audio_end > now + 20 ? (audio_end - now) * 2 / 5 : 8;
     }
+    audio_poll = g_cpu.frames + wait;
   }
   sample_poll();
 }

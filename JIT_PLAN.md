@@ -4,6 +4,23 @@ Written 2026-12-25 against commit 154c09c. All V810 figures come from
 pcfxemu, whose CPU timing is fitted to console measurements. Nothing here has
 been run on a real PC-FX yet.
 
+## Status
+
+Phases 1 to 5 are implemented (`make CPU_CORE=jit`). EMULATION.md describes the
+result and its speed. Still open:
+
+- Phase 0: the guest profiler patch is not in `tests/`. Lockstep compares two
+  builds offline, once per guest frame, instead of after every block.
+- Phase 1: Bugcatcher's split screen and the timer rate were not compared with
+  the reference emulator.
+- Phase 2: the average cost of an I/O write was not measured.
+- Phase 3: only Reflectron reached 3,000 lockstep frames. The interpreter build
+  got through 611 to 2,654 frames of the others in the time given.
+- Phase 4: Uwol runs at 75%, not 100%. It takes 117 timer interrupts per frame.
+  k was not measured. Keith Courage and Reflectron lose frames at scene changes.
+- Phase 6: nothing has run on a console, so `asm` stays the default. The old
+  `src/cpu/jitc` can no longer be selected but its files are still there.
+
 ## 1. Summary
 
 - We need a translator (JIT). The interpreter costs 21–45 V810 clocks per
