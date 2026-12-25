@@ -69,6 +69,12 @@ A frame that is done before the display gets to a split is shown at once.
 
 The guest may take the early interrupt only after the next VBlank of the 7up, which must not forget it
 (`LOW_RP_LATE` 2). Otherwise the raster clock stays behind, and the scroll of the status bar goes to the top of the picture.
+If the split is on one of the first lines of the picture, `RASTER_LEAD` lines before it is right after the VBlank, and starting
+a frame already takes that long. Every guest looked late then, and got the raster interrupt inside its VBlank handler. The
+prologue of Akumajou Dracula X waits for the VBlank flag in a copy of the VDC status that both write (`BBR5 $3A` to itself), so it
+stood still for up to half a minute, or for good. For these splits the warning looks again `RASTER_LEAD_TOP` lines before the
+split. Such loops of BBR and BBS now also count as wait loops (`idle.c`).
+
 A guest also takes some lines to write BXR and BYR byte by byte. The frame on display keeps its old values
 until the new ones are complete, see `update`.
 
@@ -218,7 +224,8 @@ a fifth of the time that the card takes, plus the time of the drive.
 - There is no title screen, and the CD player and backup RAM menu of the card are missing.
 - Errors of the drive end a call after 8 attempts. The card tries some of them for good.
 
-Valis, Asuka 120% Maxima, Fray and Sapphire have been tried, only their first stages.
+Valis, Asuka 120% Maxima, Fray and Sapphire have been tried, only their first stages. Akumajou Dracula X plays
+its opening, the prologue and stage 0.
 
 A command to the drive may take several seconds because of long seeks. If the
 SCSI bus is still busy after that, `src/io/cdrom.c` resets it. Valis

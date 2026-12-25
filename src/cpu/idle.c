@@ -21,7 +21,7 @@ static u8 *rd_ptr(u16 adr)
 }
 
 /* Cycles per iteration of the loop closed by the branch at pc, or 0 if it is
- * not a wait loop. *counter is set to the address of a 16-bit counter. */
+ * not a wait loop. BBR and BBS often branch to themselves until a handler changes the byte. *counter is set to the address of a 16-bit counter. */
 int idle_classify(u16 pc, u16 *counter)
 {
   u8 *end = rd_ptr(pc);
@@ -31,6 +31,11 @@ int idle_classify(u16 pc, u16 *counter)
   if(*end == 0x4C) {	/* JMP */
     if((pc & 0x1FFF) > 0x1FFD) return 0;
     len = pc - (end[1] | (end[2] << 8));
+  }
+  int bit = (*end & 0x0F) == 0x0F;	/* BBR and BBS */
+  if(bit) {
+    if((pc & 0x1FFF) > 0x1FFD) return 0;
+    len = -((s8)end[2] + 3);
   }
   if(len < 0 || len > 22 || (pc & 0x1FFF) < len) return 0;
   u8 *p = end - len;
@@ -104,7 +109,11 @@ int idle_classify(u16 pc, u16 *counter)
   }
   if(p != end || (early & wrote)) return 0;
 
-  switch(*end) {
+  if(bit) {
+    u16 adr = 0x2000 | end[1];
+    if(!rd_ptr(adr) || (*counter && (u16)(adr - *counter) < 2)) return 0;
+    cost += 8;
+  } else switch(*end) {
   case 0x80: case 0x4C: cost += 4; break;
   case 0x90: case 0xB0: cost += 4; break;
   case 0xD0: case 0xF0: case 0x10: case 0x30: case 0x50: case 0x70:

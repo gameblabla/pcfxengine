@@ -2630,7 +2630,7 @@ static int idle_loop(const Ins *i)
 #if NO_IDLE
   return 0;
 #endif
-  if(i->kind == BBR || i->kind == BBS || i->target < block_pc) return 0;
+  if(i->target < block_pc) return 0;
   for(const Ins *j = ins; j <= i; ++j)
     if(j->pc == i->target) {
       int cost = idle_classify(i->pc, &idle_counter);
