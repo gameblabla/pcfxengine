@@ -27,6 +27,15 @@ static u8 audio_irq;
 /* End of the audio in CD frames, 0 if unknown, and when to look for it. */
 static u32 audio_end, audio_poll;
 static u32 fade_ticks;
+/* Fast clocks that the access took, for the guest. See cd_io_r in ext2.S. */
+u32 cd_cycles;
+/* The V810 waits for the drive, which holds up the guest. On a PC Engine the
+ * guest runs on and sees VBlanks during any seek. Valis needs one: it starts a
+ * load with interrupts masked, and the System Card turns the VBlank interrupt
+ * off after the seek. The VBlank flagged before that has to be left over for
+ * the program that was loaded, or it hangs with a black screen. So let a guest
+ * frame pass, which delivers the VBlank that came in the meantime. */
+#define DRIVE_CYCLES 119665
 
 static void set_volume(void)
 {
@@ -75,6 +84,7 @@ static int read_disc(u32 n)
 {
   disc_lba = lba;
   disc_count = 0;
+  cd_cycles += DRIVE_CYCLES;
   if (!eris_cd_read_dma(lba, disc, n * 2048, 0x8000, DISC_SECTORS * 1024))
     return 0;
   disc_count = n;
@@ -151,8 +161,10 @@ static void execute(void)
   int n = 0;
   sectors = 0;
   /* A read also stops audio, and the disc may have been changed. */
-  if (cmd[0] != 3 && cmd[0] != 8)
+  if (cmd[0] != 3 && cmd[0] != 8) {
     disc_count = 0;
+    cd_cycles += DRIVE_CYCLES;
+  }
   switch (cmd[0]) {
   case 0:
     if (!drive(cmd, 6, 0) && !drive(cmd, 6, 0))
@@ -533,7 +545,6 @@ void ext1_reset(void)
  * hangs if a load takes no time.
  * Banks with translated code are not writable here: the store of the loop
  * itself drops the translations, then the next read gets on with the copy. */
-u32 cd_copy_cycles;
 static void copy_page(u32 pc, u32 y)
 {
   static const u8 loop[] = {
@@ -564,7 +575,7 @@ static void copy_page(u32 pc, u32 y)
   pos += 256;
   --zp[0xf9];
   ++zp[0xfb];
-  cd_copy_cycles = 256 * 38 + 16;
+  cd_cycles += (256 * 38 + 16) << (g_cpu.speed ? 0 : 2);
 }
 
 u8 ext1_io_r(u16 adr, u32 pc, u32 y)

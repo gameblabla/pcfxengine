@@ -89,7 +89,10 @@ drive takes about half a second to start, so a command fetches the whole
 request, up to 64 sectors, and that many ahead if it follows on from the
 last one. The byte loop of the System Card is recognized by its code and
 replaced a page at a time. It is still charged its time, since games run
-scripts in the VBlank during a load. The drive handles CD audio, TOC and
+scripts in the VBlank during a load. The V810 waits for the drive, so each
+access also takes the guest a frame, and it sees a VBlank like during a real
+seek. Without that Valis could hang with a black screen after START in the
+intro. The drive handles CD audio, TOC and
 sub-Q. Audio that ends with an interrupt keeps the drive busy until then.
 
 ADPCM RAM is a byte-exact 64 KiB circular buffer with independent

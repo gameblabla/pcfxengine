@@ -34,19 +34,17 @@ _cd_io_r:
 	mov	r29, r7			/* PC and Y of the interpreter */
 	mov	r24, r8
 	jal	_ext1_io_r
-	movhi	hi(_cd_copy_cycles), r0, r12
-	ld.w	lo(_cd_copy_cycles)[r12], r11
-	cmp	0, r11
-	be	1f
-	st.w	r0, lo(_cd_copy_cycles)[r12]
-	shl	r21, r11		/* as timer_charge does */
-	sub	r11, r20
 	br	1f
 _cd_io_w:
 	add	-4, sp
 	st.w	lp, 0[sp]
 	jal	_ext1_io_w
-1:	ld.w	0[sp], lp
+1:	/* Charge the time it took. */
+	movhi	hi(_cd_cycles), r0, r12
+	ld.w	lo(_cd_cycles)[r12], r11
+	st.w	r0, lo(_cd_cycles)[r12]
+	sub	r11, r20
+	ld.w	0[sp], lp
 	add	4, sp
 	mov	r10, r12
 	ld.b	LOW_CPU+0x11[r0], r11

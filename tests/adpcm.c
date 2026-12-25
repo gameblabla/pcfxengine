@@ -9,6 +9,7 @@ enum { IRQ_IRQ2 = 1, g_cd_mode = 1 };
 static struct {
   int irq_pend;
   u32 frames;
+  u8 speed;
 } g_cpu;
 static u32 reg, regs[96], cursor;
 static u16 kram[0x40000];
@@ -85,6 +86,33 @@ static void transfer(u16 start, int skip)
   ext1_io_w(13, 12);
   ext1_io_r(10, 0, 0);
   assert(ext1_io_r(10, 0, 0) == pattern(65536 + skip));
+}
+
+/* An access to the drive has to take the guest a frame (see DRIVE_CYCLES), data
+ * that is there already and the polls for the end of the audio none. */
+static void read_time(void)
+{
+  static const u8 read[6] = {8, 0, 0, 100, 2, 0};
+  for (int again = 0; again < 2; ++again) {
+    ext1_reset();
+    cd_cycles = 0;
+    ext1_io_w(0, 0);
+    for (int i = 0; i < 6; ++i) {
+      assert(!cd_cycles);
+      ext1_io_w(1, read[i]);
+      ext1_io_w(2, 128);
+      ext1_io_w(2, 0);
+    }
+    assert(phase == DATA && length == 4096);
+    assert(cd_cycles == (again ? 0 : 119665));
+  }
+  ext1_reset();
+  cd_cycles = 0;
+  audio_irq = 1;
+  audio_poll = g_cpu.frames;
+  cd_poll();
+  assert(audio_poll != g_cpu.frames && !cd_cycles);
+  audio_irq = 0;
 }
 
 static void event(int flags)
@@ -218,6 +246,7 @@ static void page_copy(void)
 
 int main(void)
 {
+  read_time();
   page_copy();
   transfer(0xfffc, 0);
   transfer(0xffff, 3);
