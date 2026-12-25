@@ -64,7 +64,7 @@ enum {
   MA_MUL8U, MA_MUL8S, MA_MUL16U, MA_DIV16S, MA_DIV16U, MA_SQRT, MA_SIN, MA_COS, MA_ATNI, PSG_BIOS, GRP_BIOS,
   EX_MEMOPEN, PSG_DRIVER, EX_COLORCMD, MA_MUL16S = 79, MA_DIV8U, RESET, CALLS,
   /* Not for games */
-  IRQ1 = CALLS, IRQ1_VSYNC, IRQ1_RCR, IRQ2, TIMER, CD_MORE, AD_MORE, BOOT_DISC, BOOT_LOADED,
+  IRQ1 = CALLS, IRQ1_VSYNC, IRQ1_RCR, IRQ2, TIMER, CD_MORE, AD_MORE, AD_WAIT, BOOT_DISC, BOOT_LOADED,
   BOOT_COLORS, BOOT_MAP, BOOT_PICTURE, BOOT_GO, TRAPS,
   PRINT = TRAPS	/* in bank 1 */
 };
@@ -791,7 +791,9 @@ static int read_piece(void)
 static void read_more(void)
 {
   while (LEFT > 0)
-    if (!read_piece()) {
+    if (cd_waiting())
+      LEFT = -1;	/* on to the next event */
+    else if (!read_piece()) {
       int banks = rd.page && Z(DH) >= 2 && Z(DH) < 0xFE, complete = !W(0x20F8);
       int error = status();
       if (banks) {
@@ -972,8 +974,10 @@ static u8 ad_status(void)
 /* n sectors from the disc, which are in the command already */
 static int disc_to_adpcm(void)
 {
+  cd_burst = 1;
   send(6);
   ad_set(11, 2);
+  cd_burst = 0;
   drive_time();
   ad_set(11, 0);
   return status();
@@ -2283,7 +2287,21 @@ void bios_trap(void)
     break;
   }
   case CD_CONTNTS: finished(contents()); break;
-  case AD_TRANS: finished(ad_trans()); break;
+  case AD_TRANS: {
+    int error = ad_trans();
+    if (!error && cd_early())
+      g_cpu.pc = TRAP(AD_WAIT);	/* the data is there, but too soon */
+    else
+      finished(error);
+    break;
+  }
+  case AD_WAIT:
+    if (cd_early()) {
+      g_cpu.pc = TRAP(AD_WAIT);
+      LEFT = -1;
+    } else
+      finished(0);
+    break;
   case AD_READ: ad_copy(0); break;
   case AD_WRITE: ad_copy(1); break;
   case AD_MORE: ad_more(); break;

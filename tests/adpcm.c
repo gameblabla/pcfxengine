@@ -9,9 +9,14 @@
 #include "../src/cdmem.h"
 #undef g_cd_mode
 #define g_cd_mode 1
+/* The setting of the menu, at a fixed address on the console */
+#define FXENG_LOW_H_
+#define LOW_CD_1X 0
+static u8 low[1];
+#define LOW8(a) low[a]
 enum { IRQ_IRQ2 = 1 };
 static struct {
-  int irq_pend;
+  int irq_pend, frame_left;
   u32 frames;
   u8 speed, y, s;
 } g_cpu;

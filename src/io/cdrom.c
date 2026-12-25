@@ -8,7 +8,7 @@
 
 /* The guest owns ACK. Keep REQ low while ACK is asserted, even if
  * the next byte is already available in the PC-FX read buffer. */
-enum { FREE = 0, COMMAND = 0x90, DATA = 0x88, STATUS = 0x98, MESSAGE = 0xb8 };
+enum { FREE = 0, WAIT = 1 /* for a sector, without REQ */, COMMAND = 0x90, DATA = 0x88, STATUS = 0x98, MESSAGE = 0xb8 };
 enum { DONE = 0x20, READY = 0x40 };
 static u8 port[16], cmd[12], phase, result, sense, used;
 static u32 lba, sectors, pos, length;
@@ -33,6 +33,22 @@ u32 cd_cycles;
  * the program that was loaded, or it hangs with a black screen. So let a guest
  * frame pass, which delivers the VBlank that came in the meantime. */
 #define DRIVE_CYCLES 119665
+
+/* The drive of the PC-FX always reads data at double speed. It has no command to change that. So the menu
+ * chooses when the guest gets a sector: as soon as it is there, or (LOW_CD_1X) at the pace of a PC Engine,
+ * 75 per second of guest time, for games that count on it. */
+#define SECTOR_CYCLES 95454
+#define SEEK_SECTORS 3	/* until the first one is there, as in Mednafen */
+static u32 due;	/* when the next sector arrives */
+u8 cd_burst;	/* do not wait, only count. The caller does, with cd_early. */
+
+/* Guest time in fast clocks, as of the last event */
+static u32 now(void) { return g_cpu.frames * DRIVE_CYCLES - g_cpu.frame_left; }
+
+int cd_waiting(void) { return phase == WAIT; }
+
+/* Would the drive of a PC Engine still be busy with the last sector? */
+int cd_early(void) { return LOW8(LOW_CD_1X) == 1 && (s32)(now() - (due - SECTOR_CYCLES)) < 0; }
 
 static void set_volume(void)
 {
@@ -109,6 +125,21 @@ static void read_chunk(void)
   u32 first = lba - disc_lba, n = disc_count - first;
   if (n > sectors)
     n = sectors;
+  if (LOW8(LOW_CD_1X) == 1) {
+    if (!cd_burst) {
+      s32 late = now() - due;
+      if (late < 0) {
+        phase = WAIT;
+        port[3] &= ~READY;
+        update_irq();
+        return;
+      }
+      if (late > SECTOR_CYCLES)
+        due = now();	/* the guest did not keep up */
+      n = 1;
+    }
+    due += n * SECTOR_CYCLES;
+  }
   lba += n;
   sectors -= n;
   reply(n * 2048);
@@ -187,6 +218,7 @@ static void execute(void)
     audio_irq = 0;
     lba = ((cmd[1] & 31) << 16) | (cmd[2] << 8) | cmd[3];
     sectors = cmd[4] ? cmd[4] : 256;
+    due = now() + SEEK_SECTORS * SECTOR_CYCLES;
     return read_chunk();
   case 0xde:
     cmd[1] &= 3;
@@ -470,6 +502,10 @@ static void sample_poll(void)
 
 void cd_poll(void)
 {
+  if (phase == WAIT) {
+    read_chunk();
+    sample_dma();
+  }
   if ((port[15] & 8) && fade_ticks < 859) {
     ++fade_ticks;
     set_volume();
@@ -756,6 +792,8 @@ u8 ext1_io_r(u16 adr, u32 pc, s32 left)
   u8 value;
   switch (adr & 15) {
   case 0:
+    if (phase == WAIT)
+      return DATA;
     return phase | (phase && !(port[2] & 128) ? 0x40 : 0);
   case 1:
     return phase == DATA      ? source[pos]
@@ -908,7 +946,7 @@ void cd_take(u32 n)
 /* Take the status and message. Returns the sense code of an error or 0. */
 int cd_end(void)
 {
-  if (phase == DATA) {
+  if (phase == DATA || phase == WAIT) {
     sectors = 0;
     finish(0);
   }
