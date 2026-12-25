@@ -551,7 +551,7 @@ extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt
   rt_rti(void), rt_plp(void), rt_ldiy(void),
   rt_ldind(void), rt_stiy(void), rt_stind(void), rt_tam1(void),
   rt_pull(void), rt_ld_io(void), rt_ldy(void), rt_ldwy(void), rt_sty(void), rt_jmpw(void),
-  rt_diff(void), rt_diffx(void);
+  rt_diff(void), rt_diffx(void), rt_lz(void), rt_lz_copy(void);
 extern void vdc_w_sel(void), vdc_w_lo(void), vdc_w_hi(void), vdc_w_pair(void), vdc_w_both(void);
 extern void vce_w_ctrl(void), vce_w_alo(void), vce_w_ahi(void), vce_w_dlo(void), vce_w_dhi(void);
 
@@ -2303,6 +2303,64 @@ static int loop_calls(const Ins *i)
   return 0;
 }
 
+/* ---- decompressor ---- */
+
+/* Valis unpacks its pictures to VRAM a byte at a time, through five subroutines
+ * and a pointer to the one that writes. This is all of it from the main loop
+ * on. Copies of it run at several addresses. rt_lz does the work. */
+#if PCE_CD_MEMORY && JIT_EXIT_FLAGS && !NO_LZ
+#define LZ_COPY 0x35	/* start of the loop that repeats earlier output */
+#define LZ_BYTE 0xB8	/* a variable between the code */
+static const u8 lz_code[] = {
+  0xAD, 0xD6, 0x2A, 0x1A, 0x29, 0x07, 0x8D, 0xD6, 0x2A, 0xD0, 0x05, 0x44, 0x50, 0x8D, 0xD7, 0x2A,
+  0x44, 0x4B, 0x4E, 0xD7, 0x2A, 0x90, 0x0A, 0x44, 0x70, 0x44, 0x4B, 0xF0, 0x36, 0x44, 0x5A, 0x80,
+  0xDF, 0x85, 0xD8, 0x44, 0x38, 0xAA, 0x4A, 0x4A, 0x4A, 0x4A, 0x09, 0x40, 0x85, 0xD9, 0x8A, 0x29,
+  0x0F, 0x1A, 0x1A, 0x1A, 0xA8, 0xB2, 0xD8, 0xE6, 0xD8, 0xD0, 0x0B, 0xAA, 0xA5, 0xD9, 0x1A, 0x29,
+  0x0F, 0x09, 0x40, 0x85, 0xD9, 0x8A, 0x44, 0x41, 0x44, 0x1C, 0xF0, 0x07, 0x44, 0x2B, 0x88, 0xD0,
+  0xE4, 0x80, 0xAD, 0x9C, 0x72, 0x22, 0x68, 0x53, 0x40, 0x68, 0x53, 0x20, 0x60, 0xB2, 0xD0, 0xE6,
+  0xD0, 0xD0, 0x02, 0xE6, 0xD1, 0x60, 0xAA, 0xA5, 0xD4, 0x3A, 0x85, 0xD4, 0x1A, 0xD0, 0x02, 0xC6,
+  0xD5, 0xA5, 0xD4, 0x05, 0xD5, 0x22, 0xE0, 0x00, 0x60, 0x92, 0x9A, 0xE6, 0x9A, 0xD0, 0x09, 0xA5,
+  0x9B, 0x1A, 0x29, 0x0F, 0x09, 0x40, 0x85, 0x9B, 0x60, 0xA2, 0x65, 0xDA, 0xA2, 0x0A, 0xDA, 0x6C,
+  0xD6, 0x20, 0x92, 0xD2, 0xE6, 0xD2, 0xD0, 0x02, 0xE6, 0xD3, 0x48, 0xA5, 0xD2, 0xD0, 0x17, 0xA5,
+  0xD3, 0xC9, 0xA0, 0xD0, 0x11, 0xA9, 0x80, 0x85, 0xD3, 0xEE, 0xDA, 0x2A, 0x5A, 0xAC, 0xDA, 0x2A,
+  0xB9, 0x01, 0x24, 0x53, 0x10, 0x7A, 0x68, 0x60, 0xFF, 0xA2, 0x01, 0x8E, 0x72, 0x22, 0xAE, 0xD8,
+  0x2A, 0xF0, 0x2B, 0xDA, 0xAA, 0x78, 0x03, 0x00, 0xAD, 0x44, 0x24, 0x8D, 0x02, 0x00, 0xAD, 0x45,
+  0x24, 0x8D, 0x03, 0x00, 0x03, 0x02, 0xAD, 0x3B, 0x65, 0x8D, 0x02, 0x00, 0x8A, 0x8D, 0x03, 0x00,
+  0x58, 0xFA, 0xEE, 0x44, 0x24, 0xD0, 0x03, 0xEE, 0x45, 0x24, 0x9C, 0xD8, 0x2A, 0x60, 0x8D, 0x3B,
+  0x65, 0xCE, 0xD8, 0x2A, 0x60,
+};
+
+/* Is this one of its two loops? Returns 1 for the main loop, 2 for the other. */
+static int lz_at(u16 pc)
+{
+  int ofs = pc & 0x1FFF, op = block_code[ofs], copy = op == lz_code[LZ_COPY];
+  if((!copy && op != lz_code[0]) || !block_ram || io_pages != 1) return 0;
+  if(copy) ofs -= LZ_COPY;
+  if(ofs < 0 || ofs + sizeof(lz_code) > 0x2000) return 0;
+  const u8 *b = block_code + ofs;
+  u16 start = (pc & 0xE000) + ofs, ret = start + 0x87, var = start + LZ_BYTE;
+  for(int i = 0; i < (int)sizeof(lz_code); ++i) {
+    int want = lz_code[i];
+    switch(i) {
+    case LZ_BYTE: continue;
+    case 0x8A: want = ret >> 8; break;
+    case 0x8D: want = ret & 0xFF; break;
+    case 0xD7: case 0xEF: want = var & 0xFF; break;
+    case 0xD8: case 0xF0: want = var >> 8; break;
+    }
+    if(b[i] != want || patched(ofs + i)) return 0;
+  }
+  /* A change to any of it has to drop the block. */
+  for(int i = ofs; i < ofs + (int)sizeof(lz_code); ++i)
+    if(i != ofs + LZ_BYTE) code_map[block_bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
+  return copy + 1;
+}
+#else
+static int lz_at(u16 pc) { return 0; }
+#endif
+
+static int lz;	/* what lz_at says about the block */
+
 static void emit_block(int n, int end)
 {
   Ins *last = &ins[n - 1];
@@ -2316,6 +2374,12 @@ static void emit_block(int n, int end)
     idle = idle_loop(last);
   } else if(last->kind == BRA || (last->kind == JMP && last->arg <= last->pc)) idle = idle_loop(last);
 
+  if(lz) {
+    /* The block is entered here. rt_lz returns behind the next 8 bytes. */
+    jump(JAL, lz == 2 ? rt_lz_copy : rt_lz);
+    put16(lz == 2 ? block_pc - 0x35 : block_pc);
+    put16(0);
+  }
   jump(JAL, rt_bail);
   put16(block_pc);
   put16(block_cost);
@@ -2554,7 +2618,9 @@ static u32 translate(u16 pc, u32 tab)
   }
   out = cache_pos;
   if(fixed_bank == -1 && !IS_RAM(g_mprmap_val[7])) fixed_bank = g_mprmap_val[7];
-  *e = (out + 4 - jit_cache) / 4;	/* after the call to rt_bail */
+  lz = lz_at(pc);
+  const int entry = lz ? 0 : 4;	/* after the call to rt_bail */
+  *e = (out + entry - jit_cache) / 4;
   emit_block(n, end);
   if(copies_to_vdc(n)) {
     u32 size = (u32)out - (u32)cache_pos;
@@ -2562,7 +2628,7 @@ static u32 translate(u16 pc, u32 tab)
     if(at != (u32)cache_pos && at + size < (u32)jit_cache + JIT_CACHE_SIZE) {
       out = cache_pos = (u16*)at;
       start = at;
-      *e = (out + 4 - jit_cache) / 4;
+      *e = (out + entry - jit_cache) / 4;
       emit_block(n, end);
     }
   }
@@ -2590,7 +2656,7 @@ static u32 translate(u16 pc, u32 tab)
     cache_old = 0;
   }
   clear_icache_at(start);
-  return (u32)block_host;
+  return (u32)(jit_cache + *e * 4);
 }
 
 /* ---- wait loops with calls ---- */

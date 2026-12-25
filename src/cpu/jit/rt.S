@@ -779,6 +779,275 @@ _rt_jmpi:
 	or	r10, r29
 	jr	_rt_dispatch
 
+#if PCE_CD_MEMORY
+/* The decompressor of Valis, see lz_at in jit.c. It calls five subroutines for
+ * every byte. This runs whole steps of it as long as they end before the next
+ * event, with the cycles they take, and leaves everything else to the
+ * translated code: the last byte, stores that hit translated code, and other
+ * places to write to than VRAM. Data: guest address of the main loop. The
+ * block's own header follows, which is skipped.
+ *
+ * _rt_lz is for the main loop, _rt_lz_copy for the one that repeats earlier
+ * output.
+ *	r6 window, less its guest address	r7 its code map or 0, as LOW_JCODE
+ *	r8 host address of the byte that waits for its pair, r17 its value
+ *	r16 not 0 if there is one		r15 VRAM address
+ *	r9 read and r12 write position in the window at $4000-$4FFF
+ *	r14 source	r13 bytes left		r18 the byte	r30 it is a literal
+ *	r19 bit 0: wrote something, bit 1: entered at _rt_lz_copy */
+#define LZ_VRAM		0x2444
+#define LZ_COUNT	0x2AD6
+#define LZ_BITS		0x2AD7
+#define LZ_HALF		0x2AD8
+#define LZ_BUSY		0x2272
+#define LZ_WRITER	0x20D6
+#define LZ_COPY		0x35	/* from the main loop to the other */
+
+	/* May the window be written at r12? */
+	.macro	LZ_CHECK no
+	cmp	0, r7
+	be	99f
+	mov	r12, r10
+	sar	3, r10
+	add	r7, r10
+	ld.b	0[r10], r10
+	andi	7, r12, r11
+	shr	r11, r10
+	andi	1, r10, r0
+	bne	\no
+99:
+	.endm
+	/* Advance the source. */
+	.macro	LZ_NEXT
+	add	1, r14
+	andi	0xFF, r14, r0
+	bne	99f
+	add	-4, ERG_LEFT
+99:
+	.endm
+
+	.global	_rt_lz, _rt_lz_copy
+	.balign	4
+_rt_lz_copy:
+	mov	2, r19
+	br	1f
+_rt_lz:
+	mov	0, r19
+1:	andi	PFLG_I, ERG_P, r0	/* the CLI would take effect */
+	bne	lz_not
+	ld.h	0[lp], r8
+	ld.h	LZ_WRITER[r0], r10
+	addi	0xB9, r8, r8
+	cmp	r8, r10
+	bne	lz_not
+	ld.w	LOW_JRD+8[r0], r6
+	ld.w	LOW_JWR+8[r0], r10
+	andi	1, r6, r0
+	bne	lz_not
+	mov	0, r7
+	cmp	r6, r10
+	be	1f
+	ld.w	LOW_JCODE+8[r0], r7
+	cmp	0, r7
+	be	lz_not
+1:	add	-1, r8
+	mov	r8, r10
+	sar	11, r10
+	ld.w	LOW_JCODE[r10], r1
+	cmp	0, r1
+	be	lz_not
+	mov	r8, r11
+	sar	3, r11
+	add	r11, r1
+	ld.b	0[r1], r1
+	andi	7, r8, r11
+	shr	r11, r1
+	andi	1, r1, r0
+	bne	lz_not
+	ld.w	LOW_JRD[r10], r10
+	add	r10, r8
+	movea	0x4000, r0, r11
+	ld.h	0x209A[r0], r12
+	andi	0xF000, r12, r10
+	cmp	r11, r10
+	bne	lz_not
+	ld.h	0x20D8[r0], r9
+	ld.h	0x20D4[r0], r13
+	andi	0xFFFF, r13, r13
+	ld.h	0x20D0[r0], r14
+	ld.h	LZ_VRAM[r0], r15
+	ld.b	LZ_HALF[r0], r16
+	ld.b	0[r8], r17
+	andi	0xFF, r17, r17
+	cmp	0, r19
+	be	lz_token
+	andi	0xF000, r9, r10
+	cmp	r11, r10
+	be	lz_copy
+lz_not:	add	12, lp
+	jmp	[lp]
+
+lz_token:
+	cmp	1, r13
+	bnh	lz_token_end
+	addi	-336, ERG_LEFT, r0	/* the most that a literal takes */
+	ble	lz_token_end
+	LZ_CHECK lz_token_end
+	andi	0x1FFF, r14, r10
+	addi	-0x1FFD, r10, r0
+	bge	lz_token_end
+	mov	r14, r10
+	sar	11, r10
+	ld.w	LOW_JRD[r10], r11
+	andi	1, r11, r0
+	bne	lz_token_end
+	add	r14, r11
+	ld.b	LZ_BITS[r0], r1
+	ld.b	LZ_COUNT[r0], r10
+	add	1, r10
+	andi	7, r10, r10
+	st.b	r10, LZ_COUNT[r0]
+	bne	1f
+	ld.b	0[r11], r1
+	add	1, r11
+	addi	-35, ERG_LEFT, ERG_LEFT
+	LZ_NEXT
+1:	andi	0xFF, r1, r1
+	shr	1, r1
+	st.b	r1, LZ_BITS[r0]
+	bnc	1f
+	ld.b	0[r11], r18
+	addi	-151, ERG_LEFT, ERG_LEFT
+	LZ_NEXT
+	mov	1, r30
+	br	lz_put
+1:	ld.b	0[r11], r9
+	ld.b	1[r11], ERG_X
+	andi	0xFF, r9, r9
+	andi	0xFF, ERG_X, ERG_X
+	addi	-125, ERG_LEFT, ERG_LEFT
+	LZ_NEXT
+	LZ_NEXT
+	andi	0xF0, ERG_X, r10
+	shl	4, r10
+	or	r10, r9
+	movea	0x4000, r9, r9
+	andi	0x0F, ERG_X, ERG_Y
+	add	3, ERG_Y
+	mov	ERG_Y, ERG_A
+	andi	8, ERG_X, r22
+	shr	3, r22
+	andi	2, r19, r19
+
+lz_copy:
+	cmp	1, r13
+	bnh	lz_copy_end
+	addi	-271, ERG_LEFT, r0	/* the most that a byte takes */
+	ble	lz_copy_end
+	LZ_CHECK lz_copy_end
+	mov	r6, r10
+	add	r9, r10
+	ld.b	0[r10], r18
+	addi	-111, ERG_LEFT, ERG_LEFT
+	mov	0, r30
+	add	1, r9
+	andi	0xFF, r9, r0
+	bne	lz_put
+	add	-16, ERG_LEFT
+	andi	0xFFF, r9, r9
+	movea	0x4000, r9, r9
+
+lz_put:	/* the byte in r18 */
+	andi	0xFF, r18, r18
+	mov	1, r10
+	st.b	r10, LZ_BUSY[r0]
+	cmp	0, r16
+	bne	1f
+	mov	r18, r17
+	st.b	r17, 0[r8]
+	mov	-1, r16
+	addi	-59, ERG_LEFT, ERG_LEFT
+	br	2f
+1:	st.b	r0, LOW_VDC+1[r0]	/* first, for the 7up handler */
+	out.h	r0, 0x400[r0]
+	st.h	r15, LOW_VDC+4[r0]
+	out.h	r15, 0x404[r0]
+	mov	2, r10
+	st.b	r10, LOW_VDC+1[r0]
+	out.h	r10, 0x400[r0]
+	mov	r18, r10
+	shl	8, r10
+	or	r17, r10
+	st.h	r10, LOW_VDC+8[r0]
+	out.h	r10, 0x404[r0]
+	ld.h	LOW_VDC+2[r0], r10
+	add	r15, r10
+	st.h	r10, LOW_VDC+4[r0]
+	mov	0, r16
+	addi	-121, ERG_LEFT, ERG_LEFT
+	add	1, r15
+	andi	0xFF, r15, r0
+	bne	2f
+	add	-5, ERG_LEFT
+2:	andi	0xFF, r13, r0
+	bne	1f
+	add	-4, ERG_LEFT
+1:	add	-1, r13
+	mov	r6, r10
+	add	r12, r10
+	st.b	r18, 0[r10]
+	mov	r18, ERG_A
+	add	1, r12
+	andi	0xFF, r12, r0
+	bne	1f
+	add	-12, ERG_LEFT
+	andi	0xFFF, r12, r12
+	movea	0x4000, r12, r12
+	mov	r12, ERG_A
+	shr	8, ERG_A
+1:	ori	1, r19, r19
+	cmp	0, r30
+	bne	1f
+	add	-1, ERG_Y
+	andi	0xFF, ERG_Y, ERG_Y
+	bne	lz_copy
+	add	-2, ERG_LEFT
+	mov	0, r23
+	jr	lz_token
+1:	andi	0xFF, r12, r23
+	bne	1f
+	mov	ERG_A, r23
+1:	jr	lz_token
+
+lz_token_end:
+	mov	0, r11
+	br	1f
+lz_copy_end:
+	mov	ERG_Y, r23
+	mov	2, r11
+1:	st.h	r12, 0x209A[r0]
+	st.h	r9, 0x20D8[r0]
+	st.h	r13, 0x20D4[r0]
+	st.h	r14, 0x20D0[r0]
+	st.h	r15, LZ_VRAM[r0]
+	st.b	r16, LZ_HALF[r0]
+	andi	1, r19, r0
+	be	1f
+	mov	r13, ERG_X
+	shr	8, ERG_X
+	or	r13, ERG_X
+	andi	0xFF, ERG_X, ERG_X
+	mov	1, r22
+1:	andi	2, r19, r19
+	cmp	r11, r19
+	be	lz_not
+	ld.h	0[lp], r29
+	cmp	0, r11
+	be	1f
+	addi	LZ_COPY, r29, r29
+1:	jr	_rt_jmpw
+#endif
+
 /* ---- interpreter side ---- */
 
 /* End of an instruction that jumped: also count and translate. */

@@ -288,6 +288,11 @@ the reasoning behind the design. What was built differs in a few points:
 - `SEC / LDA (p),Y / SBC (p+4),Y / STA / LDA (p+2),Y / SBC (p+6),Y`, the heart of
   multiplications with tables of squares, is one call (`_rt_diff`). Blocks that
   get too long end before such a group instead of inside it.
+- The decompressor that Valis uses for its pictures calls five subroutines per byte.
+  `lz_at` recognizes its code, wherever it was loaded, and `rt_lz` does whole steps of
+  it that end before the next event, with the cycles they take on the PC Engine. The
+  translated code does the rest. `-DNO_LZ` turns this off, as does the test mode
+  without `DET_LOOSE=1`.
 - A write to VDC port 2 and one to port 3 soon after become one call.
 - A short subroutine in the same bank becomes part of the block that calls it,
   if it is straight code but for branches forward and leaves the stack alone.
@@ -355,6 +360,7 @@ instruction there also looks for translated code.
 | `tests/border.py` | The border and the area behind a small picture have their own colors |
 | `tests/palette.py` | Block transfers of colors give the same palette as a model |
 | `tests/waitloop.py` | Skipping wait loops with subroutine calls leaves the same state as running them |
+| `tests/unpack.py` | The native decompressor for Valis leaves the same state as the guest code, on random data with interrupts in between |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump, with `v810-objdump` |
 
