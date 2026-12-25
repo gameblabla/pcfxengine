@@ -40,6 +40,9 @@ void mem_backup_enable(int enabled)
 void mem_init(void)
 {
   memset32((void*)LOW_BASE, 0, LOW_END-LOW_BASE);
+#if PCE_CD_MEMORY == 2
+  arcade_init();
+#endif
   mem_reset();
 }
 
@@ -56,8 +59,8 @@ void mem_reset(void)
 
   /* setup the hw mapping */
   for(i = 0; i < 0x100; i++) {
-    /* The System Card ends at $40, that of bios.c after two banks. */
-    if(g_cd_mode && (i >= 0x40 || (i >= 2 && g_romsize == 0x4000)) && i < 0xF8) {
+    /* The System Card ends at $40, that of bios.c after two or four banks. */
+    if(g_cd_mode && (i >= 0x40 || i * 0x2000 >= g_romsize) && i < 0xF8) {
       ptr = unmapped;
     }else if(i < 0xF8) {
       ptr = g_cpurom + ((i * 0x2000) % g_romsize);
@@ -75,6 +78,11 @@ void mem_reset(void)
     for(i = 0x68; i < 0x88; ++i)
       g_hw_write[i] = g_hwmap[i] = cd_ram + (i - 0x68) * 0x2000;
   }
+#if PCE_CD_MEMORY == 2
+  /* No memory: memintf.S passes these on to io/arcade.c. */
+  if(g_cd_mode) for(i = 0x40; i < 0x44; ++i) g_hw_write[i] = g_hwmap[i] = NULL;
+  arcade_reset();
+#endif
 #endif
 
   if(g_cd_mode) {
@@ -111,47 +119,3 @@ void mem_reset(void)
   mem_setmpr(6, 0x04);
   mem_setmpr(7, 0x00);
 }
-
-#if PCE_CD_MEMORY == 2
-/* Reserve the first 16 KiB for the KING debug plane. The first
- * 1040 KiB of Arcade memory lives in main RAM, the rest in KRAM.
- * KING takes word addresses with page select in bit 31. */
-#define ARCADE_MAIN_SIZE (0x100000 + 0x4000)
-static u8 arcade_main[ARCADE_MAIN_SIZE];
-
-static u32 arcade_word(u32 offset)
-{
-  return ((offset & 0x80000) << 12) | ((offset & 0x7FFFF) >> 1);
-}
-
-u8 arcade_ram_read(u32 offset)
-{
-  offset &= 0x1FFFFF;
-  if(offset < ARCADE_MAIN_SIZE)
-    return arcade_main[offset];
-
-  int state = irq_disable();
-  king_set_kram_read(arcade_word(offset), 0);
-  u16 word = king_kram_read();
-  irq_restore(state);
-  return word >> ((offset & 1) * 8);
-}
-
-void arcade_ram_write(u32 offset, u8 value)
-{
-  offset &= 0x1FFFFF;
-  if(offset < ARCADE_MAIN_SIZE) {
-    arcade_main[offset] = value;
-    return;
-  }
-
-  int state = irq_disable();
-  u32 addr = arcade_word(offset);
-  unsigned shift = (offset & 1) * 8;
-  king_set_kram_read(addr, 0);
-  u16 word = king_kram_read();
-  king_set_kram_write(addr, 0);
-  king_kram_write((word & ~(0xFF << shift)) | (value << shift));
-  irq_restore(state);
-}
-#endif

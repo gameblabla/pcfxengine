@@ -325,7 +325,7 @@ void ui_boot(void)
         ink = g_cd_mode ? 3 : 1;
         if(g_tmprom_size) printstr("HuCard", 8, 86, 1);
         ink = g_cd_mode ? 1 : 3;
-        printstr("CD-ROM2 / Super CD", 8, 112, 1);
+        printstr(PCE_CD_MEMORY == 2 ? "Arcade CD-ROM2" : "CD-ROM2 / Super CD", 8, 112, 1);
         ink = 2;
         printstr(">", 5, g_cd_mode ? 112 : 86, 1);
         ink = 1;

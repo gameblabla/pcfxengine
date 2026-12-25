@@ -507,6 +507,10 @@ _rt_tam1:
 	shl	2, r13
 	movhi	hi(_g_hwmap), r13, r10
 	ld.w	lo(_g_hwmap)[r10], r10
+#if PCE_CD_MEMORY == 2
+	cmp	0, r10
+	be	rt_tam_slow		/* ports of the Arcade Card */
+#endif
 	movhi	hi(_g_hw_write), r13, r11
 	ld.w	lo(_g_hw_write)[r11], r11
 	movhi	hi(_bank_protected), ERG_A, r14

@@ -438,8 +438,13 @@ _rt_ld_io:
 	st.w	lp, 0[sp]
 	st.w	r13, 4[sp]	/* see vdc_w_both */
 	add	-1, r10
+#if PCE_CD_MEMORY == 2
+	andi	0xFFFF, r10, r6
+	jal	_mem_r8			/* may be the Arcade Card */
+#else
 	andi	0x1FFF, r10, r10
 	jal	_mem_r8_io
+#endif
 	ld.w	4[sp], r13
 	ld.w	0[sp], lp
 	add	8, sp

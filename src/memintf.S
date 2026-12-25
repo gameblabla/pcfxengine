@@ -41,13 +41,20 @@ _mem_r8_raw:
 	andi	0xFFFF, r6, r6
 #endif
 	andi	0x1FFF, r6, r10
+#if PCE_CD_MEMORY == 2
+	mov	r6, r1
+#endif
 	shr	11, r6
 	/* r6 is automatically aligned by the CPU */
 	/* r6 is the segment offset, r10 is the address */
 	movhi	hi(_g_mprmap), r6, r6
 	ld.w	lo(_g_mprmap)[r6], r6
 	cmp	0, r6 /* If pointer is NULL, it's I/O */
+#if PCE_CD_MEMORY == 2
+	be	mem_r8_null
+#else
 	be	_mem_r8_io
+#endif
 
 	add	r10, r6
 	ld.b	0[r6], r10
@@ -74,6 +81,29 @@ _mem_r8_hw_raw:
 	andi	0xFF, r10, r10
 #endif
 	jmp	[lp]
+
+#if PCE_CD_MEMORY == 2
+/* I/O, or banks $40-$43, which are the data ports of the Arcade Card */
+mem_r8_null:
+	shr	13, r1
+	ld.b	LOW_MPRVAL[r1], r1
+	addi	-0x40, r1, r1		/* bank FF is negative */
+	cmp	4, r1
+	bnl	_mem_r8_io
+	shl	4, r1
+	mov	r1, r6
+	jr	_arcade_io_r
+mem_w8_null_io:
+	mov	r11, r1
+	shr	13, r1
+	ld.b	LOW_MPRVAL[r1], r1
+	addi	-0x40, r1, r1
+	cmp	4, r1
+	bnl	_mem_w8_io
+	shl	4, r1
+	mov	r1, r6
+	jr	_arcade_io_w
+#endif
 
 /* I/O (Segment FF) */
 /* Needs r10 to contain the segment offset */
@@ -161,7 +191,11 @@ _mem_w8_null:
 	movhi	hi(_g_mprmap), r6, r6
 	ld.w	lo(_g_mprmap)[r6], r6
 	cmp	0, r6
+#if PCE_CD_MEMORY == 2
+	be	mem_w8_null_io
+#else
 	be	_mem_w8_io
+#endif
 #if PCE_CD_MEMORY
 	/* Many programs keep variables next to their code. A store that hits
 	 * no translated byte is just a store. Only CD RAM is ever protected. */

@@ -902,7 +902,22 @@
 	mov	ERG_PARAM, r7 ;\
 	jal	_vdc_io_w
 
+/* The Arcade Card does whole transfers (io/arcade.c). */
+#if PCE_CD_MEMORY == 2
+#define ARCADE_BLOCK(KIND) \
+	ld.w	ESTK_BLKSRC[sp], r6 ;\
+	ld.w	ESTK_BLKDST[sp], r7 ;\
+	ld.w	ESTK_BLKLEN[sp], r8 ;\
+	mov	KIND, r9 ;\
+	jal	arcade_block_kick ;\
+	cmp	0, r10 ;\
+	bne	9f ;
+#else
+#define ARCADE_BLOCK(KIND)
+#endif
+
 #define OP_TAI \
+	ARCADE_BLOCK(3) \
 	mov	r0, ERG_PARAM ;\
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	add	ERG_PARAM, r6 ;\
@@ -918,7 +933,8 @@
 	ld.w	ESTK_BLKLEN[sp], r6 ;\
 	add	-1, r6 ;\
 	st.h	r6, ESTK_BLKLEN[sp] ;\
-	bne	1b
+	bne	1b ;\
+9:
 #define OP_TDD \
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	addi	-1, r6, r10 ;\
@@ -942,6 +958,7 @@
 	jal	_vdc_try_tia ;\
 	cmp	0, r10 ;\
 	bne	9f ;\
+	ARCADE_BLOCK(0) \
 	mov	r0, ERG_PARAM ;\
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	addi	1, r6, r10 ;\
@@ -966,6 +983,7 @@
 	jal	_mem_try_tii ;\
 	cmp	0, r10 ;\
 	bne	9f ;\
+	ARCADE_BLOCK(1) \
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	addi	1, r6, r10 ;\
 	andi	0xFFFF, r10, r10 ;\
@@ -983,6 +1001,7 @@
 	bne	1b ;\
 9:
 #define OP_TIN \
+	ARCADE_BLOCK(2) \
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	addi	1, r6, r10 ;\
 	andi	0xFFFF, r10, r10 ;\
@@ -994,7 +1013,8 @@
 	ld.w	ESTK_BLKLEN[sp], r6 ;\
 	add	-1, r6 ;\
 	st.h	r6, ESTK_BLKLEN[sp] ;\
-	bne	1b
+	bne	1b ;\
+9:
 
 #define OP_BRK \
 	st.b	r0, LOW_IRQ_STEP[r0]	/* it sets I at once */ ;\

@@ -2,13 +2,13 @@ DEBUG = 0
 
 # jit = assembly interpreter plus translator, asm = interpreter only
 CPU_CORE       = jit
-# 0 = HuCard, 1 = Super CD RAM, 2 = Super CD RAM plus Arcade backing
+# 0 = HuCard, 1 = Super CD-ROM2, 2 = that and the Arcade Card
 CD_MEMORY     ?= 1
 HUCARD        ?= $(wildcard src/rom/shanghai.pce)
 # hle = native CD BIOS (src/bios), which needs no System Card. If there is one, it
 # still does what the former lacks. card = run the card's own code.
 BIOS          ?= $(if $(filter c,$(CPU_CORE)),card,hle)
-ifeq ($(CD_MEMORY)$(BIOS),1hle)
+ifneq ($(filter 1hle 2hle,$(CD_MEMORY)$(BIOS)),)
 ifeq ($(CPU_CORE),c)
 $(error BIOS=hle requires CPU_CORE=asm or jit)
 endif
@@ -22,14 +22,15 @@ ifneq ($(HUCARD),)
 ASFLAGS += -DHUCARD='"$(HUCARD)"'
 endif
 ifneq ($(SYSCARD),)
-ifneq ($(CD_MEMORY),1)
-$(error System Card requires CD_MEMORY=1 for the KING transfer buffers)
+ifeq ($(filter 1hle 1card 2hle,$(CD_MEMORY)$(BIOS)),)
+$(error System Card requires CD_MEMORY=1, or 2 with BIOS=hle)
 endif
 ASFLAGS += -DSYSCARD='"$(SYSCARD)"'
 else ifeq ($(HUCARD)$(filter hle,$(BIOS)),)
 $(error Provide a HuCard or a System Card)
 endif
 CFLAGS        += -DPCE_CD_MEMORY=$(CD_MEMORY)
+ASFLAGS       += -DPCE_CD_MEMORY=$(CD_MEMORY)
 
 # us = TurboGrafx-16. Most US HuCards refuse to run on a Japanese console.
 REGION        ?= jp
@@ -50,7 +51,7 @@ OBJECTS        = src/main.o src/emu.o src/det.o \
 		src/rom/hes.o src/rom/rom.o src/rom/tmprom.o \
 		src/cpu/cpu.o src/cpu/idle.o \
 		src/bios/bios.o src/bios/trap.o \
-		src/io/cdrom.o src/io/ext2.o \
+		src/io/cdrom.o src/io/arcade.o src/io/ext2.o \
 			src/io/intctrl.o src/io/ioprt.o \
 			src/io/psg.o src/io/tmr.o \
 			src/io/vce.o src/io/backdrop.o src/io/vdc.o src/io/vdcline.o \
@@ -65,7 +66,7 @@ OBJECTS       += src/cpu/$(CPU_CORE)/core.o
 else ifeq ($(CPU_CORE),jit)
 # The assembly interpreter plus a translator
 CFLAGS        += -DCPUCORE_ASM=1 -DJIT=1
-ASFLAGS       += -DJIT=1 -DPCE_CD_MEMORY=$(CD_MEMORY)
+ASFLAGS       += -DJIT=1
 OBJECTS       += src/cpu/asm/core.o src/cpu/jit/jit.o
 endif
 
@@ -129,7 +130,7 @@ src/cpu/asm/core.o: src/cpu/asm/ops.inc.S src/cpu/asm/prims.inc.S src/cpu/jit/rt
 src/cpu/jit/jit.o: CFLAGS += -O2
 src/cpu/jit/jit.o: src/cpu/jit/jit.h
 src/rom/tmprom.o: .FORCE
-src/mem.o: src/cdmem.h .FORCE
+src/mem.o src/io/arcade.o: src/cdmem.h .FORCE
 src/io/cdrom.o: src/io/adpcm.h src/bios/bios.h
 src/bios/bios.o: src/bios/bios.h src/low.h .FORCE
 src/cpu/c/core.o: src/cpu/c/core.c src/cpu/c/ops.inc.c src/cpu/c/prims.inc.c

@@ -5,9 +5,11 @@
  * (bank, logical page) that holds translated code. Running out of either
  * drops all translations. */
 #if PCE_CD_MEMORY == 2 && !defined(JIT_CACHE_SIZE)
-/* The Arcade Card probe leaves little room. */
-#define JIT_CACHE_SIZE 0xE000
-#define JIT_TABLES 4
+/* The Arcade Card leaves less room. */
+#define JIT_CACHE_SIZE 0x20000
+#ifndef JIT_TABLES
+#define JIT_TABLES 11	/* the oldest is used again, see reuse_table */
+#endif
 #endif
 #ifndef JIT_CACHE_SIZE
 #define JIT_CACHE_SIZE 0x30000

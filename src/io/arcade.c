@@ -1,0 +1,354 @@
+/* Arcade Card: 2 MiB behind four ports with address registers at $1A00-$1A3F, which
+ * banks $40-$43 repeat all over, and a 32-bit shifter.
+ *
+ * The PC-FX has 2 MiB of main RAM, and the emulator needs about half. So the pages of
+ * the card are spread: main RAM including the space of the HuCard, which nobody
+ * needs once a CD was chosen, then KING RAM and the VRAM of 7up-B. The latter are
+ * reached through ports. */
+#include "top.h"
+#include "cdmem.h"
+#include "low.h"
+
+#if PCE_CD_MEMORY == 2
+
+#define PAGE_SIZE 0x2000
+#define PAGES 256
+#define MAIN_PAGES (ARCADE_MAIN / PAGE_SIZE)
+extern u8 arcade_main[], arcade_main_end[], g_tmprom[];	/* in rom/tmprom.S */
+
+/* Main RAM: the address. KRAM: IN_KRAM | word address with the page in bit 31, as the
+ * KING wants it. 7up-B: IN_7UP | word address. */
+#define IN_KRAM 0x40000000
+#define IN_7UP 0x20000000
+u32 arcade_pages[PAGES];	/* also in ext2.S, as are the ports */
+
+typedef struct {
+  u32 base;	/* 24 bits */
+  u16 offset, step;
+  u8 control;
+} Port;
+Port arcade_ports[4];
+static u32 latch;
+static u8 shift, rotate;
+
+/* What cdrom.c, ui.c and backdrop.c leave of KRAM, in words */
+static const struct { u32 from, to; } kram[] = {
+  {0x80000000, 0x80040000}, {0x4000, ARCADE_SCRATCH}, {ARCADE_SCRATCH_END, ARCADE_ADPCM}};
+
+void arcade_init(void)
+{
+  int n = 0;
+  for(u8 *p = arcade_main; p + PAGE_SIZE <= arcade_main_end; p += PAGE_SIZE) arcade_pages[n++] = (u32)p;
+  for(u8 *p = g_tmprom; n < MAIN_PAGES; p += PAGE_SIZE) arcade_pages[n++] = (u32)p;
+  for(u32 i = 0; i < sizeof(kram) / sizeof(kram[0]); ++i)
+    for(u32 a = kram[i].from; a != kram[i].to; a += PAGE_SIZE / 2) arcade_pages[n++] = IN_KRAM | a;
+  for(u32 a = 0; a < 0x10000; a += PAGE_SIZE / 2) arcade_pages[n++] = IN_7UP | a;
+  /* n is PAGES now, see ARCADE_MAIN. */
+}
+
+void arcade_reset(void)
+{
+  memset32(arcade_ports, 0, sizeof(arcade_ports));
+  latch = shift = rotate = 0;
+}
+
+/* Interrupts must be off for these two, since the debugger uses the KING. */
+static void read_from(u32 at)
+{
+  if(at & IN_KRAM) king_set_kram_read(at & ~IN_KRAM, 1);
+  else {
+    out16(0x500, 1);
+    out16(0x504, at);
+    out16(0x500, 2);
+  }
+}
+
+static void write_from(u32 at)
+{
+  if(at & IN_KRAM) king_set_kram_write(at & ~IN_KRAM, 1);
+  else {
+    out16(0x500, 0);
+    out16(0x504, at);
+    out16(0x500, 2);
+  }
+}
+
+static inline u32 read_word(u32 at) { return at & IN_KRAM ? king_kram_read() : in16(0x504); }
+
+static inline void write_word(u32 at, u32 v)
+{
+  if(at & IN_KRAM) king_kram_write(v);
+  else out16(0x504, v);
+}
+
+#define MAIN(p) ((p) < IN_7UP)
+#define WORD_AT(p, a) ((p) + (((a) & (PAGE_SIZE - 1)) >> 1))
+
+u8 arcade_ram_read(u32 a)
+{
+  u32 p = arcade_pages[a / PAGE_SIZE % PAGES];
+  if(MAIN(p)) return ((u8*)p)[a % PAGE_SIZE];
+  p = WORD_AT(p, a);
+  int irq = irq_disable();
+  read_from(p);
+  u32 w = read_word(p);
+  irq_restore(irq);
+  return a & 1 ? w >> 8 : w;
+}
+
+void arcade_ram_write(u32 a, u8 v)
+{
+  u32 p = arcade_pages[a / PAGE_SIZE % PAGES];
+  if(MAIN(p)) {
+    ((u8*)p)[a % PAGE_SIZE] = v;
+    return;
+  }
+  p = WORD_AT(p, a);
+  int irq = irq_disable();
+  read_from(p);
+  u32 w = read_word(p);
+  write_from(p);
+  write_word(p, a & 1 ? (w & 0xFF) | v << 8 : (w & 0xFF00) | v);
+  irq_restore(irq);
+}
+
+static inline u32 address(const Port *p)
+{
+  u32 a = p->base;
+  if(p->control & 2) a += p->offset + (p->control & 8 ? 0xFF0000 : 0);
+  return a & 0x1FFFFF;
+}
+
+static inline void advance(Port *p, u32 n)
+{
+  if(!(p->control & 1)) return;
+  if(p->control & 0x10) p->base = (p->base + p->step * n) & 0xFFFFFF;
+  else p->offset += p->step * n;
+}
+
+static void add_offset(Port *p, int when)
+{
+  if((p->control & 0x60) == when)
+    p->base = (p->base + p->offset + (p->control & 8 ? 0xFF0000 : 0)) & 0xFFFFFF;
+}
+
+/* adr: the lower 8 bits */
+u8 arcade_r(u32 adr)
+{
+  if(adr < 0x80) {
+    Port *p = &arcade_ports[adr >> 4 & 3];
+    switch(adr & 15) {
+    case 0: case 1: {
+      u8 v = arcade_ram_read(address(p));
+      advance(p, 1);
+      return v;
+    }
+    case 2: return p->base;
+    case 3: return p->base >> 8;
+    case 4: return p->base >> 16;
+    case 5: return p->offset;
+    case 6: return p->offset >> 8;
+    case 7: return p->step;
+    case 8: return p->step >> 8;
+    case 9: return p->control;
+    }
+  } else if(adr >= 0xE0) switch(adr & 31) {
+  case 0: case 1: case 2: case 3: return latch >> (adr & 3) * 8;
+  case 4: return shift;
+  case 5: return rotate;
+  case 28: case 29: return 0;
+  case 30: return 0x10;	/* version */
+  case 31: return 0x51;	/* the card is there */
+  }
+  return 0xFF;
+}
+
+void arcade_w(u32 adr, u8 v)
+{
+  if(adr < 0x80) {
+    Port *p = &arcade_ports[adr >> 4 & 3];
+    switch(adr & 15) {
+    case 0: case 1:
+      arcade_ram_write(address(p), v);
+      advance(p, 1);
+      break;
+    case 2: p->base = (p->base & 0xFFFF00) | v; break;
+    case 3: p->base = (p->base & 0xFF00FF) | v << 8; break;
+    case 4: p->base = (p->base & 0x00FFFF) | v << 16; break;
+    case 5:
+      p->offset = (p->offset & 0xFF00) | v;
+      add_offset(p, 0x20);
+      break;
+    case 6:
+      p->offset = (p->offset & 0xFF) | v << 8;
+      add_offset(p, 0x40);
+      break;
+    case 7: p->step = (p->step & 0xFF00) | v; break;
+    case 8: p->step = (p->step & 0xFF) | v << 8; break;
+    case 9: p->control = v & 0x7F; break;
+    case 10: add_offset(p, 0x60); break;
+    }
+  } else if(adr >= 0xE0) switch(adr & 31) {
+  case 0: case 1: case 2: case 3: {
+    int s = (adr & 3) * 8;
+    latch = (latch & ~(0xFFu << s)) | (u32)v << s;
+    break;
+  }
+  case 4:	/* 1 to 7 left, 8 to 15 = 8 to 1 right */
+    shift = v & 15;
+    if(shift & 8) latch >>= 16 - shift;
+    else latch <<= shift;
+    break;
+  case 5:
+    rotate = v & 15;
+    if(rotate) {
+      int left = rotate & 8 ? 16 + rotate : rotate;
+      latch = latch << left | latch >> (32 - left);
+    }
+    break;
+  }
+}
+
+/* Block transfers. How many of n bytes through this port are in a row in one page? */
+static u32 run(const Port *p, u32 a, u32 n)
+{
+  if((p->control & 1) && p->step == 1) {
+    u32 room = PAGE_SIZE - a % PAGE_SIZE;
+    if((p->control & 0x12) == 2 && room > 0x10000u - p->offset) room = 0x10000 - p->offset;	/* it wraps */
+    return n < room ? n : room;
+  }
+  return 1;
+}
+
+/* Interrupts are off for that many words at most. */
+#define BURST 32
+
+static void get(Port *p, u8 *to, u32 n)
+{
+  while(n) {
+    u32 a = address(p), k = run(p, a, n), host = arcade_pages[a / PAGE_SIZE];
+    if(MAIN(host)) {
+      const u8 *from = (u8*)host + a % PAGE_SIZE;
+      for(u32 i = 0; i < k; ++i) to[i] = from[i];
+    } else if(k < 2 || (a & 1)) {
+      k = 1;
+      *to = arcade_ram_read(a);
+    } else {
+      k = (k > 2 * BURST ? 2 * BURST : k) & ~1;
+      host = WORD_AT(host, a);
+      int irq = irq_disable();
+      read_from(host);
+      for(u32 i = 0; i < k; i += 2) {
+        u32 w = read_word(host);
+        to[i] = w;
+        to[i+1] = w >> 8;
+      }
+      irq_restore(irq);
+    }
+    advance(p, k);
+    to += k;
+    n -= k;
+  }
+}
+
+static void put(Port *p, const u8 *from, u32 n)
+{
+  while(n) {
+    u32 a = address(p), k = run(p, a, n), host = arcade_pages[a / PAGE_SIZE];
+    if(MAIN(host)) {
+      u8 *to = (u8*)host + a % PAGE_SIZE;
+      for(u32 i = 0; i < k; ++i) to[i] = from[i];
+    } else if(k < 2 || (a & 1)) {
+      k = 1;
+      arcade_ram_write(a, *from);
+    } else {
+      k = (k > 2 * BURST ? 2 * BURST : k) & ~1;
+      host = WORD_AT(host, a);
+      int irq = irq_disable();
+      write_from(host);
+      for(u32 i = 0; i < k; i += 2) write_word(host, from[i] | from[i+1] << 8);
+      irq_restore(irq);
+    }
+    advance(p, k);
+    from += k;
+    n -= k;
+  }
+}
+
+void arcade_put(int port, const u8 *from, u32 n) { put(&arcade_ports[port], from, n); }
+
+/* The port whose data register is at guest address a, and if it goes on in the next
+ * bytes as well (span), or 0 */
+static Port *data_port(u32 a, int span)
+{
+  u32 bank = g_mprmap_val[a >> 13], ofs = a & 0x1FFF;
+  if((bank & 0xFC) == 0x40) return &arcade_ports[bank & 3];
+  if(bank == 0xFF && (ofs & 0x1F80) == 0x1A00 && (ofs & 15) + span < 2) return &arcade_ports[ofs >> 4 & 3];
+  return 0;
+}
+
+enum { TIA, TII, TIN, TAI };	/* as in cpu/asm/prims.inc.S */
+
+/* Memory in one bank for n bytes from guest address a on, or 0 */
+static u8 *direct(u8 *const *map, u32 a, u32 n)
+{
+  u8 *p = map[a >> 13];
+  return p && (a & 0x1FFF) + n <= 0x2000 ? p + (a & 0x1FFF) : 0;
+}
+
+/* A block transfer in one page on each side, with a port of the card on either. Returns 0 if
+ * it is something else, or one that is better done a byte at a time. test: only tell */
+static int transfer(u32 from, u32 to, u32 n, int kind, int test)
+{
+  static u8 part[256] __attribute__((aligned(4)));
+  Port *p;
+  if(!g_mpr_write[to >> 13] && (p = data_port(to, kind != TIN))) {
+    if(kind == TAI || (kind == TII && (g_mprmap_val[to >> 13] == 0xFF || (to & 0x1FFF) + n > 0x2000))) return 0;
+    const u8 *src = direct(g_mprmap, from, n);
+    if(!src) return 0;
+    if(!test) put(p, src, n);
+    return 1;
+  }
+  if(g_mprmap[from >> 13] || !(p = data_port(from, 1))) return 0;
+  if(kind != TAI && (g_mprmap_val[from >> 13] == 0xFF || (from & 0x1FFF) + n > 0x2000)) return 0;
+  u8 *dst = kind == TII || kind == TAI ? direct(g_mpr_write, to, n) : 0;
+  if(dst) {
+    if(!test) get(p, dst, n);
+    return 1;
+  }
+  /* To VRAM */
+  if(kind != TIA || (n & 1) || g_mprmap_val[to >> 13] != 0xFF || (to & 0x1FFF) != 2 || LOW8(LOW_VDC + 1) != 2) return 0;
+  if(test) return 1;
+  u16 *vdc = (u16*)LOW_VDC;
+  while(n) {
+    u32 k = n > sizeof(part) ? sizeof(part) : n, word = 0;
+    get(p, part, k);
+    for(u32 i = 0; i < k; i += 2) {
+      word = *(u16*)(part + i);
+      out16(0x404, word);
+    }
+    vdc[2] += vdc[1] * (k >> 1);	/* MAWR, see vdc.S */
+    vdc[4] = word;
+    n -= k;
+  }
+  return 1;
+}
+
+/* The same for any length: Sapphire copies 16 KB to VRAM through two pages. */
+int arcade_block(u32 from, u32 to, u32 n, int kind)
+{
+  if(!n) return 0;
+  for(int test = 1; test >= 0; --test) {
+    u32 k;
+    for(u32 done = 0; done < n; done += k) {
+      u32 f = kind == TAI ? from : (from + done) & 0xFFFF, t = kind == TII || kind == TAI ? (to + done) & 0xFFFF : to;
+      k = n - done;
+      if(kind != TAI && k > 0x2000 - (f & 0x1FFF)) k = 0x2000 - (f & 0x1FFF);
+      if((kind == TII || kind == TAI) && k > 0x2000 - (t & 0x1FFF)) k = 0x2000 - (t & 0x1FFF);
+      if((done & 1) && (kind == TIA || kind == TAI)) return 0;	/* the other address is next */
+      if(!transfer(f, t, k, kind, test)) return 0;
+    }
+  }
+  return 1;
+}
+#endif
