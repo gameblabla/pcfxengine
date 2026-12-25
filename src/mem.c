@@ -1,12 +1,13 @@
 #include "top.h"
 #include "cdmem.h"
+#include "low.h"
 
 #define EMURAM_SIZE 0x2000
 
 u8 *g_cpurom;
 size_t g_romsize;
 
-u8 g_cpuram[EMURAM_SIZE] __attribute__((aligned(4)));
+/* g_cpuram, g_mprmap, g_mpr_write and g_mprmap_val live in low RAM, see low.h. */
 #if PCE_CD_MEMORY
 /* 192 KiB from the System Card plus 64 KiB from the CD interface. */
 static u8 cd_ram[0x40000] __attribute__((aligned(4)));
@@ -14,10 +15,7 @@ static u8 cd_ram[0x40000] __attribute__((aligned(4)));
 /* Keep the byte store path branch-free for read-only banks. */
 static u8 g_rom_sink[0x2000];
 u8 *g_hw_write[256];
-u8 *g_mpr_write[8];
 u8 *g_hwmap[0x100]; /* Every 0x2000 */
-u8 *g_mprmap[0x8]; /* Every 0x2000 */
-u8 g_mprmap_val[0x8]; /* Every 0x2000 */
 MmioR8 g_iormap[0x8]; /* Every 0x400 */
 MmioW8 g_iowmap[0x8]; /* Every 0x400 */
 
@@ -41,6 +39,7 @@ void mem_backup_enable(int enabled)
 
 void mem_init(void)
 {
+  memset32((void*)LOW_BASE, 0, (LOW_END-LOW_BASE)/4);
   mem_reset();
 }
 
@@ -90,7 +89,7 @@ void mem_reset(void)
   g_iormap[3] = tmr_io_r;
   g_iormap[4] = ioprt_io_r;
   g_iormap[5] = intctrl_io_r;
-  g_iormap[6] = ext1_io_r;
+  g_iormap[6] = cd_io_r;
   g_iormap[7] = ext2_io_r;
   g_iowmap[0] = vdc_io_w;
   g_iowmap[1] = vce_io_w;
@@ -98,7 +97,7 @@ void mem_reset(void)
   g_iowmap[3] = tmr_io_w;
   g_iowmap[4] = ioprt_io_w;
   g_iowmap[5] = intctrl_io_w;
-  g_iowmap[6] = ext1_io_w;
+  g_iowmap[6] = cd_io_w;
   g_iowmap[7] = ext2_io_w;
 
   /* default mpr mapping */

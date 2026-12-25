@@ -18,11 +18,24 @@ $(error Provide a HuCard or a System Card)
 endif
 CFLAGS        += -DPCE_CD_MEMORY=$(CD_MEMORY)
 
+# us = TurboGrafx-16. Most US HuCards refuse to run on a Japanese console.
+REGION        ?= jp
+ifeq ($(REGION),us)
+ASFLAGS       += -DPCE_REGION=0
+endif
+# Test builds: DET=1 runs on guest time and logs state hashes (src/det.c),
+# PAD_SCRIPT=1 replaces the pad with input scripted by guest frame.
+DET           ?= 0
+PAD_SCRIPT    ?= 0
+DEFS           = -DDET=$(DET) -DPAD_SCRIPT=$(PAD_SCRIPT) $(TEST_DEFS)
+CFLAGS        += $(DEFS)
+ASFLAGS       += $(DEFS)
+
 CD_OBJECTS     =
-OBJECTS        = src/main.o src/emu.o \
+OBJECTS        = src/main.o src/emu.o src/det.o \
 		src/mem.o src/memintf.o \
 		src/rom/hes.o src/rom/rom.o src/rom/tmprom.o \
-		src/cpu/cpu.o \
+		src/cpu/cpu.o src/cpu/idle.o \
 		src/io/cdrom.o src/io/ext2.o \
 			src/io/intctrl.o src/io/ioprt.o \
 			src/io/psg.o src/io/tmr.o \

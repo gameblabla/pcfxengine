@@ -1,0 +1,40 @@
+/* Fixed layout of the PC-FX RAM below the program, which nothing else uses
+ * ($7C00 and up belongs to the BIOS). r0-relative loads and stores reach all
+ * of it in one instruction. Shared by C and assembly. */
+#ifndef FXENG_LOW_H_
+#define FXENG_LOW_H_
+
+#define LOW_BASE	0x1000	/* cleared by mem_init up to LOW_END */
+#define LOW_END		0x1400
+
+#define LOW_CPU		0x1000	/* struct CpuState */
+/* Biased bank pointers: entry[page] + sign-extended guest address is the host
+ * address, indexed by the signed page (-4..3). Entry 4 repeats page 4 for
+ * indexing past $7FFF. The value 1 marks I/O or a write-protected bank. */
+#define LOW_JRD		0x1060
+#define LOW_JWR		0x10A0
+#define LOW_JTAB	0x10C0	/* per page: block table - page base * 2, or 0 */
+#define LOW_MPRMAP	0x10E0	/* g_mprmap */
+#define LOW_MPRWRITE	0x1100	/* g_mpr_write */
+#define LOW_MPRVAL	0x1120	/* g_mprmap_val */
+#define LOW_IDLE_LAST	0x1130	/* last short backward branch taken */
+#define LOW_KICK	0x1132	/* an IRQ arrived where the countdown was not live */
+#define LOW_PAD_VALID	0x1133	/* pad already read this frame */
+#define LOW_RUN		0x1134	/* inside cpu_run */
+#define LOW_VDC		0x1140	/* flags, register, increment, then 32 registers */
+#define LOW_VCE_ADR	0x1190
+#define LOW_IDLE_NEG	0x1200	/* 64 branches known not to be wait loops */
+#define LOW_DET		0x1300	/* deterministic test mode state */
+
+/* Bank F8 sits at its usual logical address, so a guest address in
+ * $2000-$3FFF is also its host address. */
+#define LOW_CPURAM	0x2000
+
+#define LOW_JIT_IDX	0x4000	/* (bank, page) -> block table number */
+#define LOW_JIT_IDX_SIZE 0x800
+
+#ifndef __ASSEMBLER__
+#define LOW8(a) (*(volatile u8*)(a))
+#endif
+
+#endif

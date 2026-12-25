@@ -7,6 +7,7 @@
 	.global	_psg_reset
 	.global	_psg_io_r
 	.global	_psg_io_w
+	.global	_psg_text, _psg_text_end
 
 /* void psg_init(void); */
 _psg_init:
@@ -29,6 +30,7 @@ _psg_reset:
 	jmp	[lp]
 
 /* u8 psg_io_r(u16 adr); */
+_psg_text:
 _psg_io_r:
 	movhi	hi(_g_io_buf), r0, r10
 	ld.b	lo(_g_io_buf)[r10], r10
@@ -42,3 +44,4 @@ _psg_io_w:
 	out.h	r7, SNDBOX_BASE[r6]
 	st.b	r7, lo(_g_io_buf)[r10]
 	jmp	[lp]
+_psg_text_end:

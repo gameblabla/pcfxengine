@@ -1,3 +1,9 @@
+#include "low.h"
+
+#ifndef DET
+#define DET 0
+#endif
+
 	.section .text
 	.align	4
 
@@ -8,22 +14,34 @@
 	.global	_vdc_reset
 	.global	_vdc_io_r
 	.global	_vdc_io_w
-	.global	_vdc_flags
+	.global	_vdc_w_sel, _vdc_w_lo, _vdc_w_hi, _vdc_w_pair
+	.global	_vdc_text, _vdc_text_end
+	.global	_vdc_flags, _vdc_regbuf
 
-_vdc_flags:
-	.byte	0
-_vdc_reg:
-	.byte	0
-_vdc_increment:
-	.short	1
-_vdc_regbuf:
-	.short	0,0,0,0,0,0,0,0
-	.short	0,0,0,0,0,0,0,0
-	.short	0,0,0,0,0,0,0,0
-	.short	0,0,0,0,0,0,0,0
+#define FLAGS	LOW_VDC
+#define REG	LOW_VDC+1
+#define STEP	LOW_VDC+2
+#define REGBUF	LOW_VDC+4
+	.set	_vdc_flags, FLAGS
+	.set	_vdc_regbuf, REGBUF
 
 _vdc_steps:
 	.short	1,32,64,128
+
+/* Code ranges where r20 holds the guest countdown (start, end). */
+	.align	4
+_kick_ranges:
+	.long	_cpu_live, _cpu_live_end
+	.long	_cpu_live2, _cpu_live2_end
+	.long	_mem_text, _mem_text_end
+	.long	_vdc_text, _vdc_text_end
+	.long	_vce_text, _vce_text_end
+	.long	_psg_text, _psg_text_end
+#if JIT
+	.long	_jit_live, _jit_live_end
+	.long	_jit_cache, _jit_cache_end
+#endif
+	.long	0
 
 _vdc_irq_handler:
 	addi	-16, sp, sp
@@ -52,13 +70,15 @@ _vdc_irq_handler:
 	ld.b	36[r11], r13 /* g_cpu.frame_ready */
 	cmp	0, r13
 	movhi	hi(_vdc_flags), r0, r13
-	bne	3f
+	bne	5f
+	st.b	r0, LOW_PAD_VALID[r0]
 	st.b	r12, 38[r11] /* g_cpu.vblank_latched */
 	andi	0x1F, r10, r10
-	be	2f
+	be	4f
 	br	1f
-3:	st.b	r0, 36[r11]
+5:	st.b	r0, 36[r11]
 	st.b	r12, 37[r11] /* g_cpu.frame_restart */
+	st.b	r0, LOW_PAD_VALID[r0]
 1:	movhi	hi(_g_cpu+0x11), r0, r11
 	ld.b	lo(_g_cpu+0x11)[r11], r12
 	ori	2, r12, r12 /* IRQ_IRQ1 */
@@ -67,7 +87,43 @@ _vdc_irq_handler:
 	or	r12, r10
 	st.b	r10, lo(_vdc_flags)[r13]
 
-2:	ld.w	12[sp], r13
+	/* Make the guest notice at its next instruction or block. If the
+	 * countdown is live in r20, end the span here: SPAN - r20, the time
+	 * elapsed, must not change. Otherwise leave a note. */
+	stsr	eipc, r11
+	movhi	hi(_cpu_wait_test), r0, r12
+	movea	lo(_cpu_wait_test), r12, r12
+	cmp	r12, r11
+	bl	1f
+	movhi	hi(_cpu_wait_end), r0, r13
+	movea	lo(_cpu_wait_end), r13, r13
+	cmp	r13, r11
+	bnl	1f
+	ldsr	r12, eipc
+	br	3f
+1:	ld.b	LOW_RUN[r0], r10
+	cmp	0, r10
+	be	3f
+	movhi	hi(_kick_ranges), r0, r10
+	movea	lo(_kick_ranges), r10, r10
+1:	ld.w	0[r10], r12
+	cmp	0, r12
+	be	3f
+	ld.w	4[r10], r13
+	add	8, r10
+	cmp	r12, r11
+	bl	1b
+	cmp	r13, r11
+	bnl	1b
+	ld.w	LOW_CPU+32[r0], r12
+	sub	r20, r12
+	st.w	r12, LOW_CPU+32[r0]
+	mov	0, r20
+	br	4f
+3:	mov	1, r12
+	st.b	r12, LOW_KICK[r0]
+4:
+	ld.w	12[sp], r13
 	ld.w	8[sp], r12
 	ld.w	4[sp], r11
 	ld.w	0[sp], r10
@@ -79,6 +135,7 @@ _vdc_init:
 	addi	-4, sp, sp
 	st.w	lp, 0[sp]
 
+#if !DET
 	/* Setup the 7up-A IRQ handler */
 	movhi	hi(_vdc_irq_handler), r0, r7
 	mov	LVL_7UPEMU, r6
@@ -86,6 +143,7 @@ _vdc_init:
 	jal	_irq_set_raw_handler
 	mov	LVL_7UPEMU, r6
 	jal	_irq_level_enable
+#endif
 
 	ld.w	0[sp], lp
 	addi	4, sp, sp
@@ -93,8 +151,7 @@ _vdc_init:
 
 /* void vdc_reset(void); */
 _vdc_reset:
-	movhi	hi(_vdc_flags), r0, r10
-	movea	lo(_vdc_flags), r10, r10
+	movea	LOW_VDC, r0, r10
 	st.h	r0, 0[r10]
 	mov	1, r11
 	st.h	r11, 2[r10]
@@ -108,54 +165,56 @@ _vdc_reset:
 
 /* Reading the word port only advances VRR when register 2 is
  * selected. Peek under selector 0 for low bytes, then restore it. */
+_vdc_text:
 _vdc_io_r:
 	shl	31, r6
 	bnc	1f
 	bne	2f
 	out.h	r0, VDC_BASE[r0]
 	in.h	VDC_BASE+4[r0], r10
-	movhi	hi(_vdc_reg), r0, r11
-	ld.b	lo(_vdc_reg)[r11], r11
+	ld.b	REG[r0], r11
 	out.h	r11, VDC_BASE[r0]
 	andi	0xFF, r10, r10
 	jmp	[lp]
 2:
 	in.h	VDC_BASE+4[r0], r10
 	shr	8, r10
-	movhi	hi(_vdc_reg), r0, r11
-	ld.b	lo(_vdc_reg)[r11], r11
+	ld.b	REG[r0], r11
 	cmp	2, r11
 	bne	3f
-	movhi	hi(_vdc_regbuf), r0, r1
-	movea	lo(_vdc_regbuf), r1, r1
-	ld.h	2[r1], r11
-	ld.h	-2[r1], r12
+	ld.h	REGBUF+2[r0], r11
+	ld.h	STEP[r0], r12
 	add	r12, r11
-	st.h	r11, 2[r1]
+	st.h	r11, REGBUF+2[r0]
 3:	jmp	[lp]
 
 /* Status/zero */
 1:
 	bne	1f
 /* Status */
-	movhi	hi(_vdc_flags), r0, r1
+#if DET
+	ld.b	FLAGS[r0], r10
+	st.b	r0, FLAGS[r0]
+	ld.b	LOW_CPU+0x11[r0], r12
+	andi	~2, r12, r12 /* IRQ_IRQ1 */
+	st.b	r12, LOW_CPU+0x11[r0]
+	jmp	[lp]
+#else
 	/* Consume live and latched status together without losing an IRQ. */
 	stsr	psw, r13
 	ori	0x1000, r13, r12
 	ldsr	r12, psw
 	in.h	VDC_BASE[r0], r10
-	ld.b	lo(_vdc_flags)[r1], r12
+	ld.b	FLAGS[r0], r12
 	andi	0x3F, r12, r12
-	st.b	r0, lo(_vdc_flags)[r1]
+	st.b	r0, FLAGS[r0]
 	or	r12, r10
-
-	movhi	hi(_g_cpu+0x11), r0, r11 /* g_cpu.irq_pend */
-	ld.b	lo(_g_cpu+0x11)[r11], r12
+	ld.b	LOW_CPU+0x11[r0], r12
 	andi	~2, r12, r12 /* IRQ_IRQ1 */
-	st.b	r12, lo(_g_cpu+0x11)[r11]
-
+	st.b	r12, LOW_CPU+0x11[r0]
 	ldsr	r13, psw
 	jmp	[lp]
+#endif
 /* Zero */
 1:
 	mov	r0, r10
@@ -163,62 +222,72 @@ _vdc_io_r:
 
 /* void vdc_io_w(u16 adr, u8 dat); */
 _vdc_io_w:
-	movhi	hi(_vdc_reg), r0, r1
-	ld.b	lo(_vdc_reg)[r1], r10
 	shl	31, r6
 	bnc	1f
-/* Hi/Lo */
-	shl	1, r10
-	movhi	hi(_vdc_regbuf), r10, r1
-	movea	lo(_vdc_regbuf), r1, r1
-	cmp	0, r6
-	bne	2f
-/* MARR, VWR and LENR have high-byte side effects. */
-	st.b	r7, 0[r1]
-	cmp	2, r10
-	be	3f
-	cmp	4, r10
-	be	3f
-	xori	36, r10, r0
-	be	3f
-	ld.h	0[r1], r12
-	out.h	r12, VDC_BASE+4[r0]
+	be	_vdc_w_lo
+	br	_vdc_w_hi
+1:	be	_vdc_w_sel
 	jmp	[lp]
-2:
-	st.b	r7, 1[r1]
-	ld.h	0[r1], r12
-	out.h	r12, VDC_BASE+4[r0]
+
+/* The entries below take the data in r7 and clobber r1, r7, r10. */
+_vdc_w_sel:
+	andi	0x1F, r7, r7
+	out.h	r7, VDC_BASE[r0]
+	st.b	r7, REG[r0]
+	jmp	[lp]
+
+/* MARR, VWR and LENR have high-byte side effects. */
+_vdc_w_lo:
+	ld.b	REG[r0], r10
+	cmp	2, r10
+	be	1f
+	shl	1, r10
+	st.b	r7, REGBUF[r10]
+	cmp	2, r10
+	be	2f
+	xori	36, r10, r0
+	be	2f
+	ld.h	REGBUF[r10], r1
+	out.h	r1, VDC_BASE+4[r0]
+2:	jmp	[lp]
+1:	st.b	r7, REGBUF+4[r0]
+	jmp	[lp]
+
+/* Both bytes at once, r7 = 16-bit value. */
+_vdc_w_pair:
+	ld.b	REG[r0], r10
+	shl	1, r10
+	st.h	r7, REGBUF[r10]
+	br	1f
+_vdc_w_hi:
+	ld.b	REG[r0], r10
+	shl	1, r10
+	st.b	r7, REGBUF+1[r10]
+	ld.h	REGBUF[r10], r7
+1:	out.h	r7, VDC_BASE+4[r0]
 	cmp	4, r10
 	be	4f
 	cmp	2, r10
-	be	6f
+	be	2f
 	cmp	10, r10
 	bne	3f
 	/* CR bits 11-12 control both address counters. */
-	shr	10, r12
-	andi	6, r12, r12
-	movhi	hi(_vdc_steps), r12, r12
-	ld.h	lo(_vdc_steps)[r12], r12
-	st.h	r12, -12[r1]
+	shr	10, r7
+	andi	6, r7, r7
+	movhi	hi(_vdc_steps), r7, r7
+	ld.h	lo(_vdc_steps)[r7], r7
+	st.h	r7, STEP[r0]
+3:	jmp	[lp]
+4:	/* VWR advances MAWR by the CR step, */
+	ld.h	REGBUF[r0], r10
+	ld.h	STEP[r0], r1
+	add	r1, r10
+	st.h	r10, REGBUF[r0]
 	jmp	[lp]
-4:	/* VWR advances MAWR */
-	add	-4, r1
-	/* MARR prefetch and VWR both use the CR step. */
-6:	movhi	hi(_vdc_increment), r0, r12
-	ld.h	lo(_vdc_increment)[r12], r12
-	ld.h	0[r1], r11
-	add	r12, r11
-	st.h	r11, 0[r1]
-	jmp	[lp]
-/* Select/Nop */
-1:
-	bne	3f
-/* Select */
-	andi	0x1F, r7, r7
-	out.h	r7, VDC_BASE[r0]
-	st.b	r7, lo(_vdc_reg)[r1]
-/* Nop */
-3:
+2:	/* and the prefetch after setting MARR advances MARR. */
+	ld.h	STEP[r0], r1
+	add	r1, r7
+	st.h	r7, REGBUF+2[r0]
 	jmp	[lp]
 
 /* TIA alternates low/high ports. Stream complete VWR pairs only if
@@ -235,8 +304,7 @@ _vdc_try_tia:
 	ld.w	lo(_g_mprmap)[r7], r7
 	cmp	0, r7
 	bne	9f
-	movhi	hi(_vdc_flags), r0, r12
-	movea	lo(_vdc_flags), r12, r12
+	movea	LOW_VDC, r0, r12
 	ld.b	1[r12], r11
 	cmp	2, r11
 	bne	9f
@@ -271,3 +339,4 @@ _vdc_try_tia:
 	st.h	r10, 8[r12]
 	mov	1, r10
 9:	jmp	[lp]
+_vdc_text_end:

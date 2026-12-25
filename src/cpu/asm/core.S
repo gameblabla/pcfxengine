@@ -1,3 +1,4 @@
+#include "low.h"
 #define REG_BOUNDS_CHECKING 0
 
 #define CPUV_RESET 0xFFFE
@@ -24,9 +25,10 @@
 #define CPU_VBLANK_LATCHED	38
 /* Guest frame: 1365 master clocks x 263 lines / 3 */
 #define FRAME_CYCLES	119665
-/* Longest interval between interrupt polls, in fast CPU clocks. Must
- * stay below the shortest timer period (1024). */
-#define EVENT_CAP	256
+#define CPU_FRAMES	40
+#ifndef DET
+#define DET 0
+#endif
 
 	/* r29 = PC */
 	/* r28 = S */
@@ -65,49 +67,7 @@
 	.section .text
 	.align	4
 	.global	_g_cpu
-
-_g_cpu:
-/*struct CpuState {*/
-/*  s32 cyc_left;*/
-cpu_cyc_left:	.long	0
-
-/*  u16 pc;*/
-cpu_pc:	.short	0
-/*  u16 pad1; */
-	.short	0
-/*  u8 s;*/
-cpu_s:	.byte	0
-/*  u8 pad2_fix1; */
-	.byte	1
-/*  u8 a;*/
-cpu_a:	.byte	0
-/*  u8 p;*/
-cpu_p:	.byte	0
-/*  u8 x;*/
-cpu_x:	.byte	0
-/*  u8 y;*/
-cpu_y:	.byte	0
-/*  u8 speed;*/
-cpu_speed:	.byte	0
-/*  u8 pad3;*/
-	.byte	0
-/*  u8 irq_mask;*/
-cpu_irq_mask:	.byte	0
-/*  u8 irq_pend;*/
-cpu_irq_pend:	.byte	0
-cpu_timer_enabled: .byte 0,0
-cpu_timer_left: .long 1024
-cpu_timer_period: .long 1024
-cpu_frame_left: .long 0
-cpu_span: .long 0
-cpu_frame_ready: .byte 1
-cpu_frame_restart: .byte 0
-cpu_vblank_latched: .byte 0
-	.byte 0
-/*};*/
-
-	.align	4
-
+	.set	_g_cpu, LOW_CPU	/* struct CpuState, initialized by cpucore_init */
 
 	.global	_regbounds_failed
 _regbounds_failed:
@@ -123,6 +83,9 @@ _regbounds_failed:
 	.global	_cpu_pop
 
 _cpucore_init:
+	mov	1, r10
+	st.b	r10, LOW_CPU+CPU_FRAME_READY[r0]
+	st.w	r0, LOW_CPU+CPU_FRAMES[r0]
 	jmp	[lp]
 
 /* s32 cpu_run(s32 cycles) */
@@ -167,8 +130,12 @@ _cpu_run:
 	st.w	r10, 0[ERG_CPU]
 	st.w	r0, CPU_SPAN[ERG_CPU]
 	mov	0, ERG_LEFT
-	br	cpu_event
+	mov	1, r10
+	st.b	r10, LOW_RUN[r0]
+	jr	cpu_event
 
+	.global	_cpu_live, _cpu_live_end, _cpu_live2, _cpu_live2_end
+_cpu_live:
 opcode_end:
 	andi	~PFLG_T, ERG_P, ERG_P
 opcode_end_skip_T:
@@ -252,9 +219,15 @@ timer_charge:
  * the cycles granted to it, so SPAN - LEFT cycles have elapsed. When it
  * expires, commit elapsed time to the slice, frame and timer counters,
  * service interrupts and grant the time to the nearest deadline.
- * Asynchronous IRQ sources are noticed within EVENT_CAP cycles; code
- * that unmasks interrupts forces an event at the next boundary. */
+ * Code that unmasks interrupts forces an event at the next boundary. So
+ * does the 7up handler (vdc.S), which edits the countdown if it interrupts
+ * code between _cpu_live and _cpu_live_end or the other listed ranges.
+ * Elsewhere, as from here to _cpu_live2, it sets LOW_KICK, which has to
+ * be tested with interrupts off or before returning to live code. */
+_cpu_live_end:
 cpu_event:
+	st.b	r0, LOW_KICK[r0]
+	st.h	r0, LOW_IDLE_LAST[r0]
 	ld.w	CPU_SPAN[ERG_CPU], r10
 	sub	ERG_LEFT, r10
 	mov	0, ERG_LEFT
@@ -282,6 +255,17 @@ cpu_event:
 	ldsr	r14, psw
 3:	st.w	r13, 20[ERG_CPU]
 1:
+#if DET
+	/* Test mode: derive VBlank and raster interrupts from guest time. */
+	st.h	ERG_PC, 0x04[ERG_CPU]
+	st.b	ERG_S, 0x08[ERG_CPU]
+	st.b	ERG_P, 0x0B[ERG_CPU]
+	st.b	ERG_A, 0x0A[ERG_CPU]
+	st.b	ERG_X, 0x0C[ERG_CPU]
+	st.b	ERG_Y, 0x0D[ERG_CPU]
+	mov	r10, r6
+	jal	_det_event
+#else
 	/* Guest frame pacing. The 7up handler restarts the frame when it
 	 * delivers a VBlank to a guest that already ran a whole frame. */
 	stsr	psw, r14
@@ -291,6 +275,9 @@ cpu_event:
 	cmp	0, r12
 	be	1f
 	st.b	r0, CPU_FRAME_RESTART[ERG_CPU]
+	ld.w	CPU_FRAMES[ERG_CPU], r13
+	add	1, r13
+	st.w	r13, CPU_FRAMES[ERG_CPU]
 	movhi	hi(FRAME_CYCLES), r0, r13
 	movea	lo(FRAME_CYCLES), r13, r13
 	st.w	r13, 28[ERG_CPU]
@@ -306,6 +293,9 @@ cpu_event:
 	cmp	0, r12
 	be	2f
 	st.b	r0, CPU_VBLANK_LATCHED[ERG_CPU]
+	ld.w	CPU_FRAMES[ERG_CPU], r12
+	add	1, r12
+	st.w	r12, CPU_FRAMES[ERG_CPU]
 	ld.b	17[ERG_CPU], r12
 	ori	2, r12, r12
 	st.b	r12, 17[ERG_CPU]
@@ -325,9 +315,14 @@ cpu_event:
 3:	st.w	r13, 28[ERG_CPU]
 4:	ldsr	r14, psw
 
+#endif
+
 	ld.w	0[ERG_CPU], r11
 	cmp	0, r11
-	ble	cpu_run_done
+	bgt	1f
+	jr	cpu_run_done
+1:
+event_irq:
 
 	/* If I flag is clear, we can do interrupts */
 	andi	PFLG_I, ERG_P, r0
@@ -349,11 +344,7 @@ cpu_event:
 1:
 	/* Grant time up to the nearest deadline. */
 	ld.w	0[ERG_CPU], r11
-	movea	EVENT_CAP, r0, r12
-	cmp	r12, r11
-	ble	1f
-	mov	r12, r11
-1:	ld.w	28[ERG_CPU], r12
+	ld.w	28[ERG_CPU], r12
 	cmp	0, r12
 	ble	1f
 	cmp	r12, r11
@@ -366,9 +357,18 @@ cpu_event:
 	cmp	r12, r11
 	ble	1f
 	mov	r12, r11
+1:	stsr	psw, r14
+	ori	0x1000, r14, r12
+	ldsr	r12, psw
+	ld.b	LOW_KICK[r0], r12
+	cmp	0, r12
+	be	1f
+	st.b	r0, LOW_KICK[r0]
+	ldsr	r14, psw
+	br	event_irq
 1:	st.w	r11, CPU_SPAN[ERG_CPU]
 	add	r11, ERG_LEFT
-	br	opcode_end_skip_T
+	br	event_done
 
 /* Make the current instruction the last one before an event. Only
  * valid inside cpu_run (asm I/O handlers reached from the core). */
@@ -381,14 +381,45 @@ _cpu_force_event:
 	mov	0, ERG_LEFT
 	jmp	[lp]
 
-fetch_io:
-	mov	ERG_PC, r6
-	jal	_mem_r8
-fetch_edge:
-	mov	0, r6
-	br	dispatch_opcode
+/* Tail of anything that ran with the countdown out of reach. */
+	.global	_cpu_kick_check
+_cpu_kick_check:
+	ld.b	LOW_KICK[r0], r1
+	cmp	0, r1
+	bne	_cpu_force_event
+	jmp	[lp]
+
+/* A short backward branch at r12 was taken twice in a row. Let C decide
+ * whether it closes a wait loop and skip as much of it as possible. */
+idle_try:
+	st.b	ERG_X, 0x0C[ERG_CPU]
+	st.b	ERG_Y, 0x0D[ERG_CPU]
+	mov	ERG_LEFT, r6
+	mov	r12, r7
+	mov	ERG_P, r8
+	jal	_idle_skip
+	mov	r10, ERG_LEFT
+	jal	_cpu_kick_check
+	jr	opcode_end
+
+/* Sleep until an unmasked guest interrupt is pending. The 7up handler
+ * moves an interrupt that hits just before the halt past it. */
+	.global	_cpu_wait_irq, _cpu_wait_test, _cpu_wait_end
+_cpu_wait_irq:
+_cpu_wait_test:
+	ld.h	LOW_CPU+0x10[r0], r11
+	not	r11, r10
+	shr	8, r11
+	andi	7, r11, r11
+	and	r11, r10
+	bne	1f
+	halt
+_cpu_wait_end:
+	br	_cpu_wait_test
+1:	jmp	[lp]
 
 cpu_run_done:
+	st.b	r0, LOW_RUN[r0]
 	ld.w	0[ERG_CPU], r10
 	/* store registers to state */
 	st.h	ERG_PC, 0x04[ERG_CPU]
@@ -412,6 +443,18 @@ cpu_run_done:
 	ld.w	44[sp], lp
 	addi	84, sp, sp
 	jmp	[lp]
+
+event_done:
+	ldsr	r14, psw	/* the next instruction is live again */
+_cpu_live2:
+	jr	opcode_end_skip_T
+
+fetch_io:
+	mov	ERG_PC, r6
+	jal	_mem_r8
+fetch_edge:
+	mov	0, r6
+	br	dispatch_opcode
 
 _cpu_run_once:
 	addi	-4, sp, sp

@@ -282,71 +282,13 @@ cpuop_cmp_zpx: /* 0xD5 */
 	ARD_ZPX(OP_CMP)
 	jr	opcode_end
 cpuop_cmp_ab: /* 0xCD */
-	ADDR_AB
-	mov	-5, r9
-	br	cmp_poll
+	ARD_AB(OP_CMP)
+	jr	opcode_end
 cpuop_cmp_aby: /* 0xD9 */
 	ARD_ABY(OP_CMP)
 	jr	opcode_end
 cpuop_cmp_zp: /* 0xC5 */
-	ADDR_ZP
-	mov	-4, r9
-
-/* CMP followed by a taken BEQ/BNE back to itself. For these two
- * addressing modes the negative CMP cost also equals the displacement.
- * r6 points at the last operand, or is zero for a bank edge/I/O fetch. */
-cmp_poll:
-	cmp	0, r6
-	be	cmp_bus
-	ld.b	2[r6], r10
-	cmp	r9, r10
-	bne	cmp_bus
-	ld.b	1[r6], r8
-	andi	0xDF, r8, r10
-	xori	0xD0, r10, r0
-	bne	cmp_bus
-	mov	ERG_ADR, r10
-	shr	11, r10
-	movhi	hi(_g_mprmap), r10, r10
-	ld.w	lo(_g_mprmap)[r10], r10
-	andi	0x1FFF, ERG_ADR, r11
-	cmp	0, r10
-	be	cmp_bus
-	add	r11, r10
-	ld.b	0[r10], ERG_PARAM
-	andi	0xFF, ERG_PARAM, ERG_PARAM
-	OP_CMP
-	shr	4, r8
-	xor	ERG_P, r8
-	andi	PFLG_Z, r8, r0
-	bne	cmp_done
-	andi	~PFLG_T, ERG_P, ERG_P
-
-	/* Only guest stores or remapping can change these mapped bytes,
-	 * and neither can happen inside the loop. Burn the pair until the
-	 * next event, stopping on whichever instruction exhausts it, so
-	 * timer and frame deadlines stay exact. PC is at the branch. */
-cmp_branch:
-	mov	-4, r12
-	shl	ERG_SHIFT, r12
-	mov	r9, r13
-	shl	ERG_SHIFT, r13
-1:	cmp	0, ERG_LEFT
-	ble	2f
-	add	r12, ERG_LEFT
-	cmp	0, ERG_LEFT
-	ble	3f
-	add	r13, ERG_LEFT
-	br	1b
-3:	/* Stopped after the branch: PC is the CMP. */
-	add	2, ERG_PC
-	add	r9, ERG_PC
-2:	jr	opcode_end
-
-cmp_bus:
-	ARD_PFX
-	OP_CMP
-cmp_done:
+	ARD_ZP(OP_CMP)
 	jr	opcode_end
 
 /**** cpx ****/
@@ -1021,9 +963,44 @@ cpuop_tya: /* 0x98 */
 	OP_TYA
 	jr	opcode_end
 
+/* Conditional branches cost two more cycles when taken. */
+branch_taken:
+	mov	-2, r11
+	shl	ERG_SHIFT, r11
+branch_to:
+	add	r11, ERG_LEFT
+	mov	ERG_PC, r12
+	sub	ERG_PARAM, r12
+	andi	0xFFFF, ERG_PARAM, ERG_PARAM
+	addi	-2, ERG_PC, r11		/* address of the branch */
+	mov	ERG_PARAM, ERG_PC
+	/* Short backward branches may close a wait loop. */
+	cmp	2, r12
+	blt	9f
+	addi	-24, r12, r0
+	bgt	9f
+	cmp	0, ERG_LEFT
+	ble	9f
+	mov	r11, r12
+	ld.h	LOW_IDLE_LAST[r0], r11
+	shl	16, r12
+	sar	16, r12
+	cmp	r11, r12
+	bne	1f
+	andi	0x3F, r12, r11
+	shl	1, r11
+	ld.h	LOW_IDLE_NEG[r11], r11
+	cmp	r11, r12
+	be	9f
+	jr	idle_try
+1:	st.h	r12, LOW_IDLE_LAST[r0]
+9:	jr	opcode_end
+_cpu_live2_end:
+
 /* One aligned load gives the signed cost and the handler address.
  * All executable code lives in the PC-FX's 2 MiB main RAM. */
 	.align 4
+	.global	_cpu_tbl_base
 _cpu_tbl_base:
 	.long	cpuop_brk + (-8 << 24) /* 00 */
 	.long	cpuop_ora_ix + (-7 << 24) /* 01 */

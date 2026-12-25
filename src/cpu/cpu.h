@@ -44,9 +44,15 @@ struct CpuState {
   u8 frame_restart;
   u8 vblank_latched;
   u8 pad4;
+/* +40: guest frames completed */
+  u32 frames;
 };
 
-extern CpuState g_cpu;
+extern CpuState g_cpu; /* in low RAM, see low.h */
+
+#ifndef DET
+#define DET 0
+#endif
 
 void cpu_init(void);
 void cpu_reset(void);
@@ -62,6 +68,11 @@ s32 cpu_run(s32 cycles);
 void cpu_run_once(void);
 /* Poll interrupts after the current instruction (called by I/O handlers) */
 void cpu_force_event(void);
+/* Halt until an unmasked guest interrupt is pending */
+void cpu_wait_irq(void);
+/* Wait loop detection, see idle.c */
+int idle_classify(u16 pc, u16 *counter);
+s32 idle_skip(s32 left, u32 pc, u32 p);
 /* Push a byte */
 void cpu_push(u8 v);
 /* Pop a byte */

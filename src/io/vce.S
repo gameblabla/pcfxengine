@@ -1,3 +1,4 @@
+#include "low.h"
 #define VCE_BASE 0x300
 
 	.section .text
@@ -73,9 +74,14 @@ _rgb2yuv_tbl:
 	.global	_vce_reset
 	.global	_vce_io_r
 	.global	_vce_io_w
+	.global	_vce_w_ctrl, _vce_w_alo, _vce_w_ahi, _vce_w_dlo, _vce_w_dhi
+	.global	_vce_text, _vce_text_end
 
-_vce_tbladr:
-	.short	0
+#define TBLADR	LOW_VCE_ADR
+#define PENDING	LOW_VCE_ADR+2
+
+/* Guest colors, 9 bits each. */
+	.global	_vce_palcache
 _vce_palcache:
 	.space	2*512
 	
@@ -85,11 +91,11 @@ _vce_init:
 
 /* void vce_reset(void); */
 _vce_reset:
-	movhi	hi(_vce_tbladr), r0, r10
-	st.h	r0, lo(_vce_tbladr)[r10]
+	st.w	r0, TBLADR[r0]
 	jmp	[lp]
 
 /* u8 vce_io_r(u16 adr); */
+_vce_text:
 _vce_io_r:
 	shl	30, r6
 	bnc	1f
@@ -97,8 +103,7 @@ _vce_io_r:
 	bc	1f
 	bne	2f
 /* lo */
-	movhi	hi(_vce_tbladr), r0, r10
-	ld.h	lo(_vce_tbladr)[r10], r10
+	ld.h	TBLADR[r0], r10
 	shl	1, r10
 	movhi	hi(_vce_palcache), r10, r10
 	ld.b	lo(_vce_palcache)[r10], r10
@@ -106,11 +111,10 @@ _vce_io_r:
 	jmp	[lp]
 /* hi */
 2:
-	movhi	hi(_vce_tbladr), r0, r1
-	ld.h	lo(_vce_tbladr)[r1], r10
+	ld.h	TBLADR[r0], r10
 	addi	1, r10, r11
 	andi	0x1FF, r11, r11
-	st.h	r11, lo(_vce_tbladr)[r1]
+	st.h	r11, TBLADR[r0]
 	shl	1, r10
 	movhi	hi(_vce_palcache+1), r10, r10
 	ld.b	lo(_vce_palcache+1)[r10], r10
@@ -140,6 +144,7 @@ _vce_io_w:
 _vce_io_w_null:
 	jmp	[lp]
 
+_vce_w_ctrl:
 _vce_io_w_0:
 	andi	3, r7, r7
 	out.h	r0, VCE_BASE+0[r0]
@@ -154,53 +159,66 @@ _vce_io_w_0:
 	out.h	r7, VCE_BASE+4[r0]
 	jmp	[lp]
 
+_vce_w_alo:
 _vce_io_w_2:
-	movhi	hi(_vce_tbladr), r0, r10
-	st.b	r7, lo(_vce_tbladr)[r10]
+	ld.b	PENDING[r0], r10
+	cmp	0, r10
+	bne	1f
+	st.b	r7, TBLADR[r0]
 	jmp	[lp]
+1:	/* The last color only got a low byte. Show it after all. */
+	ld.h	TBLADR[r0], r10
+	mov	1, r1
+	st.b	r0, PENDING[r0]
+	out.h	r1, VCE_BASE+0[r0]
+	out.h	r10, VCE_BASE+4[r0]
+	st.b	r7, TBLADR[r0]
+	shl	1, r10
+	movhi	hi(_vce_palcache), r10, r10
+	mov	2, r1
+	ld.h	lo(_vce_palcache)[r10], r10
+	br	show_color
+_vce_w_ahi:
 _vce_io_w_3:
 	andi	1, r7, r7
-	movhi	hi(_vce_tbladr+1), r0, r10
-	st.b	r7, lo(_vce_tbladr+1)[r10]
+	st.b	r7, TBLADR+1[r0]
 	jmp	[lp]
 
+/* Games write a color as a low and a high byte. Convert it once, on the
+ * high byte. PENDING covers those that only change the low one. */
+_vce_w_dlo:
 _vce_io_w_4:
-	mov	1, r11
-	movhi	hi(_vce_tbladr), r0, r10
-	ld.h	lo(_vce_tbladr)[r10], r10
-	out.h	r11, VCE_BASE+0[r0]
-	out.h	r10, VCE_BASE+4[r0]
-	add	1, r11
+	ld.h	TBLADR[r0], r10
 	shl	1, r10
 	movhi	hi(_vce_palcache), r10, r10
 	st.b	r7, lo(_vce_palcache)[r10]
-	ld.h	lo(_vce_palcache)[r10], r10
-	shl	1, r10
-	movhi	hi(_rgb2yuv_tbl), r10, r10
-	ld.h	lo(_rgb2yuv_tbl)[r10], r10
-	out.h	r11, VCE_BASE+0[r0]
-	out.h	r10, VCE_BASE+4[r0]
+	mov	1, r1
+	st.b	r1, PENDING[r0]
 	jmp	[lp]
 
+/* Clobbers r1, r7, r10. */
+_vce_w_dhi:
 _vce_io_w_5:
 	andi	1, r7, r7
-	mov	1, r11
-	movhi	hi(_vce_tbladr), r0, r1
-	ld.h	lo(_vce_tbladr)[r1], r10
-	addi	1, r10, r12
-	out.h	r11, VCE_BASE+0[r0]
+	ld.h	TBLADR[r0], r10
+	mov	1, r1
+	out.h	r1, VCE_BASE+0[r0]
 	out.h	r10, VCE_BASE+4[r0]
-	add	1, r11
-	andi	0x1FF, r12, r12
+	addi	1, r10, r1
+	andi	0x1FF, r1, r1
+	st.h	r1, TBLADR[r0]
 	shl	1, r10
-	st.h	r12, lo(_vce_tbladr)[r1]
 	movhi	hi(_vce_palcache), r10, r10
 	movea	lo(_vce_palcache), r10, r10
 	st.b	r7, 1[r10]
+	mov	2, r1
+	st.b	r0, PENDING[r0]
 	ld.h	0[r10], r10
+show_color:
 	shl	1, r10
 	movhi	hi(_rgb2yuv_tbl), r10, r10
 	ld.h	lo(_rgb2yuv_tbl)[r10], r10
-	out.h	r11, VCE_BASE+0[r0]
+	out.h	r1, VCE_BASE+0[r0]
 	out.h	r10, VCE_BASE+4[r0]
 	jmp	[lp]
+_vce_text_end:

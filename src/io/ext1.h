@@ -7,4 +7,8 @@ void ext1_reset(void);
 u8 ext1_io_r(u16 adr);
 void ext1_io_w(u16 adr, u8 dat);
 
+/* Wrappers for the CPU cores, see ext2.S */
+u8 cd_io_r(u16 adr);
+void cd_io_w(u16 adr, u8 dat);
+
 #endif

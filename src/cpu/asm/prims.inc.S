@@ -531,70 +531,47 @@
 #define OP_BVC \
 	andi	PFLG_V, ERG_P, r0 ;\
 	bne	1f ;\
-	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
-	mov	-2, r11 ;\
-	shl	ERG_SHIFT, r11 ;\
-	add	r11, ERG_LEFT ;\
+	jr	branch_taken ;\
 1:
 #define OP_BVS \
 	andi	PFLG_V, ERG_P, r0 ;\
 	be	1f ;\
-	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
-	mov	-2, r11 ;\
-	shl	ERG_SHIFT, r11 ;\
-	add	r11, ERG_LEFT ;\
+	jr	branch_taken ;\
 1:
 #define OP_BCC \
 	andi	PFLG_C, ERG_P, r0 ;\
 	bne	1f ;\
-	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
-	mov	-2, r11 ;\
-	shl	ERG_SHIFT, r11 ;\
-	add	r11, ERG_LEFT ;\
+	jr	branch_taken ;\
 1:
 #define OP_BCS \
 	andi	PFLG_C, ERG_P, r0 ;\
 	be	1f ;\
-	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
-	mov	-2, r11 ;\
-	shl	ERG_SHIFT, r11 ;\
-	add	r11, ERG_LEFT ;\
+	jr	branch_taken ;\
 1:
 #define OP_BNE \
 	andi	PFLG_Z, ERG_P, r0 ;\
 	bne	1f ;\
-	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
-	mov	-2, r11 ;\
-	shl	ERG_SHIFT, r11 ;\
-	add	r11, ERG_LEFT ;\
+	jr	branch_taken ;\
 1:
 #define OP_BEQ \
 	andi	PFLG_Z, ERG_P, r0 ;\
 	be	1f ;\
-	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
-	mov	-2, r11 ;\
-	shl	ERG_SHIFT, r11 ;\
-	add	r11, ERG_LEFT ;\
+	jr	branch_taken ;\
 1:
 #define OP_BPL \
 	andi	PFLG_N, ERG_P, r0 ;\
 	bne	1f ;\
-	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
-	mov	-2, r11 ;\
-	shl	ERG_SHIFT, r11 ;\
-	add	r11, ERG_LEFT ;\
+	jr	branch_taken ;\
 1:
 #define OP_BMI \
 	andi	PFLG_N, ERG_P, r0 ;\
 	be	1f ;\
-	andi	0xFFFF, ERG_PARAM, ERG_PC ;\
-	mov	-2, r11 ;\
-	shl	ERG_SHIFT, r11 ;\
-	add	r11, ERG_LEFT ;\
+	jr	branch_taken ;\
 1:
 
 #define OP_BRA \
-	andi	0xFFFF, ERG_PARAM, ERG_PC
+	mov	0, r11 ;\
+	jr	branch_to
 
 #define OP_TAX \
 	mov	ERG_A, ERG_X ;\

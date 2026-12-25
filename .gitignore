@@ -8,3 +8,4 @@ lbas.h
 __pycache__/
 
 build-prof/
+tests/roms/

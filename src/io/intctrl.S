@@ -34,18 +34,18 @@ _intctrl_io_r:
 	ld.b	0x11[r10], r10 /* g_cpu.irq_pend */
 	or	r11, r10
 	st.b	r10, lo(_g_io_buf)[r1]
-	jmp	[lp]
+	jr	_cpu_kick_check
 /* 0x2: Enables */
 2:
 	andi	0xF8, r11, r11
 	ld.b	0x10[r10], r10 /* g_cpu.irq_mask */
 	or	r11, r10
 	st.b	r10, lo(_g_io_buf)[r1]
-	jmp	[lp]
+	jr	_cpu_kick_check
 /* 0x0,0x01: Unmapped, just returns io_buf */
 1:
 	ld.b	lo(_g_io_buf)[r1], r10
-	jmp	[lp]
+	jr	_cpu_kick_check
 
 /* void intctrl_io_w(u16 adr, u8 dat); */
 _intctrl_io_w:
@@ -65,7 +65,7 @@ _intctrl_io_w:
 	andi	0x3, r10, r10
 	st.b	r10, 0x11[r1] /* g_cpu.irq_pend */
 	ldsr	r13, psw
-	jmp	[lp]
+	jr	_cpu_kick_check
 /* 0x2: Enables */
 2:
 	andi	0x7, r7, r10
@@ -74,4 +74,4 @@ _intctrl_io_w:
 	jr	_cpu_force_event
 /* 0x0,0x01: Unmapped, just stores to io_buf */
 1:
-	jmp	[lp]
+	jr	_cpu_kick_check

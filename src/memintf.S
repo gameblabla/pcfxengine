@@ -1,5 +1,16 @@
+#include "low.h"
+
+	.global	_g_cpuram, _g_mprmap, _g_mpr_write, _g_mprmap_val
+	.set	_g_cpuram, LOW_CPURAM
+	.set	_g_mprmap, LOW_MPRMAP
+	.set	_g_mpr_write, LOW_MPRWRITE
+	.set	_g_mprmap_val, LOW_MPRVAL
+
 	.section .text
 	.align	4
+/* The countdown in r20 is live throughout, see vdc.S. */
+	.global	_mem_text, _mem_text_end
+_mem_text:
 /* If set, makes sure inputs aren't out of bounds. */
 #define MEM_ARG_MASKING 0
 /* If set, makes sure outputs aren't out of bounds. */
@@ -144,3 +155,4 @@ _mem_getmpr:
 	movea	lo(_g_mprmap_val), r10, r10
 	ld.b	0[r10], r10
 	jmp	[lp]
+_mem_text_end:

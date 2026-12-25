@@ -6,7 +6,14 @@
 	.section .text
 	.align	4
 
-#define PCE_REGION 1 /* 1=PCE, 0=TG16 */
+#include "low.h"
+
+#ifndef PCE_REGION
+#define PCE_REGION 1 /* 1=PCE, 0=TG16 (make REGION=us) */
+#endif
+#ifndef DET
+#define DET 0
+#endif
 #define PCECD_USE 1 /* 1=No, 0=Yes */
 
 #define IOPRT_PAD 0
@@ -19,6 +26,8 @@
 	.global	_ioprt_io_w
 
 _ioprt_state:
+	.long	0
+_ioprt_pad:	/* pad bits, active low */
 	.long	0
 	
 /* void ioprt_init(void); */
@@ -37,9 +46,24 @@ _ioprt_io_r:
 	addi	-4, sp, sp
 	st.w	lp, 0[sp]
 
+	/* Games strobe the port many times a frame. Ask the pad once. */
+	ld.b	LOW_PAD_VALID[r0], r10
+	movhi	hi(_ioprt_pad), r0, r1
+	cmp	0, r10
+	ld.w	lo(_ioprt_pad)[r1], r12
+	bne	3f
+#if DET || PAD_SCRIPT
+	jal	_pad_script
+#else
 	mov	IOPRT_PAD, r6
 	jal	_eris_pad_read
+#endif
 	not	r10, r12
+	mov	1, r10
+	st.b	r10, LOW_PAD_VALID[r0]
+	movhi	hi(_ioprt_pad), r0, r1
+	st.w	r12, lo(_ioprt_pad)[r1]
+3:
 	movhi	hi(_ioprt_state), r0, r1
 	ld.b	lo(_ioprt_state)[r1], r11
 
@@ -65,7 +89,7 @@ _ioprt_io_r:
 
 	ld.w	0[sp], lp
 	addi	4, sp, sp
-	jmp	[lp]
+	jr	_cpu_kick_check
 /* SEL is high, dirpad */
 2:
 	shr	8, r12
@@ -78,7 +102,7 @@ _ioprt_io_r:
 
 	ld.w	0[sp], lp
 	addi	4, sp, sp
-	jmp	[lp]
+	jr	_cpu_kick_check
 
 /* void ioprt_io_w(u16 adr, u8 dat); */
 _ioprt_io_w:

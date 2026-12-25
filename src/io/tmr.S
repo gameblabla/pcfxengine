@@ -43,7 +43,7 @@ _tmr_io_r:
 	andi	0x80, r10, r10
 	or	r11, r10
 	st.b	r10, lo(_g_io_buf)[r1]
-	jmp	[lp]
+	jr	_cpu_kick_check
 
 _tmr_io_w:
 	movhi	hi(_g_io_buf), r0, r1
@@ -56,7 +56,7 @@ _tmr_io_w:
 	add	1, r7
 	shl	10, r7
 	st.w	r7, 24[r1]
-	jmp	[lp]
+	jr	_cpu_kick_check
 1:	/* A rising edge reloads the counter, a falling edge freezes it.
 	 * Both fold in the time elapsed since the last event. */
 	ld.b	18[r1], r10
@@ -71,7 +71,7 @@ _tmr_io_w:
 	ld.w	24[r1], r10
 	add	r12, r10
 	st.w	r10, 20[r1]
-	jmp	[lp]
+	jr	_cpu_kick_check
 3:	ld.w	20[r1], r10
 	sub	r12, r10
 	bgt	4f
@@ -86,4 +86,4 @@ _tmr_io_w:
 	st.b	r11, 17[r1]
 	ldsr	r13, psw
 4:	st.w	r10, 20[r1]
-2:	jmp	[lp]
+2:	jr	_cpu_kick_check

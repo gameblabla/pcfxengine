@@ -18,9 +18,11 @@ void mem_setmpr(int mpr, int bank);
 u8 mem_getmpr(int mpr);
 
 extern u8 g_io_buf;
+extern u8 g_cpuram[0x2000]; /* Bank F8 */
 
 extern u8 *g_hwmap[0x100]; /* Every 0x2000 */
 extern u8 *g_mprmap[0x8]; /* Every 0x2000 */
+extern u8 *g_mpr_write[0x8];
 extern u8 g_mprmap_val[0x8]; /* Every 0x2000 */
 extern MmioR8 g_iormap[0x8]; /* Every 0x400 */
 extern MmioW8 g_iowmap[0x8]; /* Every 0x400 */
