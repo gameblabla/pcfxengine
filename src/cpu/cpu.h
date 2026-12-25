@@ -75,6 +75,7 @@ void cpu_wait_irq(void);
 /* Wait loop detection, see idle.c */
 int idle_classify(u16 pc, u16 *counter);
 s32 idle_skip(s32 left, u32 pc, u32 p);
+s32 idle_spend(s32 left, s32 cost, u32 counter, u32 p);
 /* Translator, see jit/jit.c */
 void jit_init(void);
 void jit_reset(void);

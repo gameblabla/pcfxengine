@@ -32,6 +32,7 @@
 #define LOW_RP_READY	0x128E
 #define LOW_RP_STARTED	0x128F	/* the picture started since the last VBlank */
 #define LOW_RP_BASE	0x1292	/* TETSU line of a raster interrupt, less RCR */
+#define LOW_BACKDROP	0x1294	/* the border has its own color, see io/backdrop.c */
 #define LOW_JIT_LATE	0x1290	/* cycles charged ahead by translated code */
 #define LOW_DET		0x1300	/* deterministic test mode state */
 

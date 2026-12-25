@@ -153,6 +153,29 @@ _mem_w8_null:
 	ld.w	lo(_g_mprmap)[r6], r6
 	cmp	0, r6
 	be	_mem_w8_io
+#if PCE_CD_MEMORY
+	/* Many programs keep variables next to their code. A store that hits
+	 * no translated byte is just a store. Only CD RAM is ever protected. */
+	mov	r11, r12
+	shr	13, r12
+	ld.b	LOW_MPRVAL[r12], r12
+	add	r10, r6
+	andi	0xFF, r12, r12
+	addi	-0x68, r12, r12		/* RAM_FIRST */
+	shl	10, r12
+	mov	r10, r1
+	shr	3, r1
+	add	r1, r12
+	movhi	hi(_code_map), r12, r12
+	ld.b	lo(_code_map)[r12], r12
+	andi	7, r10, r1
+	shr	r1, r12
+	andi	1, r12, r0
+	bne	1f
+	st.b	r7, 0[r6]
+	jmp	[lp]
+1:
+#endif
 	mov	r11, r6
 	add	-4, sp
 	st.w	lp, 0[sp]

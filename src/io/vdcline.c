@@ -54,6 +54,11 @@ static int count;	/* entries in it, 0 once it was handed over */
  * Some effects have a split on every line, so do not start over each time. */
 static int match;
 static Split *match_live;
+/* BYR less the line for the last entry and the one before. A write that only
+ * goes on counting from there needs no replay. */
+static int byr_base, byr_prev;
+/* Values that took effect, or -1 */
+static int cr_now = -1, rcr_now = -1;
 
 static inline u32 irq_off(void)
 {
@@ -95,6 +100,7 @@ static void schedule(s32 pos)
 
 void vdc_line_reset(void)
 {
+  cr_now = rcr_now = -1;
   u32 psw = irq_off();
   for(int i = 0; i < 3; ++i) {
     splits[i][0] = (Split){FIRST, 0, 0, 0};
@@ -141,9 +147,11 @@ void vdc_frame_end(void)
 void vdc_frame_start(void)
 {
   vdc_frame_end();
+  backdrop_update();
   rec[0] = (Split){FIRST, CR & DISP, vdc_regbuf[7], vdc_regbuf[8] & 0x1FF};
   count = 1;
   match_live = 0;
+  byr_base = byr_prev = (vdc_regbuf[8] - 1) & 0x1FF;
   if(RP_LIVE[1].rcr == END) RP_LIVE[0] = rec[0];
   /* VSW + VDS, both of which count from zero, after the start of VSYNC. */
   *(volatile s16*)LOW_RP_BASE = (vdc_regbuf[12] & 0x1F) + 1 + (vdc_regbuf[12] >> 8) + 2 - 0x40;
@@ -157,6 +165,14 @@ void vdc_frame_start(void)
 int vdc_line_write(int reg, s32 left, s32 late)
 {
   int over = g_cpu.frame_left <= 0;
+  /* Handlers often write all registers whether they changed or not. */
+  if(reg == 5) {
+    if(CR == cr_now) return 0;
+    cr_now = CR;
+  } else if(reg == 6) {
+    if(vdc_regbuf[6] == rcr_now) return 0;
+    rcr_now = vdc_regbuf[6];
+  } else if(over || !count || (reg == 7 && rec[count-1].bxr == vdc_regbuf[7])) return 0;
   s32 elapsed = g_cpu.span - left;
   s32 pos = FRAME - g_cpu.frame_left + elapsed - late;
   s32 cut = 0;
@@ -198,13 +214,20 @@ int vdc_line_write(int reg, s32 left, s32 late)
       if(n > (count > 1 ? s->rcr - RCR_OF(0) : 0)) {
         s[1] = *s;
         ++s;
+        byr_prev = byr_base;
         s->rcr = RCR_OF(n);
         s->byr = NO_BYR;
         ++count;
       }
       s->disp = disp;
       s->bxr = vdc_regbuf[7];
-      if(reg == 8) s->byr = vdc_regbuf[8] & 0x1FF;
+      if(reg == 8) {
+        s->byr = vdc_regbuf[8] & 0x1FF;
+        if(count > 1) {
+          byr_base = (s->byr - n) & 0x1FF;
+          if(byr_base == byr_prev) s->byr = NO_BYR;
+        }
+      }
       /* Entries of the frame on display are only valid up to its end. */
       Split *l = RP_LIVE;
       if(l != match_live) {

@@ -346,6 +346,56 @@ _vdc_io_w:
 1:	be	_vdc_w_sel
 	jmp	[lp]
 
+/* Loops that copy to VRAM run through all of this up to _vdc_hot_end. It has to
+ * stay together: jit.c keeps such loops out of the same cache lines. */
+	.global	_vdc_hot, _vdc_hot_end
+_vdc_hot:
+#if JIT
+/* Load through the zero page pointer at host address r12: (zp),Y and (zp).
+ * Kept out of line because fetching code costs more than the calls: the
+ * 1 KiB instruction cache rarely holds a whole block for its next run.
+ * _rt_ldy adds Y to a pointer in r10, and
+ * _rt_ld takes the guest address in r10, sign-extended to 32 bits (up to 255
+ * past $7FFF is fine). All return the byte in r10, zero-extended, with the
+ * host Z flag, and clobber r11 (I/O: r1, r6-r19). */
+	.global	_rt_ldiy, _rt_ldind, _rt_ld, _rt_ldy
+_rt_ldind:
+	ld.b	1[r12], r10
+	ld.b	0[r12], r11
+	shl	8, r10
+	andi	0xFF, r11, r11
+	or	r11, r10
+	br	_rt_ld
+_rt_ldiy:
+	ld.b	1[r12], r10
+	ld.b	0[r12], r11
+	shl	8, r10
+	andi	0xFF, r11, r11
+	or	r11, r10
+_rt_ldy:
+	add	r24, r10
+_rt_ld:
+	mov	r10, r11
+	sar	11, r11
+	ld.w	LOW_JRD[r11], r11
+	add	r11, r10
+	cmp	1, r11
+	be	1f
+	ld.b	0[r10], r10
+	andi	0xFF, r10, r10
+	jmp	[lp]
+1:	add	-4, sp
+	st.w	lp, 0[sp]
+	add	-1, r10
+	andi	0x1FFF, r10, r10
+	jal	_mem_r8_io
+	ld.w	0[sp], lp
+	add	4, sp
+	andi	0xFF, r10, r10
+	jmp	[lp]
+
+#endif
+
 /* The entries below take the data in r7 and clobber r1, r7, r10. */
 _vdc_w_sel:
 	andi	0x1F, r7, r7
@@ -417,6 +467,7 @@ _vdc_w_hi:
 	add	r1, r7
 	st.h	r7, REGBUF+2[r0]
 	jmp	[lp]
+_vdc_hot_end:
 
 #if !DET
 /* CR, RCR, BXR or BYR, r10 = register * 2. Nothing that callers need lives

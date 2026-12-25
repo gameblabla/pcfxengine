@@ -47,10 +47,10 @@ static u32 budget_frame;
 #endif
 
 #if PCE_CD_MEMORY
-/* One bit per byte of CD RAM that was translated. */
+/* One bit per byte of CD RAM that was translated. mem_w8 reads it too. */
 #define RAM_FIRST 0x68
 #define RAM_BANKS 32
-static u8 code_map[RAM_BANKS][0x400];
+u8 code_map[RAM_BANKS][0x400];
 /* Bytes that the guest changed once and more often after they had been
  * translated. The latter are operands of self-modifying code: blocks read
  * them when they run, or leave the instruction to the interpreter. Otherwise
@@ -346,7 +346,7 @@ static int short_block(const Ins *i)
 {
   int len = i->imm;
   if(!len || len > 4 || !work_ram(i->arg) || (i->arg & 0x1FFF) + len > 0x2000) return 0;
-  if(i->kind == TIA) return len == 2 && is_io(i->target) && (i->target & 0x1C03) == 2;
+  if(i->kind == TIA || is_io(i->target)) return len == 2 && is_io(i->target) && (i->target & 0x1C03) == 2;
   return work_ram(i->target) && (i->target & 0x1FFF) + len <= 0x2000;
 }
 
@@ -402,7 +402,7 @@ typedef struct {
   u16 pc;
   s16 n;
 } Stub;
-enum { ST_EXIT, ST_LOCAL, ST_IDLE };
+enum { ST_EXIT, ST_LOCAL, ST_IDLE, ST_CALLS };
 static Stub stubs[MAXINS + 2];
 static int nstubs;
 static struct { u16 *at; int label; } fixes[MAXINS];
@@ -459,7 +459,7 @@ static void bcc_to(u16 *site, int cc, u16 *to)
 
 extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt_cli(void),
   rt_tam(void), rt_push16(void), rt_rts(void), rt_php(void), rt_ld(void), rt_st(void),
-  rt_stx(void), rt_jmpi(void), rt_idle(void), rt_idle_n(void), rt_idle_c(void),
+  rt_stx(void), rt_jmpi(void), rt_idle(void), rt_idle_n(void), rt_idle_c(void), rt_idle_call(void),
   rt_rti(void), rt_plp(void), rt_ldiy(void),
   rt_ldind(void), rt_stiy(void), rt_stind(void), rt_tam1(void),
   rt_ldy(void), rt_sty(void), rt_jmpw(void);
@@ -588,6 +588,16 @@ static void emit_idle(u16 pc, u16 target)
   put16(idle_counter);
 }
 
+/* Repeat a loop that may be waiting, see jit_idle_call. */
+static void emit_idle_call(u16 target)
+{
+  jump(JAL, rt_idle_call);
+  put16(target);
+  put16(2);
+  put16(1);
+  leave(target, 0);
+}
+
 static void branch_stub(int cc, int kind, u16 pc, int n)
 {
   Stub *s = &stubs[nstubs++];
@@ -621,6 +631,9 @@ static void emit_stubs(void)
       break;
     case ST_IDLE:
       emit_idle(s->pc, s->n);
+      break;
+    case ST_CALLS:
+      emit_idle_call(s->pc);
       break;
     }
   }
@@ -1337,7 +1350,7 @@ static int emit(const Ins *i, int n)
     jump(JAL, vdc_w_lo);
     break;
   case ST2: li(i->arg, 7); vdc_late(i); jump(JAL, vdc_w_hi); break;
-  case TII: {
+  case TII: if(!is_io(i->target)) {
     int from = work_ram(i->arg), to = work_ram(i->target);
     int step = (from | to | i->imm) & 1 ? 1 : 2;
     for(int k = 0; k < i->imm; k += step) {
@@ -1346,6 +1359,7 @@ static int emit(const Ins *i, int n)
     }
     break;
   }
+  /* To the VDC, two bytes: the same as TIA. */
   case TIA: {
     int from = work_ram(i->arg);
     if(from & 1) {
@@ -1523,6 +1537,22 @@ static int idle_loop(const Ins *i)
   return 0;
 }
 
+/* Does the loop closed by this instruction call subroutines? */
+static int loop_calls(const Ins *i)
+{
+#if NO_IDLE
+  return 0;
+#endif
+  u16 pc = i->target;
+  if(pc >> 13 != block_page || i->pc < pc || i->pc - pc > 64) return 0;
+  while(pc < i->pc) {
+    int op = block_code[pc & 0x1FFF];
+    if(op == 0x20 || op == 0x44) return 1;
+    pc += modelen[optab[op][1]];
+  }
+  return 0;
+}
+
 static void emit_block(int n, int end)
 {
   Ins *last = &ins[n - 1];
@@ -1584,6 +1614,7 @@ static void emit_block(int n, int end)
       int cc = condition(i), e = entry_of(i->target);
       u16 *to = e > 0 ? jit_cache + e * 4 : NULL;
       if(idle) branch_stub(cc, ST_IDLE, i->pc, i->target);
+      else if(loop_calls(i)) branch_stub(cc, ST_CALLS, i->target, 0);
       else if(to && out - to < 126 && to - out < 126) {
         ++out;
         bcc_to(out - 1, cc, to);
@@ -1594,7 +1625,8 @@ static void emit_block(int n, int end)
       case BRA:
         if(idle) {
           emit_idle(i->pc, i->target);
-        } else leave(i->target, 0);
+        } else if(loop_calls(i)) emit_idle_call(i->target);
+        else leave(i->target, 0);
         break;
       case BSR: case JSR:
         li(next - 1, 10);
@@ -1603,6 +1635,7 @@ static void emit_block(int n, int end)
         break;
       case JMP:
         if(idle) emit_idle(i->pc, i->target);
+        else if(loop_calls(i)) emit_idle_call(i->target);
         else leave(i->arg, 0);
         break;
       case JMI:
@@ -1648,6 +1681,27 @@ static void emit_block(int n, int end)
     jump(JR, host[fixes[i].label]);
     out = save;
   }
+}
+
+static int writes_vdc(int n)
+{
+  for(int i = 0; i < n; ++i)
+    if(ins[i].kind == ST1 || ins[i].kind == ST2 || (ins[i].mode == AB && ins[i].kind >= STA
+       && ins[i].kind <= STZ && is_io(ins[i].arg) && (ins[i].arg & 0x1C02) == 2)) return 1;
+  return 0;
+}
+
+/* Copy loops would lose half of their speed if they evicted the routines they
+ * call from the 1 KiB direct mapped instruction cache, and back. Returns the
+ * next address where a block of this size does not. */
+static u32 clear_of_hot(u32 at, u32 size)
+{
+  extern u8 vdc_hot[], vdc_hot_end[];
+  u32 hot = (u32)vdc_hot & ~31, len = ((u32)vdc_hot_end + 31 & ~31) - hot;
+  if(size + len > 1024 - 32) return at;
+  u32 first = at & ~31;
+  if(((hot - first) & 1023) >= (at - first) + size && ((first - hot) & 1023) >= len) return at;
+  return at + ((hot + len - at) & 1023);
 }
 
 /* Have the instruction after an interpreted one translated when reached. */
@@ -1720,6 +1774,15 @@ u32 jit_translate(u16 pc)
   out = cache_pos;
   *e = (out + 4 - jit_cache) / 4;	/* after the call to rt_bail */
   emit_block(n, end);
+  if(writes_vdc(n)) {
+    u32 size = (u32)out - (u32)cache_pos;
+    u32 at = clear_of_hot((u32)cache_pos, size);
+    if(at != (u32)cache_pos && at + size < (u32)jit_cache + JIT_CACHE_SIZE) {
+      out = cache_pos = (u16*)at;
+      *e = (out + 4 - jit_cache) / 4;
+      emit_block(n, end);
+    }
+  }
   cache_pos = (u16*)(((u32)out + 7) & ~7);
   if(end == END_INTERP) mark_next(ins[n].pc);
 
@@ -1738,4 +1801,220 @@ u32 jit_translate(u16 pc)
 #endif
   clear_icache();
   return (u32)block_host;
+}
+
+/* ---- wait loops with calls ---- */
+
+/* Loops that wait for the CD or a button often call subroutines, which store
+ * to memory. Try one iteration without touching anything. If it leaves all
+ * registers and all memory as they are, so will the others until the next
+ * event. Stores go to a log, as the stack may change on the way. */
+#define TRY_INS 80
+#define TRY_LOG 24
+static struct { u16 adr; u8 val; } wlog[TRY_LOG];
+static int nlog, logged_code, try_bad;
+
+static u8 try_read(u16 a)
+{
+  for(int i = 0; i < nlog; ++i) if(wlog[i].adr == a) return wlog[i].val;
+  u8 *p = g_mprmap[a >> 13];
+  if(p) return p[a & 0x1FFF];
+  /* The bus phase of the CD drive only changes on a write to it or between
+   * runs of the core. */
+  if((a & 0x1FFF) == 0x1800 && g_cd_mode) return ext1_io_r(0, 0, 0);
+  try_bad = 1;
+  return 0;
+}
+
+static u8 try_fetch(u16 a)
+{
+  u8 *p = g_mprmap[a >> 13];
+  if(logged_code || !p) return try_read(a);
+  return p[a & 0x1FFF];
+}
+
+static void try_write(u16 a, u8 v)
+{
+  int i = 0;
+  while(i < nlog && wlog[i].adr != a) ++i;
+  /* A page mapped twice would get past the log. */
+  if(i == TRY_LOG || !g_mprmap[a >> 13] || (a >> 13 != 1 && g_mprmap_val[a >> 13] == 0xF8)) {
+    try_bad = 1;
+    return;
+  }
+  if(i == nlog) wlog[nlog++].adr = a;
+  wlog[i].val = v;
+  if(a >> 13 != 1) logged_code = 1;
+}
+
+/* Cycles of one iteration of the loop at start, or 0 if it does something. */
+static int try_loop(u16 start)
+{
+  u8 a = g_cpu.a, x = g_cpu.x, y = g_cpu.y, s = g_cpu.s;
+  int c = g_cpu.p & 1, z = !(g_cpu.p & PFLG_Z), n = g_cpu.p & PFLG_N, v = g_cpu.p & PFLG_V;
+  int cost = 0;
+  u16 pc = start;
+  nlog = logged_code = try_bad = 0;
+#define NZ8(r) (z = n = (r))
+#define PUSH(b) (try_write(0x2100 | s, (b)), --s)
+#define PULL() (++s, try_read(0x2100 | s))
+  for(int count = 0; count < TRY_INS && !try_bad; ++count) {
+    int op = try_fetch(pc), kind = optab[op][0], mode = optab[op][1], len = modelen[mode];
+    u8 b1 = len > 1 ? try_fetch(pc + 1) : 0, b2 = len > 2 ? try_fetch(pc + 2) : 0, m;
+    u16 at = 0, next = pc + len;
+    int take = 0;
+    cost -= cpu_tbl_base[op] >> 24;
+    switch(mode) {
+    case IMP: case IM: case REL: break;
+    case ZP: case ZPREL: at = 0x2000 | b1; break;
+    case ZPX: at = 0x2000 | (u8)(b1 + x); break;
+    case ZPY: at = 0x2000 | (u8)(b1 + y); break;
+    case IND: case IY:
+      at = try_read(0x2000 | b1) | try_read(0x2000 | (u8)(b1 + 1)) << 8;
+      if(mode == IY) at += y;
+      break;
+    case AB: at = b1 | b2 << 8; break;
+    case ABX: at = (b1 | b2 << 8) + x; break;
+    case ABY: at = (b1 | b2 << 8) + y; break;
+    default: return 0;
+    }
+#define OPERAND (mode == IM ? b1 : try_read(at))
+    switch(kind) {
+    case LDA: a = OPERAND; NZ8(a); break;
+    case LDX: x = OPERAND; NZ8(x); break;
+    case LDY: y = OPERAND; NZ8(y); break;
+    case STA: try_write(at, a); break;
+    case STX: try_write(at, x); break;
+    case STY: try_write(at, y); break;
+    case STZ: try_write(at, 0); break;
+    case AND: a &= OPERAND; NZ8(a); break;
+    case ORA: a |= OPERAND; NZ8(a); break;
+    case EOR: a ^= OPERAND; NZ8(a); break;
+    case CMP: case CPX: case CPY: {
+      u8 r = kind == CMP ? a : kind == CPX ? x : y;
+      m = OPERAND;
+      c = r >= m;
+      NZ8((u8)(r - m));
+      break;
+    }
+    case ADC: case SBC: {
+      m = OPERAND;
+      if(kind == SBC) m ^= 0xFF;
+      int r = a + m + c;
+      v = (a ^ r) & (m ^ r) & 0x80;
+      c = r >> 8;
+      a = r;
+      NZ8(a);
+      break;
+    }
+    case BIT: m = OPERAND; z = a & m; n = m; v = m & 0x40; break;
+    case ASL: case LSR: case ROL: case ROR: case INC: case DEC: {
+      m = mode == IMP ? a : try_read(at);
+      int old = c;
+      if(kind == ASL || kind == ROL) {
+        c = m >> 7;
+        m = m << 1 | (kind == ROL && old);
+      } else if(kind == LSR || kind == ROR) {
+        c = m & 1;
+        m = m >> 1 | (kind == ROR ? old << 7 : 0);
+      } else m += kind == INC ? 1 : -1;
+      if(mode == IMP) a = m;
+      else try_write(at, m);
+      NZ8(m);
+      break;
+    }
+    case RMB: try_write(at, try_read(at) & ~(1 << (op >> 4))); break;
+    case SMB: try_write(at, try_read(at) | 1 << (op >> 4 & 7)); break;
+    case BBR: take = !(try_read(at) >> (op >> 4) & 1); break;
+    case BBS: take = try_read(at) >> (op >> 4 & 7) & 1; break;
+    case BPL: take = !(n & 0x80); break;
+    case BMI: take = n & 0x80; break;
+    case BVC: take = !v; break;
+    case BVS: take = v; break;
+    case BCC: take = !c; break;
+    case BCS: take = c; break;
+    case BNE: take = z; break;
+    case BEQ: take = !z; break;
+    case BRA: next += (s8)b1; break;
+    case BSR: case JSR:
+      --next;
+      PUSH(next >> 8);
+      PUSH(next);
+      next = kind == JSR ? at : (u16)(next + 1 + (s8)b1);
+      break;
+    case JMP: next = at; break;
+    case RTS:
+      next = PULL();
+      next |= PULL() << 8;
+      ++next;
+      break;
+    case PHA: PUSH(a); break;
+    case PHX: PUSH(x); break;
+    case PHY: PUSH(y); break;
+    case PLA: a = PULL(); NZ8(a); break;
+    case PLX: x = PULL(); NZ8(x); break;
+    case PLY: y = PULL(); NZ8(y); break;
+    case CLC: c = 0; break;
+    case SEC: c = 1; break;
+    case CLV: v = 0; break;
+    case CLA: a = 0; break;
+    case CLX: x = 0; break;
+    case CLY: y = 0; break;
+    case INX: ++x; NZ8(x); break;
+    case INY: ++y; NZ8(y); break;
+    case DEX: --x; NZ8(x); break;
+    case DEY: --y; NZ8(y); break;
+    case TXA: a = x; NZ8(a); break;
+    case TYA: a = y; NZ8(a); break;
+    case TAX: x = a; NZ8(x); break;
+    case TAY: y = a; NZ8(y); break;
+    case SAX: m = a; a = x; x = m; break;
+    case SAY: m = a; a = y; y = m; break;
+    case SXY: m = x; x = y; y = m; break;
+    case NOP: break;
+    default: return 0;
+    }
+    if(take) {
+      next += (s8)(mode == ZPREL ? b2 : b1);
+      cost += 2;
+    }
+    pc = next;
+    if(pc == start) {
+      if(try_bad || a != g_cpu.a || x != g_cpu.x || y != g_cpu.y || s != g_cpu.s
+         || c != (g_cpu.p & 1) || !z != !!(g_cpu.p & PFLG_Z)
+         || !(n & 0x80) != !(g_cpu.p & PFLG_N) || !v != !(g_cpu.p & PFLG_V)) return 0;
+      for(int i = 0; i < nlog; ++i)
+        if(g_mprmap[wlog[i].adr >> 13][wlog[i].adr & 0x1FFF] != wlog[i].val) return 0;
+      return cost;
+    }
+  }
+  return 0;
+}
+
+/* Called by _rt_idle_call with the registers in g_cpu. Returns the new
+ * countdown. Loops that do work are tried less and less often. */
+s32 jit_idle_call(s32 left, s16 *data)
+{
+  data[1] = 1;
+  if(left <= 0) return left;
+#if !DET
+  /* Time runs freely now unless idle_spend can wait. */
+  if(g_cpu.frame_left <= 0 && !g_cpu.frame_ready) {
+    data[1] = 8;
+    return left;
+  }
+#endif
+  int cost = try_loop(data[0]);
+  if(!cost) {
+    if(data[2] < 256) data[2] *= 2;
+    else if(++data[2] == 260) {
+      /* It works. Branch over the call and its data from now on. */
+      data[-2] = 0x8000 | (CC_ALWAYS << 9) | 10;
+      clear_icache();
+    }
+    data[1] = data[2];
+    return left;
+  }
+  data[2] = 1;
+  return idle_spend(left, cost, 0, g_cpu.p);
 }

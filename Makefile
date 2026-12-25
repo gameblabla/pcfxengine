@@ -40,7 +40,7 @@ OBJECTS        = src/main.o src/emu.o src/det.o \
 		src/io/cdrom.o src/io/ext2.o \
 			src/io/intctrl.o src/io/ioprt.o \
 			src/io/psg.o src/io/tmr.o \
-			src/io/vce.o src/io/vdc.o src/io/vdcline.o \
+			src/io/vce.o src/io/backdrop.o src/io/vdc.o src/io/vdcline.o \
 		src/ui/ui.o
 
 ifeq ($(CPU_CORE),c)

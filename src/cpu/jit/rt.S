@@ -146,6 +146,31 @@ _rt_idle_c:
 	add	4, sp
 	br	rt_idle_done
 
+/* Second half of _rt_idle_call: ask jit_idle_call and go on after the data. */
+idle_call_try:
+	add	-4, sp
+	st.w	lp, 0[sp]
+	mov	ERG_P, r19
+	JIT_FOLD
+	mov	ERG_P, r8
+	mov	r19, ERG_P
+	mov	r8, r21			/* gets the overflow bit back */
+	shl	1, r21
+	st.b	r8, 0x0B[ERG_CPU]
+	st.b	ERG_S, 0x08[ERG_CPU]
+	st.b	ERG_A, 0x0A[ERG_CPU]
+	st.b	ERG_X, 0x0C[ERG_CPU]
+	st.b	ERG_Y, 0x0D[ERG_CPU]
+	mov	ERG_LEFT, r6
+	mov	lp, r7
+	jal	_jit_idle_call
+	mov	r10, ERG_LEFT
+	jal	_cpu_kick_check
+	ld.w	0[sp], lp
+	add	4, sp
+	add	6, lp
+	jmp	[lp]
+
 /* Count or translate the block at r29. r11 = table entry address or <= 2,
  * r13 = entry. Returns its host address in r13, or 0. Preserves the guest
  * registers. */
@@ -174,6 +199,19 @@ jit_miss:
 
 	.global	_jit_live, _jit_live_end
 _jit_live:
+
+/* A loop with calls in it is about to repeat. It may still only wait for
+ * something. Data: loop PC, iterations until the next try, their number the
+ * last time. */
+	.global	_rt_idle_call
+_rt_idle_call:
+	ld.h	2[lp], r10
+	add	-1, r10
+	st.h	r10, 2[lp]
+	ble	1f
+	add	6, lp
+	jmp	[lp]
+1:	jr	idle_call_try
 
 /* Continue at guest address r29. The first entry takes it sign-extended. */
 	.global	_rt_dispatch, _rt_jmpw
@@ -481,48 +519,7 @@ _rt_php:
 	ori	0x100, ERG_S, ERG_S
 	jmp	[lp]
 
-/* Load through the zero page pointer at host address r12: (zp),Y and (zp).
- * Kept out of line because fetching code costs more than the calls: the
- * 1 KiB instruction cache rarely holds a whole block for its next run.
- * _rt_ldy adds Y to a pointer in r10, and
- * _rt_ld takes the guest address in r10, sign-extended to 32 bits (up to 255
- * past $7FFF is fine). All return the byte in r10, zero-extended, with the
- * host Z flag, and clobber r11 (I/O: r1, r6-r19). */
-	.global	_rt_ldiy, _rt_ldind, _rt_ld, _rt_ldy
-_rt_ldind:
-	ld.b	1[r12], r10
-	ld.b	0[r12], r11
-	shl	8, r10
-	andi	0xFF, r11, r11
-	or	r11, r10
-	br	_rt_ld
-_rt_ldiy:
-	ld.b	1[r12], r10
-	ld.b	0[r12], r11
-	shl	8, r10
-	andi	0xFF, r11, r11
-	or	r11, r10
-_rt_ldy:
-	add	ERG_Y, r10
-_rt_ld:
-	mov	r10, r11
-	sar	11, r11
-	ld.w	LOW_JRD[r11], r11
-	add	r11, r10
-	cmp	1, r11
-	be	1f
-	ld.b	0[r10], r10
-	andi	0xFF, r10, r10
-	jmp	[lp]
-1:	add	-4, sp
-	st.w	lp, 0[sp]
-	add	-1, r10
-	andi	0x1FFF, r10, r10
-	jal	_mem_r8_io
-	ld.w	0[sp], lp
-	add	4, sp
-	andi	0xFF, r10, r10
-	jmp	[lp]
+/* _rt_ldiy, _rt_ldind, _rt_ldy and _rt_ld are in vdc.S. */
 
 /* Store r7 likewise. Clobbers r10-r12. */
 	.global	_rt_stiy, _rt_stind, _rt_st, _rt_sty

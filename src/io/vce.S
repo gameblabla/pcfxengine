@@ -91,7 +91,28 @@ _vce_palcache:
 	.space	2*512
 	
 /* void vce_init(void); */
+/* Send all guest colors. vce_tia relies on the TETSU showing them. */
+	.global	_vce_refresh
 _vce_init:
+_vce_refresh:
+	movhi	hi(_vce_palcache), r0, r13
+	movea	lo(_vce_palcache), r13, r13
+	mov	1, r11
+	mov	2, r12
+	movea	512, r0, r15
+	mov	0, r14
+	out.h	r11, VCE_BASE+0[r0]
+	out.h	r14, VCE_BASE+4[r0]
+	out.h	r12, VCE_BASE+0[r0]
+1:	ld.h	0[r13], r10
+	add	2, r13
+	shl	1, r10
+	movhi	hi(_rgb2yuv_tbl), r10, r10
+	ld.h	lo(_rgb2yuv_tbl)[r10], r10
+	out.h	r10, VCE_BASE+4[r0]	/* moves on to the next entry */
+	add	1, r14
+	cmp	r15, r14
+	bne	1b
 	jmp	[lp]
 
 /* void vce_reset(void); */
@@ -164,6 +185,16 @@ _vce_io_w_0:
 	out.h	r7, VCE_BASE+4[r0]
 	jmp	[lp]
 
+/* void vce_show(u32 entry, u32 color); */
+	.global	_vce_show
+_vce_show:
+	mov	1, r1
+	out.h	r1, VCE_BASE+0[r0]
+	out.h	r6, VCE_BASE+4[r0]
+	mov	2, r1
+	mov	r7, r10
+	br	show_color
+
 _vce_w_alo:
 _vce_io_w_2:
 	ld.b	PENDING[r0], r10
@@ -178,6 +209,12 @@ _vce_io_w_2:
 	out.h	r1, VCE_BASE+0[r0]
 	out.h	r10, VCE_BASE+4[r0]
 	st.b	r7, TBLADR[r0]
+	ld.b	LOW_BACKDROP[r0], r7
+	cmp	0, r7
+	be	1f
+	andi	0xEF, r10, r0
+	be	9f
+1:
 	shl	1, r10
 	movhi	hi(_vce_palcache), r10, r10
 	mov	2, r1
@@ -218,7 +255,10 @@ _vce_io_w_5:
 	st.b	r7, 1[r10]
 	mov	2, r1
 	st.b	r0, PENDING[r0]
+	ld.b	LOW_BACKDROP[r0], r7
+	cmp	0, r7
 	ld.h	0[r10], r10
+	bne	8f
 show_color:
 	shl	1, r10
 	movhi	hi(_rgb2yuv_tbl), r10, r10
@@ -226,6 +266,13 @@ show_color:
 	out.h	r1, VCE_BASE+0[r0]
 	out.h	r10, VCE_BASE+4[r0]
 	jmp	[lp]
+
+8:	/* backdrop.c looks after entries 0 and $110 */
+	ld.h	TBLADR[r0], r7
+	add	-1, r7
+	andi	0xEF, r7, r0
+	bne	show_color
+9:	jmp	[lp]
 
 /* TIA to the data port: r8 bytes, an even number, from host address r6.
  * Returns 1. */
@@ -238,7 +285,15 @@ _vce_tia:
 	movea	lo(_rgb2yuv_tbl), r14, r14
 	mov	1, r1
 	mov	2, r15
+	ld.b	LOW_BACKDROP[r0], r17
 	shl	1, r11
+	ld.b	PENDING[r0], r10
+	cmp	0, r10
+	be	1f
+	mov	r13, r12	/* not shown yet: make it differ */
+	add	r11, r12
+	mov	-1, r10
+	st.h	r10, 0[r12]
 1:	ld.b	0[r6], r10
 	ld.b	1[r6], r12
 	andi	0xFF, r10, r10
@@ -247,17 +302,25 @@ _vce_tia:
 	or	r12, r10
 	mov	r13, r12
 	add	r11, r12
+	/* Fades send the whole palette every frame. Most of it stays. */
+	ld.h	0[r12], r16
+	cmp	r10, r16
+	be	2f
 	st.h	r10, 0[r12]
 	shl	1, r10
 	add	r14, r10
 	ld.h	0[r10], r10
 	mov	r11, r12
 	shr	1, r12
-	out.h	r1, VCE_BASE+0[r0]
+	cmp	0, r17
+	be	3f
+	andi	0xEF, r12, r0
+	be	2f
+3:	out.h	r1, VCE_BASE+0[r0]
 	out.h	r12, VCE_BASE+4[r0]
 	out.h	r15, VCE_BASE+0[r0]
 	out.h	r10, VCE_BASE+4[r0]
-	add	2, r11
+2:	add	2, r11
 	andi	0x3FF, r11, r11
 	add	2, r6
 	add	-2, r8

@@ -146,6 +146,8 @@ void ui_init(void)
 static u32 ui_oldpad;
 static u32 ui_dbgdisp;
 
+int ui_debugging(void) { return ui_dbgdisp != 0; }
+
 void ui_setup(void)
 {
   printstr("DEM DEBUGGINZ", 9,0x10, 1);
@@ -271,10 +273,12 @@ void ui_update(void)
   }
 
   if(!ui_dbgdisp && dbgdisp) { /* turn on */
+    backdrop_off();
     ui_tetsu_set_mode(1);
     ui_tetsu_set_pal();
   }else if(ui_dbgdisp && !dbgdisp) { /* turn off */
     ui_tetsu_set_mode(0);
+    vce_refresh();	/* the text used some of its entries */
   }
 
   if(dbgdisp) {

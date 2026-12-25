@@ -149,21 +149,10 @@ s32 idle_count(s32 left, s32 cost, u32 counter, int finish)
   return left;
 }
 
-/* Called after the loop's branch at pc was taken, with the live countdown.
- * Returns the new countdown. */
-s32 idle_skip(s32 left, u32 pc, u32 p)
+/* Let a wait loop with this cost pass the time to the next event. Returns the
+ * new countdown. */
+s32 idle_spend(s32 left, s32 cost, u32 counter, u32 p)
 {
-  u16 counter;
-#if NO_IDLE
-  return left;
-#endif
-  int cost = idle_classify(pc, &counter);
-  if(!cost) {
-    ((u16*)LOW_IDLE_NEG)[pc & 0x3F] = pc;
-    return left;
-  }
-  int shift = g_cpu.speed ? 0 : 2;
-
 #if !DET
   /* The guest finished its frame early. Hold its clock until the display
    * catches up, so its timer keeps time with the picture. */
@@ -182,10 +171,22 @@ s32 idle_skip(s32 left, u32 pc, u32 p)
   if(g_cpu.frame_left <= 0) return left;
 #endif
 
-  if(!counter) {
-    s32 n = (left - 1) / (cost << shift);
-    return left - n * (cost << shift);
-  }
+  if(!counter) return left - (left - 1) / cost * cost;
+  return idle_count(left, cost, counter, 0);
+}
 
-  return idle_count(left, cost << shift, counter, 0);
+/* Called after the loop's branch at pc was taken, with the live countdown.
+ * Returns the new countdown. */
+s32 idle_skip(s32 left, u32 pc, u32 p)
+{
+  u16 counter;
+#if NO_IDLE
+  return left;
+#endif
+  int cost = idle_classify(pc, &counter);
+  if(!cost) {
+    ((u16*)LOW_IDLE_NEG)[pc & 0x3F] = pc;
+    return left;
+  }
+  return idle_spend(left, g_cpu.speed ? cost : cost << 2, counter, p);
 }
