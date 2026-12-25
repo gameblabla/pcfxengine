@@ -1,4 +1,5 @@
 #include "top.h"
+#include "low.h"
 
 void ui_king_setup(void)
 {
@@ -315,7 +316,7 @@ static const struct { char *name; u8 cd, card; } items[] = {
   {PCE_CD_MEMORY == 2 ? "Arcade CD-ROM2" : "CD-ROM2 / Super CD", 1, 0},
 #endif
 };
-#define ITEMS (int)(sizeof(items) / sizeof(items[0]))
+#define ITEMS (int)(sizeof(items) / sizeof(items[0]))	/* and below them the speed of the drive */
 #endif
 
 /* The program for the Arcade Card has no menu if it comes second: the disc is in the drive already. */
@@ -324,7 +325,7 @@ void ui_boot(void)
 #if CD_GAMES && DISC_PART != 2
   {
     u32 old = ~0u;
-    int swap = 0, item = 0;
+    int swap = 0, item = 0, slow = 0;
     ui_tetsu_set_pal();
     tetsu_set_palette(0, 0x18a7);
     tetsu_set_palette(KING_PAL_BASE+2, 0xd0b3);
@@ -346,17 +347,23 @@ void ui_boot(void)
           ink = i == item ? 1 : 3;
           printstr(items[i].name, 8, 80 + i * 22, 1);
         }
+        ink = item == ITEMS ? 1 : 3;
+        printstr(slow ? "CD speed: 1X original" : "CD speed: 2X fast", 8, 80 + ITEMS * 22, 1);
         ink = 2;
         printstr(">", 5, 80 + item * 22, 1);
         ink = 1;
-        printstr(ITEMS > 1 ? "Up/Down  Move   I  Select" : "I  Select", 4, 174, 0);
+        printstr(item == ITEMS ? "Up/Down  Move   I  Change" : "Up/Down  Move   I  Select", 4, 200, 0);
       }
       for(;;) {
         u32 pad = boot_pad, down = pad & ~old;
         old = pad;
-        if(!swap && ITEMS > 1 && (down & 0x500)) {
-          item += down & 0x400 ? 1 : ITEMS - 1;
-          if(item >= ITEMS) item -= ITEMS;
+        if(!swap && (down & 0x500)) {
+          item += down & 0x400 ? 1 : ITEMS;
+          if(item > ITEMS) item -= ITEMS + 1;
+          break;
+        }
+        if(!swap && item == ITEMS && (down & 0xA01)) {
+          slow ^= 1;
           break;
         }
         if(swap && (down & 2)) {
@@ -372,6 +379,7 @@ void ui_boot(void)
     }
 start:
     while(boot_pad & 1) {}
+    LOW8(LOW_CD_1X) = slow;
 #if CD_OR_HUCARD
     g_cd_mode = items[item].cd;
 #endif

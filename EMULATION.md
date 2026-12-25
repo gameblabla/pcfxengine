@@ -130,6 +130,22 @@ Boot `fxeng_cd.cue`. Use Up or Down and button I. At the swap prompt,
 replace the boot disc with a PC Engine game disc without resetting.
 Press I after closing the drive, or II to go back. The game starts at once.
 
+### CD speed
+
+The last entry of the menu, changed with Left, Right or I. It starts at 2X.
+
+The drive of the PC-FX reads data at double speed and audio at normal speed, and its firmware chooses that itself. NEC's
+SCSI reference has no command for it (page 2BH of MODE SELECT is the pitch of audio), so the menu does not change the drive. It
+decides when the guest gets the sectors:
+
+- 2X: as soon as they are there. Loads are as short as they can be, but a game that counts on the pace of the drive gets its data too early.
+- 1X: the first after three sectors of time, then 75 per second of guest time (`read_chunk` in `cdrom.c`). Until then the
+  bus shows no REQ. `AD_TRANS` gets all of its data at once and returns when the time is over (`AD_WAIT`).
+
+The V810 still waits for the drive at 1X, so loads take longer than on a PC Engine: the picture stands still for each read of up to
+64 sectors (16 with the Arcade Card), and the time of the sectors comes on top. The setting is at $7C00, as the startup code of the second program
+clears what is below. `tests/drivespeed.py` measures both speeds for all ways to read. No game that needs 1X has been tried yet.
+
 ### The native CD BIOS
 
 `src/bios/bios.c` does the calls of the System Card 3 in C, as well as its interrupt

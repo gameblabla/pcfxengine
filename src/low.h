@@ -1,5 +1,5 @@
 /* Fixed layout of the PC-FX RAM below the program, which nothing else uses
- * ($7C00 and up belongs to the BIOS). r0-relative loads and stores reach all
+ * ($7E00 and up belongs to the BIOS, and libgamefx only uses $7C00 for directories). r0-relative loads and stores reach all
  * of it in one instruction. Shared by C and assembly. */
 #ifndef FXENG_LOW_H_
 #define FXENG_LOW_H_
@@ -59,6 +59,9 @@
 #define LOW_JIT_FAR_SIZE 0x400
 #define LOW_JIT_SPARSE	0x5800	/* Arcade build: JIT_TABLES * 8 pointers, see new_chunk */
 #define LOW_JIT_MARKS	0x5B00	/* CD builds: 4 KiB, see mark_of */
+
+#define LOW_CD_1X	0x7C00	/* 1: sectors arrive as on a PC Engine, see io/cdrom.c. The menu sets it for both
+				 * programs of the disc. The startup code of the second clears what is below. */
 
 /* From this period on, translated blocks do not run past its end, see rt_bail. */
 #ifndef TIMER_EXACT
