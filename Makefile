@@ -50,7 +50,7 @@ OBJECTS        = src/main.o src/emu.o src/det.o \
 		src/mem.o src/memintf.o \
 		src/rom/hes.o src/rom/rom.o src/rom/tmprom.o \
 		src/cpu/cpu.o src/cpu/idle.o \
-		src/bios/bios.o src/bios/trap.o \
+		src/bios/bios.o src/bios/psg.o src/bios/trap.o \
 		src/io/cdrom.o src/io/arcade.o src/io/ext2.o \
 			src/io/intctrl.o src/io/ioprt.o \
 			src/io/psg.o src/io/tmr.o \
@@ -132,7 +132,7 @@ src/cpu/jit/jit.o: src/cpu/jit/jit.h
 src/rom/tmprom.o: .FORCE
 src/mem.o src/io/arcade.o: src/cdmem.h .FORCE
 src/io/cdrom.o: src/io/adpcm.h src/bios/bios.h
-src/bios/bios.o: src/bios/bios.h src/low.h .FORCE
+src/bios/bios.o src/bios/psg.o: src/bios/bios.h src/bios/psgdata.h src/low.h .FORCE
 src/cpu/c/core.o: src/cpu/c/core.c src/cpu/c/ops.inc.c src/cpu/c/prims.inc.c
 
 %.o: %.S

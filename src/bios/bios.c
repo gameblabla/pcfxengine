@@ -65,7 +65,7 @@ enum {
   MA_MUL8U, MA_MUL8S, MA_MUL16U, MA_DIV16S, MA_DIV16U, MA_SQRT, MA_SIN, MA_COS, MA_ATNI, PSG_BIOS, GRP_BIOS,
   EX_MEMOPEN, PSG_DRIVER, EX_COLORCMD, MA_MUL16S = 79, MA_DIV8U, RESET, CALLS,
   /* Not for games */
-  IRQ1 = CALLS, IRQ1_PSG, IRQ1_VSYNC, IRQ1_RCR, IRQ2, TIMER, CD_MORE, AD_MORE, BOOT_DISC, BOOT_LOADED,
+  IRQ1 = CALLS, IRQ1_VSYNC, IRQ1_RCR, IRQ2, TIMER, CD_MORE, AD_MORE, BOOT_DISC, BOOT_LOADED,
   BOOT_COLORS, BOOT_MAP, BOOT_PICTURE, BOOT_GO, TRAPS,
   PRINT = TRAPS	/* in bank 1 */
 };
@@ -76,8 +76,6 @@ enum {
 #define VECTORS (STUBS + 0x70)
 #define RTI_AT 0xE8E2	/* unused hooks point here */
 #define PRINT_AT 0xC950	/* a routine of the card's own title in bank 1, which Valis calls */
-#define CARD_PSG 0xE6CF	/* the driver of the card */
-#define CARD_TIMER 0xE6B6
 
 /* The PSG and graphics drivers and two calls after them. Counts
  * calls that a game made without a card to do them. */
@@ -86,7 +84,7 @@ static u8 have_card;
 
 static int native(int n)
 {
-  return n <= BM_FILES || (n >= EX_GETVER && n <= MA_ATNI) || n == EX_MEMOPEN || n == EX_COLORCMD || n >= MA_MUL16S;
+  return n <= BM_FILES || (n >= EX_GETVER && n <= MA_ATNI) || n == EX_MEMOPEN || n == EX_COLORCMD || n >= MA_MUL16S || n == PSG_BIOS || n == PSG_DRIVER;
 }
 
 void bios_install(u8 *bank, int card)
@@ -1241,10 +1239,8 @@ static void irq1(int stage)
     vdc_word(W(BYR));
     color_command();
     ++R(RANDOM);
-    if (Z(PSG_MODE) == 1 && have_card)
-      CALL(CARD_PSG, IRQ1_PSG);
-    /* fall through */
-  case IRQ1_PSG:
+    if (Z(PSG_MODE) == 1)
+      charge(psg_step());
     charge(200);
     if (read_pads()) {
       g_cpu.pc = W(V_RESET);
@@ -2222,6 +2218,11 @@ static int simple(int n)
     set_c(0);
     break;
   case EX_COLORCMD: color_command(); break;
+  case PSG_BIOS:
+    A = psg_call(Z(DH), Z(AL), Z(AH));
+    set_nz(X);	/* the card restores X last */
+    break;
+  case PSG_DRIVER: charge(psg_step()); break;
   case MA_MUL8U: case MA_MUL8S: case MA_MUL16U: case MA_DIV16S: case MA_DIV16U: case MA_SQRT: case MA_SIN:
   case MA_COS: case MA_ATNI: case MA_MUL16S: case MA_DIV8U: math(n); break;
   case BM_FORMAT: case BM_FREE: case BM_READ: case BM_WRITE: case BM_DELETE: case BM_FILES: backup(n); break;
@@ -2317,15 +2318,13 @@ void bios_trap(void)
     print_list();
     rts();
     break;
-  case IRQ1: case IRQ1_PSG: case IRQ1_VSYNC: case IRQ1_RCR: irq1(n); break;
+  case IRQ1: case IRQ1_VSYNC: case IRQ1_RCR: irq1(n); break;
   case IRQ2: irq2(); break;
   case TIMER:
-    if (have_card)
-      g_cpu.pc = CARD_TIMER;
-    else {
-      io_w(0x1403, 0);
-      rti();
-    }
+    io_w(0x1403, 0);
+    if (!Z(PSG_BUSY) && !Z(PSG_MODE))
+      charge(psg_step());
+    rti();
     break;
   case BOOT_DISC: boot_disc(); break;
   case BOOT_LOADED: boot_loaded(); break;
