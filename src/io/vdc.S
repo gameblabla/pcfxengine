@@ -168,8 +168,13 @@ _vdc_irq_handler:
 	st.b	r0, LOW_RP_STARTED[r0]
 	/* Have the timer warn a guest that is late for the first split. Its
 	 * ticks are 15 clocks, 91 to a line, so it comes a little early. */
+	/* But if the guest was interrupted (2) and has yet to notice, it still has to set
+	 * its raster clock ahead, or the scroll of the status bar gets recorded for the top. */
+	ld.b	LOW_RP_LATE[r0], r12
+	cmp	1, r12
+	bne	3f
 	st.b	r0, LOW_RP_LATE[r0]
-	out.h	r0, TIMER_CONTROL[r0]
+3:	out.h	r0, TIMER_CONTROL[r0]
 	ld.h	8[r11], r12
 	ld.h	LOW_RP_TOP[r0], r13
 	addi	-0x3FF, r12, r0
