@@ -8,7 +8,7 @@
  * drops all translations. */
 #ifndef JIT_CACHE_SIZE
 #if PCE_CD_MEMORY == 2	/* The Arcade Card leaves less room. */
-#define JIT_CACHE_SIZE 0x27000
+#define JIT_CACHE_SIZE 0x2A000
 #elif PCE_CD_MEMORY && !CD_OR_HUCARD	/* what HuCards leave to CD games */
 #define JIT_CACHE_SIZE 0x80000
 #else

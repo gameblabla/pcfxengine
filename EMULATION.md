@@ -196,7 +196,7 @@ same ports in banks $40-$43, and the shifter. The memory is in pages of 8 KiB at
 | KRAM page 0, between the menu, the disc buffer and ADPCM | 320 |
 | VRAM of 7up-B, which shows nothing | 128 |
 
-To make room, the disc buffer has 16 sectors, not 64, the translator has a cache of 156 KiB and does without `jit_ahead`, and the bytes that a guest changes in its own
+To make room, the disc buffer has 16 sectors, not 64, the translator has a cache of 168 KiB and does without `jit_ahead`, and the bytes that a guest changes in its own
 code are in a hash table. The block tables are sparse: 2 KiB for each KiB of the guest with code in it, instead of 16 KiB for
 a bank.
 
@@ -216,8 +216,8 @@ translating the same code again, so:
 
 Stage 1 runs at about 95% speed, and at 85 to 95% with a bomb on screen. It is slower for some seconds after a load, while
 its code is translated. About 1 to 2% of the frames with a bomb still show wrong patterns in its middle, as the guest is late.
-Mednafen does not show these. The two-player demo of stage 2, which starts some time after a game over, runs at 83 to 84%.
-It takes 6150 fields, it was 9250, and none of them has a wrong split (it was 7%). The stages after that were not
+Mednafen does not show these. The two-player demo of stage 2, which starts some time after a game over, runs at about 86%.
+The first version of this build took 1.5 times as long, and 7% of the fields had a wrong split. Now that is 0 to 5 of 5000. The stages after that were not
 tried, nor other Arcade Card games.
 
 ## Regression test
