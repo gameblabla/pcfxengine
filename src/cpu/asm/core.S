@@ -291,6 +291,7 @@ cpu_event:
 	mov	r10, r6
 	jal	_det_event
 #else
+event_frame:	/* r10 = elapsed cycles */
 	/* Guest frame pacing. The 7up handler restarts the frame when it
 	 * delivers a VBlank to a guest that already ran a whole frame. */
 	stsr	psw, r14
@@ -390,7 +391,14 @@ event_irq:
 	be	1f
 	st.b	r0, LOW_KICK[r0]
 	ldsr	r14, psw
+#if DET
 	br	event_irq
+#else
+	/* It may have been the VBlank that restarts the frame. */
+	st.w	r0, CPU_SPAN[ERG_CPU]
+	mov	0, r10
+	jr	event_frame
+#endif
 1:	st.w	r11, CPU_SPAN[ERG_CPU]
 	add	r11, ERG_LEFT
 	br	event_done
@@ -585,6 +593,41 @@ _cpu_pop_int:
 	jmp	[lp]
 
 _cpu_irq_int:
+	/* Direct pushes if the stack is where it always is. */
+	ld.b	LOW_MPRVAL+1[r0], r10
+	cmp	-8, r10
+	bne	1f
+	ld.w	LOW_MPRMAP+28[r0], r12
+	cmp	0, r12
+	be	1f
+	andi	0x1FFF, r6, r6
+	add	r6, r12
+	mov	-8, r11
+	shl	ERG_SHIFT, r11
+	add	r11, ERG_LEFT
+	mov	ERG_PC, r11
+	shr	8, r11
+	st.b	r11, 0[ERG_S]
+	add	-1, ERG_S
+	ori	0x100, ERG_S, ERG_S	/* $20FF wraps to $21FF */
+	st.b	ERG_PC, 0[ERG_S]
+	add	-1, ERG_S
+	ori	0x100, ERG_S, ERG_S
+	andi	~PFLG_B, ERG_P, r11
+	st.b	r11, 0[ERG_S]
+	add	-1, ERG_S
+	ori	0x100, ERG_S, ERG_S
+	st.b	ERG_S, 0x08[ERG_CPU]
+	ld.b	0[r12], ERG_PC
+	ld.b	1[r12], r11
+	andi	0xFF, ERG_PC, ERG_PC
+	andi	0xFF, r11, r11
+	shl	8, r11
+	or	r11, ERG_PC
+	andi	~(PFLG_D|PFLG_T), ERG_P, ERG_P
+	ori	PFLG_I, ERG_P, ERG_P
+	jmp	[lp]
+1:
 	addi	-8, sp, sp
 	st.w	lp, 0[sp]
 	st.h	r6, 4[sp]

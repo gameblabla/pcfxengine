@@ -30,7 +30,7 @@ extern u8 *g_hw_write[256];
 
 extern u16 jit_cache[]; /* in rt.S */
 
-/* Entries: > 0 block at jit_cache + 8 * n, 0 to -7 times seen, -8 translate
+/* Entries: > 0 block at jit_cache + 8 * n, 0 to -3 times seen, -8 translate
  * when reached in any way, -9 leave to the interpreter. */
 s16 jit_tables[JIT_TABLES][0x2000];
 static u16 table_key[JIT_TABLES]; /* bank * 8 + page */
@@ -53,7 +53,7 @@ static u8 code_map[RAM_BANKS][0x400];
 #else
 #define IS_RAM(bank) 0
 #endif
-static u8 bank_protected[256];
+u8 bank_protected[256];
 
 static void clear_icache(void)
 {
@@ -163,7 +163,7 @@ void jit_store(u16 adr, u8 val)
 enum {
   BAD, ORA, AND, EOR, ADC, STA, LDA, CMP, SBC, ASL, ROL, LSR, ROR, DEC, INC, BIT,
   LDX, LDY, STX, STY, STZ, CPX, CPY, TSB, TRB, TST, RMB, SMB, BBR, BBS,
-  BPL, BMI, BVC, BVS, BCC, BCS, BNE, BEQ, BRA, BSR, JSR, JMP, JMI, RTS,
+  BPL, BMI, BVC, BVS, BCC, BCS, BNE, BEQ, BRA, BSR, JSR, JMP, JMI, RTS, RTI, PLP,
   PHP, PHA, PHX, PHY, PLA, PLX, PLY, CLC, SEC, CLV, CLI, SEI, CLA, CLX, CLY,
   SAX, SAY, SXY, INX, INY, DEX, DEY, TXA, TYA, TXS, TAY, TAX, TSX, NOP,
   ST0, ST1, ST2, TMA, TAM
@@ -182,13 +182,13 @@ static const u8 optab[256][2] = {
   O(TRB,AB), O(ORA,ABX), O(ASL,ABX), O(BBR,ZPREL), /* 1C */
   O(JSR,AB), O(AND,IX), O(SAX,IMP), O(ST2,IM), /* 20 */
   O(BIT,ZP), O(AND,ZP), O(ROL,ZP), O(RMB,ZP), /* 24 */
-  O(BAD,IMP), O(AND,IM), O(ROL,IMP), O(NOP,IMP), /* 28 */
+  O(PLP,IMP), O(AND,IM), O(ROL,IMP), O(NOP,IMP), /* 28 */
   O(BIT,AB), O(AND,AB), O(ROL,AB), O(BBR,ZPREL), /* 2C */
   O(BMI,REL), O(AND,IY), O(AND,IND), O(NOP,IMP), /* 30 */
   O(BIT,ZPX), O(AND,ZPX), O(ROL,ZPX), O(RMB,ZP), /* 34 */
   O(SEC,IMP), O(AND,ABY), O(DEC,IMP), O(NOP,IMP), /* 38 */
   O(BIT,ABX), O(AND,ABX), O(ROL,ABX), O(BBR,ZPREL), /* 3C */
-  O(BAD,IMP), O(EOR,IX), O(SAY,IMP), O(TMA,IM), /* 40 */
+  O(RTI,IMP), O(EOR,IX), O(SAY,IMP), O(TMA,IM), /* 40 */
   O(BSR,REL), O(EOR,ZP), O(LSR,ZP), O(RMB,ZP), /* 44 */
   O(PHA,IMP), O(EOR,IM), O(LSR,IMP), O(NOP,IMP), /* 48 */
   O(JMP,AB), O(EOR,AB), O(LSR,AB), O(BBR,ZPREL), /* 4C */
@@ -341,8 +341,8 @@ typedef struct {
   u16 pc;
   s16 n;
 } Stub;
-enum { ST_EXIT, ST_LOCAL, ST_BAIL, ST_IDLE, ST_LOAD };
-static Stub stubs[2 * MAXINS + 2];
+enum { ST_EXIT, ST_LOCAL, ST_BAIL, ST_IDLE };
+static Stub stubs[MAXINS + 2];
 static int nstubs;
 static struct { u16 *at; int label; } fixes[MAXINS];
 static int nfixes;
@@ -398,7 +398,9 @@ static void bcc_to(u16 *site, int cc, u16 *to)
 
 extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt_cli(void),
   rt_tam(void), rt_push16(void), rt_rts(void), rt_php(void), rt_ld(void), rt_st(void),
-  rt_stx(void), rt_jmpi(void), rt_idle(void), rt_idle_n(void), rt_ld_io(void);
+  rt_stx(void), rt_jmpi(void), rt_idle(void), rt_idle_n(void), rt_idle_c(void),
+  rt_rti(void), rt_plp(void), rt_ldiy(void),
+  rt_ldind(void), rt_stiy(void), rt_stind(void), rt_tam1(void);
 extern void vdc_w_sel(void), vdc_w_lo(void), vdc_w_hi(void), vdc_w_pair(void);
 extern void vce_w_ctrl(void), vce_w_alo(void), vce_w_ahi(void), vce_w_dlo(void), vce_w_dhi(void);
 
@@ -458,13 +460,15 @@ static void leave(u16 pc, int refund)
   }
 }
 
+static u16 idle_counter;
 static int idle_cost;	/* cycles per iteration, 0 if it has to be worked out */
 static void emit_idle(u16 pc, u16 target)
 {
-  jump(JAL, idle_cost ? rt_idle_n : rt_idle);
+  jump(JAL, !idle_cost ? rt_idle : idle_counter ? rt_idle_c : rt_idle_n);
   put16(pc);
   put16(target);
-  if(idle_cost) put16(idle_cost);
+  put16(idle_cost);
+  put16(idle_counter);
 }
 
 static void branch_stub(int cc, int kind, u16 pc, int n)
@@ -505,10 +509,6 @@ static void emit_stubs(void)
       break;
     case ST_IDLE:
       emit_idle(s->pc, s->n);
-      break;
-    case ST_LOAD:
-      jump(JAL, rt_ld_io);
-      jump(JR, s->site + 3);
       break;
     }
   }
@@ -579,8 +579,9 @@ static void io_read(u16 a)
   jump(JAL, handler[a >> 10]);
 }
 
-/* Operand -> r10 with junk above bit 7: the sign for memory. */
-static int hoisted;
+/* Operand -> r10 with junk above bit 7: the sign for memory. If ext8 is set
+ * it is zero-extended already, and the host Z flag is that of r10. */
+static int hoisted, ext8;
 static int hoistable(const Ins *i)
 {
   if(i->kind == STA || i->kind == STX || i->kind == STY || i->kind == STZ
@@ -592,6 +593,7 @@ static void load(const Ins *i)
 {
   u16 a = i->arg;
   int idx = X;
+  ext8 = 0;
   if(hoisted) {
     hoisted = 0;
     return;
@@ -633,14 +635,15 @@ static void load(const Ins *i)
     }
     return;
   }
-  address(i);
-  mov(10, 11);
-  r2(SARI, 11, 11);
-  r3(LDW, (u32)JRD, 11, 11);
-  r2(ADD, 11, 10);
-  r2(CMPI, 1, 11);
-  branch_stub(CC_Z, ST_LOAD, 0, 0);
-  r3(LDB, 0, 10, 10);
+  if((i->mode == IY || i->mode == IND) && i->arg < 0xFF) {
+    li(0x2000 + i->arg, 12);
+    jump(JAL, i->mode == IY ? rt_ldiy : rt_ldind);
+  } else {
+    address(i);
+    jump(JAL, rt_ld);
+  }
+  ext8 = 1;
+  z_at = out;
 }
 
 /* Store reg. Everything needed later must survive calls: see rt.S. */
@@ -696,6 +699,11 @@ static void store(const Ins *i, int reg)
   }
   if(!block_ram) {
     mov(reg, 7);
+    if((i->mode == IY || i->mode == IND) && i->arg < 0xFF) {
+      li(0x2000 + i->arg, 12);
+      jump(JAL, i->mode == IY ? rt_stiy : rt_stind);
+      return;
+    }
     address(i);
     jump(JAL, rt_st);
   } else {
@@ -706,6 +714,22 @@ static void store(const Ins *i, int reg)
     jump(JAL, rt_stx);
     put16(i->pc + modelen[i->mode]);
     put16(block_cost - i->before - i->cyc);
+  }
+}
+
+static void load8(const Ins *i, int reg)
+{
+  load(i);
+  if(!ext8) andi(0xFF, 10, reg);
+  else mov(10, reg);
+}
+
+static void load_signed(const Ins *i)
+{
+  load(i);
+  if(ext8) {
+    r2(SHLI, 24, 10);
+    r2(SARI, 24, 10);
   }
 }
 
@@ -750,9 +774,25 @@ static void do_adc(const Ins *i)
       }
     }
   } else {
-    load(i);
+    if(sbc && !v && (c != C_REG || !(live & F_C))) {
+      /* A plain subtraction. The host borrow is the inverted carry. */
+      if(live & F_C) load8(i, 10);
+      else load(i);
+      if(c == C_1 || !(live & F_C)) {
+        r2(SUB, 10, A);
+        if(live & F_C) r2(SETF, CC_NC, CY);
+        else if(c != C_1) {
+          r2(ADDI5, -1, A);
+          if(c == C_REG) r2(ADD, CY, A);
+        }
+        fl.c = C_REG;
+        andi(0xFF, A, A);
+        set_nz_flags(A);
+        return;
+      }
+    } else if(live & F_C) load8(i, 10);
+    else load(i);
     if(sbc) r3(XORI, 0xFF, 10, 10);
-    andi(0xFF, 10, 10);
     if(v) mov(A, OV);
     r2(ADD, 10, A);
     if(c == C_REG) r2(ADD, CY, A);
@@ -784,9 +824,9 @@ static void do_compare(const Ins *i, int reg)
     if(live) r3(ADDI, -i->arg, reg, NZ);
     c_inv = 0;
   } else {
-    load(i);
+    if(live) load8(i, 10);
+    else load(i);
     if(!live) return;
-    andi(0xFF, 10, 10);
     mov(reg, NZ);
     r2(SUB, 10, NZ);
     c_inv = 1;
@@ -979,8 +1019,7 @@ static int emit(const Ins *i, int n)
       li(i->arg, r);
       set_nz(r);
     } else {
-      load(i);
-      andi(0xFF, 10, r);
+      load8(i, r);
       set_nz_flags(r);
     }
     break;
@@ -1001,8 +1040,7 @@ static int emit(const Ins *i, int n)
     int k = i->kind == ORA;
     if(i->mode == IM) r3(k ? ORI : XORI, i->arg, A, A);
     else {
-      load(i);
-      andi(0xFF, 10, 10);
+      load8(i, 10);
       r2(k ? ORR : XORR, 10, A);
     }
     set_nz_flags(A);
@@ -1014,7 +1052,7 @@ static int emit(const Ins *i, int n)
   case CPY: do_compare(i, Y); break;
   case BIT:
     if(i->mode == IM) li((s8)i->arg, 10);
-    else load(i);
+    else load_signed(i);
     if(live & F_NZ) {
       mov(10, NZ);
       r2(ANDR, A, NZ);
@@ -1024,7 +1062,7 @@ static int emit(const Ins *i, int n)
     bit_flags(live);
     break;
   case TST:
-    load(i);
+    load_signed(i);
     if(live & F_NZ) {
       andi(i->imm, 10, NZ);
       andi(0x8000, 10, 11);
@@ -1132,7 +1170,7 @@ static int decode(u16 pc, int *end)
         *end = END_LOOP;
         break;
       }
-    } else if(i->kind >= BRA && i->kind <= RTS) {
+    } else if(i->kind >= BRA && i->kind <= PLP) {
       *end = END_JUMP;
       break;
     } else if(i->kind == CLI || i->kind == TAM) {
@@ -1169,7 +1207,6 @@ static void liveness(int n)
 /* Is the backward branch at the end a wait loop inside this block? */
 static int idle_loop(const Ins *i)
 {
-  u16 counter;
   idle_cost = 0;
 #if NO_IDLE
   return 0;
@@ -1177,9 +1214,9 @@ static int idle_loop(const Ins *i)
   if(i->kind == BBR || i->kind == BBS || i->target < block_pc) return 0;
   for(const Ins *j = ins; j <= i; ++j)
     if(j->pc == i->target) {
-      int cost = idle_classify(i->pc, &counter);
+      int cost = idle_classify(i->pc, &idle_counter);
       if(!cost) return 0;
-      idle_cost = counter ? 0 : cost;
+      idle_cost = cost;
       /* Pointers can change. */
       for(; j < i; ++j) if(j->mode == IND) idle_cost = 0;
       return 1;
@@ -1259,12 +1296,25 @@ static void emit_block(int n, int end)
       case JMP: leave(i->arg, 0); break;
       case JMI: address(i); jump(JAL, rt_jmpi); break;
       case RTS: jump(JR, rt_rts); break;
+      case RTI: jump(JR, rt_rti); break;
+      case PLP:
+        jump(JAL, rt_plp);
+        put16(next);
+        break;
       case CLI:
         andi(~PFLG_I & 0xFF, 27, 27);
         jump(JAL, rt_cli);
         put16(next);
         break;
       case TAM:
+        if(!(i->arg & 3) && i->arg && !(i->arg & (i->arg - 1))) {
+          int page = 2;
+          while(!(i->arg >> page & 1)) ++page;
+          jump(JAL, rt_tam1);
+          put16(next);
+          put16(page < 4 ? page : page - 8);
+          break;
+        }
         jump(JAL, rt_tam);
         put16(next);
         put16(i->arg);

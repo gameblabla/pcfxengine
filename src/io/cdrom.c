@@ -233,18 +233,34 @@ static u32 available(u32 queued)
   return remaining - queued > BLOCK ? BLOCK : remaining - queued;
 }
 
+/* Convert the second block a slice per poll. In one go it would hold up the
+ * guest for most of a frame. */
+static u32 slice_done, slice_end;
+
 static void append_samples(void)
 {
-  u32 n = available(head);
-  if (head != BLOCK || !n || next_word + BLOCK > 0x40000 ||
-      divisor != 16 - (port[14] & 15))
-    return;
-  tail = n;
-  before_tail = codec;
+  if (!slice_end) {
+    u32 n = available(head);
+    if (tail || head != BLOCK || !n || next_word + BLOCK > 0x40000 ||
+        divisor != 16 - (port[14] & 15))
+      return;
+    slice_done = 0;
+    slice_end = n;
+    before_tail = codec;
+    king_write(0x5a, next_word >> 6);
+  }
+  u32 n = slice_end - slice_done;
+  if (n > 256)
+    n = 256;
   eris_king_set_kram_write(next_word, 1);
-  king_write(0x5a, next_word >> 6);
-  next_word += convert(&codec, samples, read_addr + head, tail, divisor, rate);
-  king_write(0x59, next_word - 1);
+  next_word += convert(&codec, samples, read_addr + head + slice_done, n,
+                       divisor, rate);
+  slice_done += n;
+  if (slice_done == slice_end) {
+    tail = slice_end;
+    slice_end = 0;
+    king_write(0x59, next_word - 1);
+  }
 }
 
 static void start_queue(void)
@@ -252,7 +268,7 @@ static void start_queue(void)
   divisor = 16 - (port[14] & 15);
   rate = divisor >= 8 ? 3 : divisor >= 4 ? 2 : divisor >= 2 ? 1 : 0;
   head = available(0);
-  tail = 0;
+  tail = slice_end = 0;
   eris_king_set_kram_write(BASE, 1);
   next_word = BASE + convert(&codec, samples, read_addr, head, divisor, rate);
   king_write(0x51, 0);
@@ -296,6 +312,7 @@ static void play_samples(void)
   king_write(0x50, 0);
   eris_low_adpcm_set_control(0, 1, 0, 1, 1);
   codec = (struct converter){0};
+  slice_end = 0;
   set_volume();
   port[12] |= 8;
   sample_half(remaining < 32768);
@@ -311,8 +328,15 @@ static void sample_poll(void)
     return;
   out16(0x600, 0x53);
   u16 status = in16(0x604);
-  if (!(status & 3))
+  if (!(status & 3)) {
+    if (slice_end)
+      append_samples();
     return;
+  }
+  /* KING got to the second block already. */
+  if (status & 2)
+    while (slice_end)
+      append_samples();
   if ((status & 2) && tail) {
     retire_samples(head);
     head = tail;
@@ -322,7 +346,7 @@ static void sample_poll(void)
   }
   if (status & 1) {
     /* END without INTERMEDIATE means KING stopped before the extension. */
-    if (tail)
+    if (tail || slice_end)
       codec = before_tail;
     retire_samples(head);
     if (port[12] & 8)

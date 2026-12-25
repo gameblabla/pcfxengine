@@ -53,6 +53,78 @@ static inline int encode(struct converter *c, int target, int rate)
   return (error < 0 ? 8 : 0) | (n - 1);
 }
 
+/* The two steps above as tables. decode_table is indexed by input step * 16
+ * + code and holds the signed step in the upper half and the next index in
+ * the lower. encode_table depends on the output rate. */
+struct encode_entry {
+  s16 step, half, delta[8];
+  u8 next[8];
+  u32 pad;
+};
+static s32 decode_table[49 * 16];
+static struct encode_entry encode_table[49];
+static int table_rate = -1;
+
+static void build_tables(int rate)
+{
+  if (table_rate < 0)
+    for (int i = 0; i < 49 * 16; ++i) {
+      struct converter c = {0, i >> 4, 0, 0};
+      s32 delta = decode(&c, i & 15) / 8;
+      decode_table[i] = delta * 65536 + c.input_step * 16;
+    }
+  if (table_rate == rate)
+    return;
+  table_rate = rate;
+  for (int i = 0; i < 49; ++i) {
+    struct encode_entry *e = &encode_table[i];
+    e->step = steps[i];
+    e->half = (steps[i] + 1) >> 1;
+    for (int n = 0; n < 8; ++n) {
+      e->delta[n] = ((steps[i] * (n + 1)) >> rate) << rate;
+      e->next[n] = next_step(i, n);
+    }
+  }
+}
+
+/* encode() in terms of the local variables of convert() */
+#define ENCODE(target)                                                         \
+  do {                                                                         \
+    int distance = (target) - output, sign = 0, n = 0, step = e->step;         \
+    if (distance < 0) {                                                        \
+      distance = -distance;                                                    \
+      sign = 8;                                                                \
+    }                                                                          \
+    distance -= e->half;                                                       \
+    if (distance >= step * 4) {                                                \
+      n = 4;                                                                   \
+      distance -= step * 4;                                                    \
+    }                                                                          \
+    if (distance >= step * 2) {                                                \
+      n += 2;                                                                  \
+      distance -= step * 2;                                                    \
+    }                                                                          \
+    if (distance >= step)                                                      \
+      ++n;                                                                     \
+    if (sign) {                                                                \
+      output -= e->delta[n];                                                   \
+      if (output < -16384)                                                     \
+        output = -16384;                                                       \
+    } else {                                                                   \
+      output += e->delta[n];                                                   \
+      if (output > 16383)                                                      \
+        output = 16383;                                                        \
+    }                                                                          \
+    e = &encode_table[e->next[n]];                                             \
+    word |= (u32)(sign | n) << shift;                                          \
+    shift += 4;                                                                \
+    if (shift == 16) {                                                         \
+      eris_king_kram_write(word);                                              \
+      ++words;                                                                 \
+      word = shift = 0;                                                        \
+    }                                                                          \
+  } while (0)
+
 /* Full blocks contain a multiple of 1024 bytes, so the fractional
  * position and KING word packing both start at zero on each call.
  * The final partial word repeats the last target, never adjacent RAM. */
@@ -60,37 +132,45 @@ static u32 convert(struct converter *c, const u8 *ram, u16 addr, u32 count,
                    int divisor, int rate)
 {
   int period = 1 << rate, phase = period;
-  int target = c->pcm * 8;
+  int pcm = c->pcm + 2048, index = c->input_step * 16;
+  int output = c->output, target = c->pcm * 8;
   u32 words = 0, word = 0, shift = 0;
   int reciprocal = 65536 / divisor;
+  build_tables(rate);
+  struct encode_entry *e = &encode_table[c->output_step];
   while (count--) {
     int byte = ram[addr++];
     for (int bit = 4; bit >= 0; bit -= 4) {
-      int previous = c->pcm * 8;
-      int current = decode(c, (byte >> bit) & 15);
+      int previous = (pcm - 2048) * 8;
+      s32 entry = decode_table[index + ((byte >> bit) & 15)];
+      pcm = (pcm + (entry >> 16)) & 4095;
+      index = entry & 0xffff;
+      int current = (pcm - 2048) * 8;
+      if (period == divisor) {
+        /* One output sample per input sample */
+        target = current;
+        ENCODE(target);
+        continue;
+      }
       while (phase <= divisor) {
         target =
             phase == divisor
                 ? current
                 : previous +
                       (((current - previous) * (phase * reciprocal)) >> 16);
-        word |= (u32)encode(c, target, rate) << shift;
-        shift += 4;
-        if (shift == 16) {
-          eris_king_kram_write(word);
-          ++words;
-          word = shift = 0;
-        }
+        ENCODE(target);
         phase += period;
       }
       phase -= divisor;
     }
   }
-  if (shift) {
-    for (; shift < 16; shift += 4)
-      word |= (u32)encode(c, target, rate) << shift;
-    eris_king_kram_write(word);
-    ++words;
-  }
+  if (shift)
+    do
+      ENCODE(target);
+    while (shift);
+  c->pcm = pcm - 2048;
+  c->input_step = index >> 4;
+  c->output = output;
+  c->output_step = e - encode_table;
   return words;
 }

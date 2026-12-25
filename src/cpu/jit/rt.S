@@ -76,8 +76,10 @@ _rt_idle:
 	jr	_rt_dispatch
 
 /* The same for a loop known to cost a fixed number of cycles: branch PC,
- * loop PC, cost. Only the iteration before the next event is left. */
-	.global	_rt_idle_n
+ * loop PC, cost. The test mode (DET) stops one iteration before the next
+ * event, to take it at the exact instruction. Otherwise it is taken after
+ * the iteration it falls in. */
+	.global	_rt_idle_n, _rt_idle_c
 _rt_idle_n:
 #if !DET
 	ld.w	LOW_CPU+28[r0], r10	/* frame_left */
@@ -87,14 +89,62 @@ _rt_idle_n:
 	ld.h	4[lp], r10
 	mov	ERG_LEFT, r11
 	add	-1, r11
-	cmp	r10, r11
-	blt	1f
 	div	r10, r11
+	cmp	0, ERG_LEFT
+	ble	rt_idle_done
 	addi	1, r30, ERG_LEFT
-1:	ld.h	2[lp], r29
+#if !DET
+	sub	r10, ERG_LEFT
+#endif
+rt_idle_done:
+	ld.h	2[lp], r29
 	andi	0xFFFF, r29, r29
 	jal	_cpu_kick_check
+#if !DET
+	jr	jit_leave
+#else
 	jr	_rt_dispatch
+#endif
+
+/* A loop with a 16-bit counter: branch PC, loop PC, cost, counter. */
+_rt_idle_c:
+#if !DET
+	ld.w	LOW_CPU+28[r0], r10	/* frame_left */
+	cmp	0, r10
+	ble	_rt_idle
+#endif
+	ld.h	4[lp], r10
+	mov	ERG_LEFT, r11
+	add	-1, r11
+	div	r10, r11
+	cmp	0, ERG_LEFT
+	ble	rt_idle_done
+	ld.h	6[lp], r12
+	ld.b	0[r12], r13
+#if !DET
+	add	1, r11
+#endif
+	andi	0xFF, r13, r13
+	add	r11, r13
+	addi	-0x100, r13, r0
+	bge	2f
+	st.b	r13, 0[r12]
+	addi	1, r30, ERG_LEFT
+#if !DET
+	sub	r10, ERG_LEFT
+#endif
+	br	rt_idle_done
+2:	add	-4, sp			/* it carries */
+	st.w	lp, 0[sp]
+	mov	ERG_LEFT, r6
+	mov	r10, r7
+	ld.h	6[lp], r8
+	mov	1, r9
+	jal	_idle_count
+	mov	r10, ERG_LEFT
+	ld.w	0[sp], lp
+	add	4, sp
+	br	rt_idle_done
 
 /* Count or translate the block at r29. r11 = table entry address or <= 2,
  * r13 = entry. Returns its host address in r13, or 0. Preserves the guest
@@ -104,7 +154,7 @@ jit_miss:
 	bnh	1f
 	cmp	-9, r13
 	be	8f
-	cmp	-7, r13
+	cmp	-3, r13
 	ble	1f
 	add	-1, r13
 	st.h	r13, 0[r11]
@@ -207,6 +257,90 @@ _rt_cli:
 	jal	_cpu_unmasked
 	jr	_rt_dispatch
 
+/* TAM of one page from 2 to 7: next PC, page as in LOW_JRD (-4..3) */
+	.global	_rt_tam1
+_rt_tam1:
+	addi	-0xFF, ERG_A, r0
+	be	rt_tam_slow		/* I/O */
+	ld.h	2[lp], r12
+	mov	ERG_A, r13
+	shl	2, r13
+	movhi	hi(_g_hwmap), r13, r10
+	ld.w	lo(_g_hwmap)[r10], r10
+	movhi	hi(_g_hw_write), r13, r11
+	ld.w	lo(_g_hw_write)[r11], r11
+	movhi	hi(_bank_protected), ERG_A, r14
+	ld.b	lo(_bank_protected)[r14], r14
+	andi	7, r12, r15
+	st.b	ERG_A, LOW_MPRVAL[r15]
+	shl	2, r15
+	st.w	r10, LOW_MPRMAP[r15]
+	mov	r12, r16
+	shl	13, r16
+	sub	r16, r10
+	sub	r16, r11
+	cmp	0, r14
+	be	1f
+	st.w	r0, LOW_MPRWRITE[r15]
+	mov	1, r11
+	br	2f
+1:	add	r16, r11
+	st.w	r11, LOW_MPRWRITE[r15]
+	sub	r16, r11
+2:	mov	r12, r14
+	shl	2, r14
+	st.w	r10, LOW_JRD[r14]
+	st.w	r11, LOW_JWR[r14]
+	cmp	-4, r12
+	bne	2f
+	/* Page 4 is also reached by indexing past $7FFF. */
+	movhi	1, r0, r17
+	sub	r17, r10
+	st.w	r10, LOW_JRD+16[r0]
+	cmp	1, r11
+	be	1f
+	sub	r17, r11
+1:	st.w	r11, LOW_JWR+16[r0]
+2:	/* Block table */
+	mov	0, r17
+	addi	-0xF7, ERG_A, r0
+	bge	3f
+	shr	2, r15
+	shl	1, r13
+	or	r15, r13
+	ld.b	LOW_JIT_IDX[r13], r13
+	mov	2, r17
+	andi	0xFF, r13, r13
+	be	3f
+	add	-1, r13
+	shl	14, r13
+	movhi	hi(_jit_tables), r13, r13
+	movea	lo(_jit_tables), r13, r13
+	shl	14, r15
+	sub	r15, r13
+	mov	r13, r17
+3:	/* indexed by page 0-7, as is the lookup */
+	mov	r12, r15
+	andi	7, r15, r15
+	shl	2, r15
+	st.w	r17, LOW_JTAB[r15]
+	ld.h	0[lp], r29
+	andi	0xFFFF, r29, r29
+	jr	_rt_dispatch
+rt_tam_slow:
+	ld.h	2[lp], r11
+	andi	7, r11, r11
+	addi	-4, sp, sp
+	st.w	lp, 0[sp]
+	mov	r11, r6
+	mov	ERG_A, r7
+	jal	_mem_setmpr
+	ld.w	0[sp], lp
+	add	4, sp
+	ld.h	0[lp], r29
+	andi	0xFFFF, r29, r29
+	jr	_rt_dispatch
+
 /* TAM: next PC, mask */
 	.global	_rt_tam
 _rt_tam:
@@ -260,6 +394,42 @@ _rt_rts:
 	andi	0xFFFF, r29, r29
 	jr	_rt_dispatch
 
+/* RTI and PLP (next PC) continue in interpreter registers. */
+	.global	_rt_rti, _rt_plp
+_rt_rti:
+	addi	1, ERG_S, r10
+	andi	0x21FF, r10, r10
+	ori	0x100, r10, r10
+	ld.b	0[r10], ERG_P
+	addi	1, r10, r11
+	andi	0x21FF, r11, r11
+	ori	0x100, r11, r11
+	ld.b	0[r11], r29
+	addi	1, r11, ERG_S
+	andi	0x21FF, ERG_S, ERG_S
+	ori	0x100, ERG_S, ERG_S
+	ld.b	0[ERG_S], r11
+	andi	0xFF, r29, r29
+	shl	8, r11
+	or	r11, r29
+	andi	0xFFFF, r29, r29
+	br	1f
+_rt_plp:
+	ld.h	0[lp], r29
+	addi	1, ERG_S, ERG_S
+	andi	0x21FF, ERG_S, ERG_S
+	ori	0x100, ERG_S, ERG_S
+	ld.b	0[ERG_S], ERG_P
+	andi	0xFFFF, r29, r29
+1:	andi	0xFF, ERG_P, ERG_P
+	mov	0, ERG_SHIFT
+	st.b	ERG_S, 0x08[ERG_CPU]
+	jal	_cpu_unmasked
+	cmp	0, ERG_LEFT
+	ble	1f
+	jr	jit_jump
+1:	jr	cpu_event
+
 	.global	_rt_php
 _rt_php:
 	mov	ERG_P, r19
@@ -274,26 +444,63 @@ _rt_php:
 	ori	0x100, ERG_S, ERG_S
 	jmp	[lp]
 
-/* Load the byte at guest address r10, sign-extended to 32 bits (up to 255
- * past $7FFF is fine). Result in r10, sign-extended. Clobbers r11. */
-	.global	_rt_ld
+/* Load through the zero page pointer at host address r12: (zp),Y and (zp).
+ * Kept out of line because fetching code costs more than the calls: the
+ * 1 KiB instruction cache rarely holds a whole block for its next run.
+ * _rt_ld takes the guest address in r10, sign-extended to 32 bits (up to 255
+ * past $7FFF is fine). All return the byte in r10, zero-extended, with the
+ * host Z flag, and clobber r11 (I/O: r1, r6-r19). */
+	.global	_rt_ldiy, _rt_ldind, _rt_ld
+_rt_ldiy:
+	ld.b	1[r12], r10
+	ld.b	0[r12], r11
+	shl	8, r10
+	andi	0xFF, r11, r11
+	or	r11, r10
+	add	ERG_Y, r10
+	br	_rt_ld
+_rt_ldind:
+	ld.b	1[r12], r10
+	ld.b	0[r12], r11
+	shl	8, r10
+	andi	0xFF, r11, r11
+	or	r11, r10
 _rt_ld:
 	mov	r10, r11
 	sar	11, r11
 	ld.w	LOW_JRD[r11], r11
 	add	r11, r10
 	cmp	1, r11
-	be	_rt_ld_io
+	be	1f
 	ld.b	0[r10], r10
+	andi	0xFF, r10, r10
 	jmp	[lp]
-	.global	_rt_ld_io
-_rt_ld_io:
+1:	add	-4, sp
+	st.w	lp, 0[sp]
 	add	-1, r10
 	andi	0x1FFF, r10, r10
-	jr	_mem_r8_io
+	jal	_mem_r8_io
+	ld.w	0[sp], lp
+	add	4, sp
+	andi	0xFF, r10, r10
+	jmp	[lp]
 
-/* Store r7 at guest address r10, as above. Clobbers r10-r12. */
-	.global	_rt_st
+/* Store r7 likewise. Clobbers r10-r12. */
+	.global	_rt_stiy, _rt_stind, _rt_st
+_rt_stiy:
+	ld.b	1[r12], r10
+	ld.b	0[r12], r11
+	shl	8, r10
+	andi	0xFF, r11, r11
+	or	r11, r10
+	add	ERG_Y, r10
+	br	_rt_st
+_rt_stind:
+	ld.b	1[r12], r10
+	ld.b	0[r12], r11
+	shl	8, r10
+	andi	0xFF, r11, r11
+	or	r11, r10
 _rt_st:
 	mov	r10, r11
 	sar	11, r11

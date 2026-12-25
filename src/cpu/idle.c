@@ -112,6 +112,39 @@ int idle_classify(u16 pc, u16 *counter)
   return cost;
 }
 
+/* Skip a loop with a counter. Its flags are those of the later test. extra
+ * is what an iteration with a carry costs in addition. */
+s32 idle_count(s32 left, s32 cost, u32 counter, int finish)
+{
+  s32 extra = g_cpu.speed ? 5 : 20;
+  /* Step from carry to carry: the INC of the high byte replaces a taken
+   * branch, for five extra cycles. */
+  u8 *c = g_cpuram + (counter & 0x1FFF);
+  u32 v = c[0] | (c[1] << 8);
+  for(;;) {
+    s32 carry = 0x100 - (v & 0xFF);
+    if(left - 1 < carry * cost + extra) {
+      s32 n = (left - 1) / cost;
+      if(n >= carry) n = carry - 1;
+      v += n;
+      left -= n * cost;
+      break;
+    }
+    v += carry;
+    left -= carry * cost + extra;
+  }
+#if !DET
+  /* Translated code finishes the iteration in which the next event falls. */
+  if(finish && left > 0 && (v & 0xFF) != 0xFF) {
+    ++v;
+    left -= cost;
+  }
+#endif
+  c[0] = v;
+  c[1] = v >> 8;
+  return left;
+}
+
 /* Called after the loop's branch at pc was taken, with the live countdown.
  * Returns the new countdown. */
 s32 idle_skip(s32 left, u32 pc, u32 p)
@@ -130,9 +163,14 @@ s32 idle_skip(s32 left, u32 pc, u32 p)
 #if !DET
   /* The guest finished its frame early. Hold its clock until the display
    * catches up, so its timer keeps time with the picture. */
-  if(g_cpu.frame_left <= 0 && !(p & PFLG_I) && !(g_cpu.irq_mask & 2)
+  if(g_cpu.frame_left <= 0 && g_cpu.frame_ready && !(p & PFLG_I) && !(g_cpu.irq_mask & 2)
      && vdc_vblank_enabled()) {
     cpu_wait_irq();
+    g_cpu.span -= left;
+    return 0;
+  }
+  /* The frame is about to restart, and only an event does that. */
+  if(g_cpu.frame_restart) {
     g_cpu.span -= left;
     return 0;
   }
@@ -145,25 +183,5 @@ s32 idle_skip(s32 left, u32 pc, u32 p)
     return left - n * (cost << shift);
   }
 
-  /* Step from carry to carry: the INC of the high byte replaces a taken
-   * branch, for five extra cycles. */
-  u8 *c = g_cpuram + (counter & 0x1FFF);
-  u32 v = c[0] | (c[1] << 8);
-  s32 extra = 5 << shift;
-  cost <<= shift;
-  for(;;) {
-    s32 carry = 0x100 - (v & 0xFF);
-    if(left - 1 < carry * cost + extra) {
-      s32 n = (left - 1) / cost;
-      if(n >= carry) n = carry - 1;
-      v += n;
-      left -= n * cost;
-      break;
-    }
-    v += carry;
-    left -= carry * cost + extra;
-  }
-  c[0] = v;
-  c[1] = v >> 8;
-  return left;
+  return idle_count(left, cost << shift, counter, 0);
 }

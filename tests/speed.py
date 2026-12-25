@@ -32,6 +32,8 @@ def measure(rom, args):
     first = next((i for i, v in enumerate(rows) if v >= args.first), None)
     if first is None:
         return rom.stem, 0, 0, 0
+    if len(rows) > 120 and rows[-1] == rows[-120]:
+        raise RuntimeError(f"{rom.stem}: the guest froze after {rows[-1]} frames")
     last = next((i for i, v in enumerate(rows) if v >= args.last), len(rows) - 1)
     return rom.stem, rows[last] - rows[first], last - first, start
 

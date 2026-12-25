@@ -93,6 +93,9 @@ all: $(OBJECTS) $(TARGETS)
 $(CD_OBJECTS): .FORCE lbas.h
 
 src/cpu/asm/core.o: src/cpu/asm/ops.inc.S src/cpu/asm/prims.inc.S src/cpu/jit/rt.S src/cpu/jit/jit.h
+# Speed comes from a small footprint in the instruction cache here.
+src/cpu/jit/jit.o: CFLAGS += -O2
+src/cpu/jit/jit.o: src/cpu/jit/jit.h
 src/rom/tmprom.o: .FORCE
 src/mem.o: src/cdmem.h .FORCE
 src/io/cdrom.o: src/io/adpcm.h

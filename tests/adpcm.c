@@ -87,6 +87,77 @@ static void event(int flags)
 {
   regs[0x53] = flags;
   cd_poll();
+  /* Let it convert the rest of the next block. */
+  for (int i = 0; i < 4; ++i)
+    cd_poll();
+}
+
+/* The codec one sample at a time, to check the tables against. */
+static u32 reference(struct converter *c, const u8 *ram, u16 addr, u32 count,
+                   int divisor, int rate)
+{
+  int period = 1 << rate, phase = period;
+  int target = c->pcm * 8;
+  u32 words = 0, word = 0, shift = 0;
+  int reciprocal = 65536 / divisor;
+  while (count--) {
+    int byte = ram[addr++];
+    for (int bit = 4; bit >= 0; bit -= 4) {
+      int previous = c->pcm * 8;
+      int current = decode(c, (byte >> bit) & 15);
+      while (phase <= divisor) {
+        target =
+            phase == divisor
+                ? current
+                : previous +
+                      (((current - previous) * (phase * reciprocal)) >> 16);
+        word |= (u32)encode(c, target, rate) << shift;
+        shift += 4;
+        if (shift == 16) {
+          eris_king_kram_write(word);
+          ++words;
+          word = shift = 0;
+        }
+        phase += period;
+      }
+      phase -= divisor;
+    }
+  }
+  if (shift) {
+    for (; shift < 16; shift += 4)
+      word |= (u32)encode(c, target, rate) << shift;
+    eris_king_kram_write(word);
+    ++words;
+  }
+  return words;
+}
+
+static void compare(void)
+{
+  static u8 ram[65536];
+  static u16 expected[0x4000];
+  u32 seed = 1;
+  for (int i = 0; i < 65536; ++i) {
+    seed = seed * 1103515245 + 12345;
+    /* Loud, quiet and arbitrary stretches */
+    ram[i] = (seed >> 16) & (i & 0x1000 ? 0xff : i & 0x800 ? 0x99 : 0x77);
+  }
+  for (int d = 1; d <= 16; ++d) {
+    int r = d >= 8 ? 3 : d >= 4 ? 2 : d >= 2 ? 1 : 0;
+    struct converter a = {0}, b = {0};
+    u16 addr = 0xf000 + d;
+    for (int k = 0; k < 40; ++k) {
+      u32 count = k % 5 == 4 ? 77 * d % 1024 + 1 : 1024;
+      eris_king_set_kram_write(0x20000, 1);
+      u32 n = reference(&a, ram, addr, count, d, r);
+      memcpy(expected, kram + 0x20000, n * 2);
+      eris_king_set_kram_write(0x20000, 1);
+      assert(convert(&b, ram, addr, count, d, r) == n);
+      assert(!memcmp(expected, kram + 0x20000, n * 2));
+      assert(!memcmp(&a, &b, sizeof a));
+      addr += count;
+    }
+  }
 }
 
 int main(void)
@@ -131,6 +202,7 @@ int main(void)
     remaining = 3073;
     read_addr = 65535;
     ext1_io_w(13, 0x60);
+    event(0);
     assert(cursor - BASE == (1024u * d >> rate));
     if (d == 1)
       assert(kram[BASE] == 0x8080);
@@ -144,6 +216,7 @@ int main(void)
   ext1_reset();
   remaining = 4096;
   ext1_io_w(13, 0x60);
+    event(0);
   event(1); /* Previous end reached during upload. */
   assert(read_addr == BLOCK && remaining == 3072 && port[12] == 8);
   event(3);
@@ -152,9 +225,11 @@ int main(void)
   assert(port[12] == 1);
   ext1_reset();
   ext1_io_w(13, 0x20);
+  event(0);
   event(2);
   assert(port[12] == 9);
   ext1_io_w(13, 0x80);
   assert(!regs[0x50] && !port[12] && !(port[3] & 12));
+  compare();
   puts("ADPCM tests passed");
 }
