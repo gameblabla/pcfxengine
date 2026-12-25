@@ -219,7 +219,9 @@ longer update the timer and frame counters or test for interrupts.
 Timer expiry stays exact to the instruction. The 7up interrupt handler
 ends the span in place if it interrupted code that keeps the countdown in
 its register (the ranges in `_kick_ranges`). Otherwise it leaves a note
-that is tested before such code runs again. CLI, PLP and RTI force an event
+that is tested before such code runs again. C code uses that register for
+values of its own, so it must not call into those ranges unless `LOW_RUN` is
+clear, as the CD handlers in `ext2.S` do. CLI, PLP and RTI force an event
 if an interrupt is due, so unmasking one takes effect at once.
 
 `src/cpu/idle.c` recognizes short loops that only wait for memory to
@@ -283,6 +285,10 @@ the reasoning behind the design. What was built differs in a few points:
   without this unless `DET_LOOSE=1`.
 - Adding a carry to the upper bytes of a sum is skipped if there is none.
 - A write to VDC port 2 and one to port 3 soon after become one call.
+- A short subroutine in the same bank becomes part of the block that calls it,
+  if it is straight code but for branches forward and leaves the stack alone.
+  Then the return address is not written below the stack pointer either. The
+  test mode writes it, unless `DET_LOOSE=1`. `-DNO_LEAF` turns this off.
 - A loop that is left by a branch backward in its middle is one block. Blocks
   that are a whole loop load through pointers without a call.
 - The interpreter runs everything else, code in work RAM, decimal
@@ -292,7 +298,8 @@ the reasoning behind the design. What was built differs in a few points:
 - An operand in CD RAM that the guest has changed twice is read when the block
   runs. Otherwise each change would drop the translations of the bank.
 - A bank of CD RAM with translated code is write protected. A store that
-  hits translated bytes drops all code of that bank.
+  hits translated bytes drops all code of that bank. `LOW_JCODE` has the map of
+  translated bytes for each page, so other stores to the bank are quick.
 - Code size matters more than instruction count: the 1 KiB instruction
   cache rarely keeps a block until its next run. Longer sequences are
   shared routines in `rt.S`. Loops that copy to VRAM, also those
@@ -306,7 +313,8 @@ only the instruction cache entry at the start of a new block is cleared.
 Where a block lands in the instruction cache changes the speed by a percent or
 two. To compare two versions, average some builds with different `-DJIT_PAD=n`
 (bytes, a multiple of 8), which moves all blocks.
-The runtime routines (`RT_PAD` in `jit.h`), the memory routines (`MEM_PAD` in
+The most used runtime routines are next to each other and end where those of
+`vdc.S` begin (`RT_PAD` in `jit.h`), so they never evict each other. They, the memory routines (`MEM_PAD` in
 `memintf.S`) and the start of the translated code (in `rt.S`) are at fixed places
 in the cache. The Fractal Engine demo is 2% slower if the latter moves by half
 the cache.
@@ -321,13 +329,13 @@ the Valis opening:
 
 | | asm | jit |
 | --- | ---: | ---: |
-| Bugcatcher | 19.2% | 95.6% |
+| Bugcatcher | 19.2% | 94.9% |
 | Keith Courage | 28.8% | 97.8% |
 | Reflectron | 35.5% | 98.4% |
 | Super Mario Bros. port | 20.0% | 99.6% |
-| Uwol | 23.7% | 90.1% |
-| Fractal Engine demo | 7.1% | 71.9% |
-| Valis opening, frames | 523 | 381 |
+| Uwol | 23.7% | 89.8% |
+| Fractal Engine demo | 7.1% | 71.2% |
+| Valis opening, frames | 523 | 379 |
 
 Keith Courage and Reflectron only fall behind at scene changes. Code in
 work RAM and slow mode is up to 50% slower than with `asm`, since each

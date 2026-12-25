@@ -922,6 +922,17 @@ static void vdc_late(const Ins *i)
 #endif
 }
 
+/* Return address less 1 if i is in a subroutine that became part of the block
+ * without pushing it, else 0 */
+static int leaf_return(const Ins *i)
+{
+#if JIT_EXIT_FLAGS
+  for(const Ins *c = i; c-- > ins && c->kind != RET;)
+    if(c->kind == CALL) return c->pc + modelen[c->mode] - 1;
+#endif
+  return 0;
+}
+
 /* Store reg. Everything needed later must survive calls: see rt.S. */
 static void store(const Ins *i, int reg)
 {
@@ -997,6 +1008,7 @@ static void store(const Ins *i, int reg)
     jump(JAL, rt_stx);
     put16(i->pc + modelen[i->mode]);
     put16(block_cost - i->before - i->cyc);
+    put16(leaf_return(i));
   }
 }
 
@@ -1823,15 +1835,17 @@ static int emit(const Ins *i, int n)
   case TXS: r3(ORI, 0x2100, X, S); break;
   case NOP: break;
   case CALL:
-    if(!i->arg) break;
+#if !JIT_EXIT_FLAGS
     li(i->pc + modelen[i->mode] - 1, 10);
     jump(JAL, rt_push16);
+#endif
     break;
   case RET:
-    if(!i->arg) break;
+#if !JIT_EXIT_FLAGS
     r2(ADDI5, 2, S);
     andi(0x21FF, S, S);
     r3(ORI, 0x100, S, S);
+#endif
     break;
   case ST0: li(i->arg, 7); jump(JAL, vdc_w_sel); break;
   case ST1:
@@ -2076,7 +2090,10 @@ static int decode(u16 pc, int *end)
       break;
     default: i->target = arg;	/* JMP */
     }
-    if((in_ram && !live_operand(i, ofs, len)) || ((cls & OP_CHECK) && !translatable(i))) {
+    /* A branch to the next instruction takes longer when taken and skips
+     * nothing to make up for it: the block would not have paid for it. */
+    if((in_ram && !live_operand(i, ofs, len)) || ((cls & OP_CHECK) && !translatable(i))
+       || ((cls & OP_ENDS) && is_branch(i->kind) && !b[len - 1])) {
       if(call) {
 undo:   /* Not this subroutine, then. Start over at the call. */
         i = plain = call;
@@ -2100,7 +2117,6 @@ undo:   /* Not this subroutine, then. Start over at the call. */
         i->kind = CALL;
         i->target = to;
         i->imm = count;
-        i->arg = !JIT_EXIT_FLAGS;
         i->before = cyc;
         cyc += i->cyc;
         pc = to;
@@ -2115,7 +2131,6 @@ undo:   /* Not this subroutine, then. Start over at the call. */
         if(j->pc != k->target) goto undo;	/* into the middle of an instruction */
       }
       i->kind = RET;
-      i->arg = call->arg;
       i->before = cyc;
       cyc += i->cyc;
       pc = call->pc + modelen[call->mode];
@@ -2123,8 +2138,6 @@ undo:   /* Not this subroutine, then. Start over at the call. */
       call = NULL;
       continue;
     }
-    /* A store that hits the code being run leaves the block. */
-    if(call && may_hit_block(i)) call->arg = 1;
     i->before = cyc;
     cyc += i->cyc;
     pc += len;

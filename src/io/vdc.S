@@ -361,10 +361,12 @@ _vdc_hot:
  * host Z flag, and clobber r11 (I/O: r1, r6-r12, r14-r19). */
 	.global	_rt_ldiy, _rt_ldind, _rt_ld, _rt_ldy, _rt_ldwy
 /* (zp),Y with the pointer in the middle of the word in r10 */
+	.balign	4
 _rt_ldwy:
 	shl	8, r10
 	sar	16, r10
 	br	_rt_ldy
+	.balign	4
 _rt_ldind:
 	ld.b	1[r12], r10
 	ld.b	0[r12], r11
@@ -372,6 +374,7 @@ _rt_ldind:
 	andi	0xFF, r11, r11
 	or	r11, r10
 	br	_rt_ld
+	.balign	4
 _rt_ldiy:
 	ld.b	1[r12], r10
 	ld.b	0[r12], r11
@@ -407,6 +410,7 @@ _rt_ld_io:
 #endif
 
 /* The entries below take the data in r7 and clobber r1, r7, r10. */
+	.balign	4
 _vdc_w_sel:
 	andi	0x1F, r7, r7
 	st.b	r7, REG[r0]	/* first, for the 7up handler */
@@ -414,6 +418,7 @@ _vdc_w_sel:
 	jmp	[lp]
 
 /* MARR, VWR and LENR have high-byte side effects. */
+	.balign	4
 _vdc_w_lo:
 	ld.b	REG[r0], r10
 	cmp	2, r10
@@ -436,6 +441,7 @@ _vdc_w_lo:
 	jmp	[lp]
 
 /* The low byte is in r13, the high byte in r7. */
+	.balign	4
 _vdc_w_both:
 	andi	0xFF, r13, r13
 	shl	8, r7
@@ -453,6 +459,7 @@ _vdc_w_pair:
 	add	r1, r10
 	st.h	r10, REGBUF[r0]
 	jmp	[lp]
+	.balign	4
 _vdc_w_hi:
 	ld.b	REG[r0], r10
 	cmp	2, r10

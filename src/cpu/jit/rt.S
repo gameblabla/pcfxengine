@@ -60,31 +60,6 @@ _jit_cache_end:
 	mov	0, ERG_SHIFT
 	.endm
 
-/* Store r7 to guest address r12 and return to lp if that is data in a bank that
- * also has translated code, see mem_w8. r6 = r12 >> 11. Otherwise go on with the
- * address in r6, zero-extended. */
-	.macro	STORE_DATA
-#if PCE_CD_MEMORY
-	ld.w	LOW_JCODE[r6], r11
-	mov	r12, r10
-	cmp	0, r11
-	be	7f			/* I/O */
-	sar	3, r10
-	add	r10, r11
-	ld.b	0[r11], r10
-	andi	7, r12, r11
-	shr	r11, r10
-	andi	1, r10, r0
-	bne	7f
-	ld.w	LOW_JRD[r6], r11
-	add	r12, r11
-	st.b	r7, 0[r11]
-	jmp	[lp]
-7:
-#endif
-	andi	0xFFFF, r12, r6
-	.endm
-
 /* ---- not live: C may be running ---- */
 
 /* Wait loop taken in translated code: branch PC, loop PC. */
@@ -228,24 +203,78 @@ jit_miss:
 	add	4, sp
 	jmp	[lp]
 
+/* ---- What nearly every block needs. It is in one piece and right before
+ * _vdc_hot in the instruction cache (RT_PAD), so none of it evicts the rest. */
 	.balign	1024
 	.space	RT_PAD
 	.global	_jit_live, _jit_live_end
 _jit_live:
 
-/* A loop with calls in it is about to repeat. It may still only wait for
- * something. Data: loop PC, iterations until the next try, their number the
- * last time. */
-	.global	_rt_idle_call
-_rt_idle_call:
-	ld.h	2[lp], r10
-	add	-1, r10
-	st.h	r10, 2[lp]
-	ble	1f
-	add	6, lp
+/* Store r7 likewise. Clobbers r6 and r9-r12.
+ *
+ * A byte in a bank that also has translated code is only stored here if it is
+ * data, see mem_w8. */
+	.global	_rt_stiy, _rt_stind, _rt_st, _rt_sty, _rt_stx
+_rt_stind:
+	ld.b	1[r12], r10
+	ld.b	0[r12], r11
+	shl	8, r10
+	andi	0xFF, r11, r11
+	or	r11, r10
+	br	_rt_st
+	.balign	4
+_rt_stiy:
+	ld.b	1[r12], r10
+	ld.b	0[r12], r11
+	shl	8, r10
+	andi	0xFF, r11, r11
+	or	r11, r10
+_rt_sty:
+	add	ERG_Y, r10
+_rt_st:
+	mov	0, r9
+rt_store:
+	mov	r10, r6
+	sar	11, r6
+	ld.w	LOW_JWR[r6], r11
+	mov	r10, r12
+	add	r11, r10
+	cmp	1, r11
+	be	1f
+	st.b	r7, 0[r10]
 	jmp	[lp]
-1:	jr	idle_call_try
+	.balign	4
+1:
+#if PCE_CD_MEMORY
+	ld.w	LOW_JCODE[r6], r11
+	mov	r12, r10
+	cmp	0, r11
+	be	7f			/* I/O */
+	sar	3, r10
+	add	r10, r11
+	ld.b	0[r11], r10
+	andi	7, r12, r11
+	shr	r11, r10
+	andi	1, r10, r0
+	bne	7f
+	ld.w	LOW_JRD[r6], r11
+	add	r12, r11
+	st.b	r7, 0[r11]
+	jmp	[lp]
+7:
+#endif
+	jr	rt_store_slow
 
+/* The same from a block that is itself in RAM: next PC, cycles to refund, return
+ * address less 1 if this is in a subroutine that became part of the block, or 0.
+ * If the store hit translated code in any bank, this block may be stale. */
+	.balign	4
+_rt_stx:
+	add	6, lp
+	mov	1, r9
+	br	rt_store
+
+	.balign	4
 rts_wrap:			/* $2200 wraps to $2100 */
 	bne	2f
 	ld.b	1[ERG_S], r29
@@ -256,6 +285,7 @@ rts_wrap:			/* $2200 wraps to $2100 */
 	br	1f
 
 	.global	_rt_rts
+	.balign	4
 _rt_rts:
 	addi	-0x21FE, ERG_S, r0
 	bge	rts_wrap
@@ -271,19 +301,102 @@ _rt_rts:
 _rt_jmpw:
 	andi	0xFFFF, r29, r29
 _rt_dispatch:
-	JIT_LOOKUP 1f
+	JIT_LOOKUP dispatch_miss
 	cmp	0, r13
-	ble	1f
+	ble	dispatch_miss
 	JIT_ADDR
 	jmp	[r13]
-1:	jal	jit_miss
+/* Push r10 (16 bits), high byte first. */
+	.global	_rt_push16
+	.balign	4
+_rt_push16:
+	mov	r10, r11
+	shr	8, r11
+	st.b	r11, 0[ERG_S]
+	andi	0xFE, ERG_S, r0
+	be	1f
+	st.b	r10, -1[ERG_S]
+	add	-2, ERG_S
+	jmp	[lp]
+1:	add	-1, ERG_S
+	ori	0x100, ERG_S, ERG_S	/* $20FF wraps to $21FF */
+	st.b	r10, 0[ERG_S]
+	add	-1, ERG_S
+	ori	0x100, ERG_S, ERG_S
+	jmp	[lp]
+
+/* Pull a byte into r10, zero-extended, with the host Z flag. */
+	.global	_rt_pull
+	.balign	4
+_rt_pull:
+	add	1, ERG_S
+	andi	0x21FF, ERG_S, ERG_S
+	ori	0x100, ERG_S, ERG_S
+	ld.b	0[ERG_S], r10
+	andi	0xFF, r10, r10
+	jmp	[lp]
+
+/* ---- the rest ---- */
+
+	.balign	4
+dispatch_miss:
+	jal	jit_miss
 	cmp	0, r13
 	be	jit_leave
 	jmp	[r13]
 
+/* Second half of _rt_st and _rt_stx (r9 = 1) for I/O and translated code */
+	.balign	4
+rt_store_slow:
+	andi	0xFFFF, r12, r6
+	andi	0xFF, r7, r7		/* may have junk above */
+	cmp	0, r9
+	bne	1f
+	jr	_mem_w8
+1:	addi	-8, sp, sp
+	st.w	lp, 0[sp]
+	movhi	hi(_jit_generation), r0, r1
+	ld.w	lo(_jit_generation)[r1], r1
+	st.w	r1, 4[sp]
+	jal	_mem_w8
+	ld.w	0[sp], lp
+	ld.w	4[sp], r12
+	addi	8, sp, sp
+	movhi	hi(_jit_generation), r0, r1
+	ld.w	lo(_jit_generation)[r1], r1
+	cmp	r1, r12
+	bne	2f
+	jmp	[lp]
+2:	ld.h	-4[lp], r10
+	add	r10, ERG_LEFT
+	add	-6, lp
+	mov	lp, r19
+	ld.h	4[lp], r10
+	cmp	0, r10
+	be	3f
+	jal	_rt_push16	/* the call did not */
+	mov	r19, lp
+3:	jr	_rt_interp
+
+
+
+/* A loop with calls in it is about to repeat. It may still only wait for
+ * something. Data: loop PC, iterations until the next try, their number the
+ * last time. */
+	.global	_rt_idle_call
+_rt_idle_call:
+	ld.h	2[lp], r10
+	add	-1, r10
+	st.h	r10, 2[lp]
+	ble	1f
+	add	6, lp
+	jmp	[lp]
+1:	jr	idle_call_try
+
 /* Unlinked exit to a block in the same bank or the fixed one: target PC. Once the target
  * exists, replace the JAL by a jump. */
 	.global	_rt_exit
+	.balign	4
 _rt_exit:
 	ld.h	0[lp], r29
 	addi	-4, lp, r19
@@ -330,6 +443,7 @@ _rt_exit:
  * first, up to MAXCYC cycles late. Raster interrupts have to be on time, so step
  * up to those, and to everything in the test mode. */
 	.global	_rt_bail
+	.balign	4
 _rt_bail:
 	ld.h	2[lp], r10
 	add	r10, ERG_LEFT
@@ -362,6 +476,7 @@ jit_leave:
 
 /* CLI: next PC. The I flag is already clear. */
 	.global	_rt_cli
+	.balign	4
 _rt_cli:
 	ld.h	0[lp], r29
 	andi	0xFFFF, r29, r29
@@ -371,6 +486,7 @@ _rt_cli:
 /* TAM of one page from 2 to 7, not the one it is in: next PC, page as in
  * LOW_JRD (-4..3), cycles to refund if it maps I/O and the block ends */
 	.global	_rt_tam1
+	.balign	4
 _rt_tam1:
 	addi	-0xFF, ERG_A, r0
 	be	rt_tam_slow		/* I/O */
@@ -472,6 +588,7 @@ rt_tam_slow:
 
 /* TAM: next PC, mask */
 	.global	_rt_tam
+	.balign	4
 _rt_tam:
 	addi	-8, sp, sp
 	ld.h	0[lp], r29
@@ -493,36 +610,9 @@ _rt_tam:
 	addi	8, sp, sp
 	jr	_rt_dispatch
 
-/* Push r10 (16 bits), high byte first. */
-	.global	_rt_push16
-_rt_push16:
-	mov	r10, r11
-	shr	8, r11
-	st.b	r11, 0[ERG_S]
-	andi	0xFE, ERG_S, r0
-	be	1f
-	st.b	r10, -1[ERG_S]
-	add	-2, ERG_S
-	jmp	[lp]
-1:	add	-1, ERG_S
-	ori	0x100, ERG_S, ERG_S	/* $20FF wraps to $21FF */
-	st.b	r10, 0[ERG_S]
-	add	-1, ERG_S
-	ori	0x100, ERG_S, ERG_S
-	jmp	[lp]
-
-/* Pull a byte into r10, zero-extended, with the host Z flag. */
-	.global	_rt_pull
-_rt_pull:
-	add	1, ERG_S
-	andi	0x21FF, ERG_S, ERG_S
-	ori	0x100, ERG_S, ERG_S
-	ld.b	0[ERG_S], r10
-	andi	0xFF, r10, r10
-	jmp	[lp]
-
 /* RTI and PLP (next PC) continue in interpreter registers. */
 	.global	_rt_rti, _rt_plp
+	.balign	4
 _rt_rti:
 	addi	1, ERG_S, r10
 	andi	0x21FF, r10, r10
@@ -541,6 +631,7 @@ _rt_rti:
 	or	r11, r29
 	andi	0xFFFF, r29, r29
 	br	1f
+	.balign	4
 _rt_plp:
 	ld.h	0[lp], r29
 	addi	1, ERG_S, ERG_S
@@ -558,6 +649,7 @@ _rt_plp:
 1:	jr	cpu_event
 
 	.global	_rt_php
+	.balign	4
 _rt_php:
 	mov	ERG_P, r19
 	JIT_FOLD
@@ -573,73 +665,9 @@ _rt_php:
 
 /* _rt_ldiy, _rt_ldind, _rt_ldy and _rt_ld are in vdc.S. */
 
-/* Store r7 likewise. Clobbers r10-r12. */
-	.global	_rt_stiy, _rt_stind, _rt_st, _rt_sty
-_rt_stind:
-	ld.b	1[r12], r10
-	ld.b	0[r12], r11
-	shl	8, r10
-	andi	0xFF, r11, r11
-	or	r11, r10
-	br	_rt_st
-_rt_stiy:
-	ld.b	1[r12], r10
-	ld.b	0[r12], r11
-	shl	8, r10
-	andi	0xFF, r11, r11
-	or	r11, r10
-_rt_sty:
-	add	ERG_Y, r10
-_rt_st:
-	mov	r10, r6
-	sar	11, r6
-	ld.w	LOW_JWR[r6], r11
-	mov	r10, r12
-	add	r11, r10
-	cmp	1, r11
-	be	1f
-	st.b	r7, 0[r10]
-	jmp	[lp]
-1:	STORE_DATA
-	andi	0xFF, r7, r7		/* may have junk above */
-	jr	_mem_w8
-
-/* The same from a block that is itself in RAM: next PC, cycles to refund.
- * If the store hit translated code in any bank, this block may be stale. */
-	.global	_rt_stx
-_rt_stx:
-	mov	r10, r6
-	sar	11, r6
-	ld.w	LOW_JWR[r6], r11
-	mov	r10, r12
-	add	r11, r10
-	add	4, lp
-	cmp	1, r11
-	be	1f
-	st.b	r7, 0[r10]
-	jmp	[lp]
-1:	STORE_DATA
-	addi	-8, sp, sp
-	st.w	lp, 0[sp]
-	movhi	hi(_jit_generation), r0, r1
-	ld.w	lo(_jit_generation)[r1], r1
-	st.w	r1, 4[sp]
-	jal	_mem_w8
-	ld.w	0[sp], lp
-	ld.w	4[sp], r12
-	addi	8, sp, sp
-	movhi	hi(_jit_generation), r0, r1
-	ld.w	lo(_jit_generation)[r1], r1
-	cmp	r1, r12
-	bne	2f
-	jmp	[lp]
-2:	ld.h	-2[lp], r10
-	add	r10, ERG_LEFT
-	add	-4, lp
-	jr	_rt_interp
-
 /* JMP (r10), r10 sign-extended */
 	.global	_rt_jmpi
+	.balign	4
 _rt_jmpi:
 	mov	r10, r9
 	jal	_rt_ld
@@ -654,6 +682,7 @@ _rt_jmpi:
 /* ---- interpreter side ---- */
 
 /* End of an instruction that jumped: also count and translate. */
+	.balign	4
 jit_jump:
 	JIT_LOOKUP 3f
 	cmp	0, r13
@@ -671,6 +700,7 @@ jit_make:
 	mov	0, r13
 	add	-8, r13
 	br	1b
+	.balign	4
 jit_enter:
 	JIT_ADDR
 jit_enter_at:
