@@ -248,10 +248,10 @@ to the assembly interpreter. `make CPU_CORE=asm` leaves it out. The
 translator has only run in the emulator, not on a console. JIT_PLAN.md has
 the reasoning behind the design. What was built differs in a few points:
 
-- A block starts at an address reached four times and runs to the next
+- A block starts at an address reached twice and runs to the next
   jump, backward branch or unsupported instruction, at most 32
-  instructions or 120 cycles. Links between blocks of a page are patched in
-  place. Up to 60 blocks are translated per guest frame.
+  instructions or 120 cycles. Links between blocks of a page, and to page 7 as long as
+  its bank has never changed, are patched in place. Up to 60 blocks are translated per guest frame.
 - A block subtracts its cycles first. If a raster interrupt falls inside, it
   leaves to the interpreter, which takes it at the exact instruction. A block
   or wait loop finishes before any other event, so a timer interrupt can come
@@ -263,6 +263,9 @@ the reasoning behind the design. What was built differs in a few points:
   part is interpreted.
 - A is only masked to 8 bits when something needs it, and SAX only swaps the
   roles of two registers until the block ends.
+- Two instruction groups that handle the low and high byte of a 16-bit value in
+  work RAM (add, subtract, move, shift, clear) become one 16-bit operation.
+  `-DNO_PAIRS` turns that off.
 - The interpreter runs everything else, code in work RAM, decimal
   mode, SET, most block transfers and access to the timer, $1402 and CD ports.
   Transfers of up to 4 bytes within work RAM and TIA of 2 bytes to the VDC are
@@ -273,8 +276,17 @@ the reasoning behind the design. What was built differs in a few points:
   hits translated bytes drops all code of that bank.
 - Code size matters more than instruction count: the 1 KiB instruction
   cache rarely keeps a block until its next run. Longer sequences are
-  shared routines in `rt.S`. Loops that copy to VRAM are placed so that they
-  do not share cache lines with the routines they call in `vdc.S`.
+  shared routines in `rt.S`. Loops that copy to VRAM, also those
+  split into two blocks, are placed so that they do not share cache lines with
+  the routines they call in `vdc.S`.
+
+Translating is a large part of the time at scene changes, so its cost matters
+too. The tables and state of the translator are in low RAM (see `low.h`), and
+only the instruction cache entry at the start of a new block is cleared.
+
+Where a block lands in the instruction cache changes the speed by a percent or
+two. To compare two versions, average some builds with different `-DJIT_PAD=n`
+(bytes, a multiple of 8), which moves all blocks.
 
 The cache takes 192 KiB and the block tables 256 KiB (see `jit.h`).
 
@@ -286,12 +298,12 @@ the Valis opening:
 
 | | asm | jit |
 | --- | ---: | ---: |
-| Bugcatcher | 21.7% | 88.3% |
-| Keith Courage | 33.6% | 96.9% |
-| Reflectron | 37.3% | 97.8% |
-| Super Mario Bros. port | 22.0% | 99.5% |
-| Uwol | 25.7% | 88.9% |
-| Fractal Engine demo | 6.8% | 63.9% |
+| Bugcatcher | 21.7% | 91.9% |
+| Keith Courage | 33.6% | 97.7% |
+| Reflectron | 37.3% | 98.4% |
+| Super Mario Bros. port | 22.0% | 99.6% |
+| Uwol | 25.7% | 90.1% |
+| Fractal Engine demo | 6.8% | 65.3% |
 | Valis opening, frames | 523 | 380 |
 
 Keith Courage and Reflectron only fall behind at scene changes. Code in

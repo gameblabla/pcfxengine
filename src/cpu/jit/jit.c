@@ -2045,7 +2045,8 @@ static void emit_block(int n, int end)
   }
 }
 
-/* Does the block read through a pointer and write to the VDC's data port? */
+/* Is the block a loop, or part of one, that reads through a pointer and writes
+ * to the VDC's data port? */
 static int copies_to_vdc(int n)
 {
   int rd = 0, wr = 0;
@@ -2053,7 +2054,19 @@ static int copies_to_vdc(int n)
     if(ins[i].kind == LDA && (ins[i].mode == IY || ins[i].mode == IND)) rd = 1;
     if(ins[i].mode == AB && ins[i].kind == STA && is_io(ins[i].arg) && (ins[i].arg & 0x1C02) == 2) wr = 1;
   }
-  return rd && wr;
+  if(rd && wr) return 1;
+  /* A test in the middle splits the loop into two blocks. */
+  if(rd) {
+    int ofs = ins[n].pc & 0x1FFF;	/* STA $0002 or $0003 soon after */
+    for(int end = ofs + 24; ofs < end && ofs < 0x1FFE; ++ofs)
+      if(block_code[ofs] == 0x8D && (block_code[ofs + 1] & 0xFE) == 2 && !block_code[ofs + 2]) return 1;
+  }
+  if(wr) {
+    const Ins *last = &ins[n - 1];
+    if(is_branch(last->kind) || last->kind == BRA || (last->kind == JMP && last->mode == AB))
+      return (u16)(block_pc - last->target) < 64;	/* back to the first part */
+  }
+  return 0;
 }
 
 /* Copy loops would lose half of their speed if they evicted the routines they
