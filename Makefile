@@ -61,13 +61,12 @@ CFLAGS        += -O0 -g
 ASFLAGS       += -O0 -g
 LDFLAGS       += -g
 else
-CFLAGS        += -O2
-ASFLAGS       += -O2
-LDFLAGS       += -O2
+CFLAGS        += -Ofast
+ASFLAGS       += -Ofast
+LDFLAGS       += -Ofast
 endif
 
-CFLAGS        += -mno-prolog-function -std=gnu99 -ffreestanding
-CFLAGS        += -Wall -Werror
+CFLAGS        += -I/opt/v810-gcc/include -mno-prolog-function -std=gnu99 -ffreestanding
 
 ELF_TARGET     = fxeng.elf
 BIN_TARGET     = fxeng.bin
@@ -85,7 +84,7 @@ LD             = $(PREFIX)ld
 OBJCOPY        = $(PREFIX)objcopy
 CFLAGS        += -I$(V810DEV)/include/ -nostdlib -mbig-switch -mv810
 LIBS           = -leris -lpcfx
-LDFLAGS       += -L$(V810DEV)/lib/ -T$(V810DEV)/v810/lib/ldscripts/v810.x $(V810DEV)/v810/lib/crt0.o
+LDFLAGS       += -L$(V810DEV)/lib/ -T$(V810DEV)/v810/lib/ldscripts/v810.x $(V810DEV)/v810/lib/crt0.o --as-needed --gc-sections
 
 .PHONY: all cd clean install .FORCE
 

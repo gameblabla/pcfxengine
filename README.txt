@@ -1,3 +1,20 @@
+Additional notes from Gameblabla:
+I've noticed this on marshall's bitbucket account and i thought i should give it a shot.
+It seems that he stopped working on it for almost 4 years now but with my limited tests,
+it's suitable for slower paced games.
+
+Game compatibility could be worse but far from perfect, although the biggest issue with it
+is speed.
+
+I've provided 3 homebrew games with it so you can see for yourself how it performs.
+I hope to get a PC-FX myself so i can try it.
+
+Oh and if you are a homebrew dev, it seems like you could potentially work around the issues
+for your PC Engine homebrew game.
+If i were you tho, i would do my testing by forcing the 1.79Mhz CPU mode and sticking with that target.
+
+=================
+
 PCFX-Engine
 ========
 ***PCFX-Engine*** is a NEC PC-Engine emulator for the NEC PC-FX. It is currently a work in progress. There will be no support for this software.

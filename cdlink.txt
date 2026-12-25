@@ -1,4 +1,4 @@
-binary ./out.bin
+binary ./fxeng.bin
 name FX-ENGINE
 maker trap15
 makerid TFX
