@@ -58,11 +58,15 @@ behind the 7up. `tests/border.py` checks this.
 
 ## Booting a HuCard or CD
 
-Build with [v810-llvm](https://github.com/gameblabla/v810-llvm-pcfx) (e6a06b6a4cff
+Build with [v810-llvm](https://github.com/gameblabla/v810-llvm-pcfx) (439c4a46c914
 or later) and libgamefx, a fork of libpcfx. Set `V810_LLVM` to the install
 directory of the former and `LIBGAMEFX` to the source of the latter if they are
 not where the Makefile looks. Each build compiles its own libgamefx.
-`TOOLCHAIN=gcc` uses `v810-gcc` 4.9 from PATH instead, to compare.
+`TOOLCHAIN=gcc` uses `v810-gcc` 4.9 from PATH instead, to compare. The C code
+takes 6 to 7% fewer cycles with clang, but most of the time goes to assembly and
+translated code, so games run at the same speed with both.
+Assembly functions that return `u8` or `u16` to C must clear the upper bits for
+clang, or be called through a wrapper as in `mem.h`.
 ld.lld warns about the alignment of `.bss`, which has no effect.
 Supply a raw 256 KiB `syscard3.pce` at the project root. ROMs stay
 local and are ignored by Git. The PC-FX boot executable embeds the
@@ -317,12 +321,12 @@ the Valis opening:
 
 | | asm | jit |
 | --- | ---: | ---: |
-| Bugcatcher | 19.2% | 95.5% |
+| Bugcatcher | 19.2% | 95.6% |
 | Keith Courage | 28.8% | 97.8% |
 | Reflectron | 35.5% | 98.4% |
 | Super Mario Bros. port | 20.0% | 99.6% |
-| Uwol | 23.7% | 89.4% |
-| Fractal Engine demo | 7.1% | 72.8% |
+| Uwol | 23.7% | 90.1% |
+| Fractal Engine demo | 7.1% | 71.9% |
 | Valis opening, frames | 523 | 381 |
 
 Keith Courage and Reflectron only fall behind at scene changes. Code in
