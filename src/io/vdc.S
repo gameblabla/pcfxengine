@@ -33,6 +33,7 @@ _vdc_steps:
 _kick_ranges:
 	.long	_cpu_live, _cpu_live_end
 	.long	_cpu_live2, _cpu_live2_end
+	.long	_cpu_kick_live, _cpu_kick_live_end
 	.long	_mem_text, _mem_text_end
 	.long	_vdc_text, _vdc_text_end
 	.long	_vce_text, _vce_text_end
@@ -296,18 +297,21 @@ _vdc_w_hi:
 	.global	_vdc_try_tia
 _vdc_try_tia:
 	mov	r0, r10
-	andi	0x1FFF, r7, r11
-	cmp	2, r11
-	bne	9f
+	andi	0x1FFF, r7, r14
 	shr	11, r7
 	movhi	hi(_g_mprmap), r7, r7
 	ld.w	lo(_g_mprmap)[r7], r7
 	cmp	0, r7
 	bne	9f
+	addi	-0x404, r14, r14
+	be	2f		/* VCE data */
+	addi	0x402, r14, r0
+	bne	9f
 	movea	LOW_VDC, r0, r12
 	ld.b	1[r12], r11
 	cmp	2, r11
 	bne	9f
+2:
 	cmp	0, r8
 	be	9f
 	andi	1, r8, r0
@@ -323,7 +327,10 @@ _vdc_try_tia:
 	cmp	0, r6
 	be	9f
 	add	r11, r6
-	ld.h	2[r12], r13
+	cmp	0, r14
+	bne	2f
+	jr	_vce_tia
+2:	ld.h	2[r12], r13
 	ld.h	4[r12], r14
 1:	ld.b	0[r6], r10
 	ld.b	1[r6], r11

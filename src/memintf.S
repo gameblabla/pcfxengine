@@ -81,6 +81,44 @@ _mem_r8_io:
 	
 	
 	
+/* Copy r8 bytes from guest address r6 to r7, ascending, if both sides are
+ * mapped memory in one bank each. Otherwise return 0 without copying. */
+	.global	_mem_try_tii
+_mem_try_tii:
+	mov	r0, r10
+	cmp	0, r8
+	be	9f
+	andi	0x1FFF, r6, r11
+	andi	0x1FFF, r7, r12
+	mov	r11, r13
+	add	r8, r13
+	addi	-0x2000, r13, r0
+	bgt	9f
+	mov	r12, r13
+	add	r8, r13
+	addi	-0x2000, r13, r0
+	bgt	9f
+	shr	11, r6
+	shr	11, r7
+	movhi	hi(_g_mprmap), r6, r6
+	ld.w	lo(_g_mprmap)[r6], r6
+	movhi	hi(_g_mpr_write), r7, r7
+	ld.w	lo(_g_mpr_write)[r7], r7
+	cmp	0, r6
+	be	9f
+	cmp	0, r7
+	be	9f
+	add	r11, r6
+	add	r12, r7
+1:	ld.b	0[r6], r10
+	add	1, r6
+	st.b	r10, 0[r7]
+	add	1, r7
+	add	-1, r8
+	bne	1b
+	mov	1, r10
+9:	jmp	[lp]
+
 /* void mem_w8(u16 adr, u8 dat); */
 _mem_w8:
 #if MEM_ARG_MASKING

@@ -75,6 +75,27 @@ _rt_idle:
 	jal	_cpu_kick_check
 	jr	_rt_dispatch
 
+/* The same for a loop known to cost a fixed number of cycles: branch PC,
+ * loop PC, cost. Only the iteration before the next event is left. */
+	.global	_rt_idle_n
+_rt_idle_n:
+#if !DET
+	ld.w	LOW_CPU+28[r0], r10	/* frame_left */
+	cmp	0, r10
+	ble	_rt_idle
+#endif
+	ld.h	4[lp], r10
+	mov	ERG_LEFT, r11
+	add	-1, r11
+	cmp	r10, r11
+	blt	1f
+	div	r10, r11
+	addi	1, r30, ERG_LEFT
+1:	ld.h	2[lp], r29
+	andi	0xFFFF, r29, r29
+	jal	_cpu_kick_check
+	jr	_rt_dispatch
+
 /* Count or translate the block at r29. r11 = table entry address or <= 2,
  * r13 = entry. Returns its host address in r13, or 0. Preserves the guest
  * registers. */
@@ -183,8 +204,8 @@ jit_leave:
 _rt_cli:
 	ld.h	0[lp], r29
 	andi	0xFFFF, r29, r29
-	jal	_cpu_force_event
-	br	jit_leave
+	jal	_cpu_unmasked
+	jr	_rt_dispatch
 
 /* TAM: next PC, mask */
 	.global	_rt_tam
@@ -262,10 +283,12 @@ _rt_ld:
 	ld.w	LOW_JRD[r11], r11
 	add	r11, r10
 	cmp	1, r11
-	be	1f
+	be	_rt_ld_io
 	ld.b	0[r10], r10
 	jmp	[lp]
-1:	add	-1, r10
+	.global	_rt_ld_io
+_rt_ld_io:
+	add	-1, r10
 	andi	0x1FFF, r10, r10
 	jr	_mem_r8_io
 

@@ -406,13 +406,23 @@ _cpu_force_event:
 	mov	0, ERG_LEFT
 	jmp	[lp]
 
+/* The I flag may have been cleared. End the span if an interrupt is due. */
+	.global	_cpu_kick_check, _cpu_kick_live, _cpu_kick_live_end
+_cpu_kick_live:
+_cpu_unmasked:
+	ld.h	LOW_CPU+0x10[r0], r1
+	not	r1, r10
+	shr	8, r1
+	and	r10, r1
+	andi	7, r1, r0
+	bne	_cpu_force_event
 /* Tail of anything that ran with the countdown out of reach. */
-	.global	_cpu_kick_check
 _cpu_kick_check:
 	ld.b	LOW_KICK[r0], r1
 	cmp	0, r1
 	bne	_cpu_force_event
 	jmp	[lp]
+_cpu_kick_live_end:
 
 /* A short backward branch at r12 was taken twice in a row. Let C decide
  * whether it closes a wait loop and skip as much of it as possible. */

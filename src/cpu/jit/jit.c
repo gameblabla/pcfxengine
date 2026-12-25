@@ -77,23 +77,30 @@ static void update_page(int page)
   }
 }
 
+static u8 mode_ok;
+
+static void update_table(int i)
+{
+  int bank = g_mprmap_val[i], n = JIDX[bank*8 + i];
+  if(!mode_ok || bank >= 0xF7) JTAB[i] = 0;
+  else JTAB[i] = n ? (u32)jit_tables[n-1] - i*0x4000 : 2;
+}
+
 /* Point the lookup at the tables of the mapped banks, if code may run. */
 static void update_tables(void)
 {
   int ok = g_cpu.speed && g_mprmap_val[0] == 0xFF && g_mprmap_val[1] == 0xF8;
   for(int i = 2; i < 8; ++i) ok &= g_mprmap_val[i] != 0xFF;
-  for(int i = 0; i < 8; ++i) {
-    int bank = g_mprmap_val[i], n = JIDX[bank*8 + i];
-    if(!ok || bank >= 0xF7) JTAB[i] = 0;
-    else JTAB[i] = n ? (u32)jit_tables[n-1] - i*0x4000 : 2;
-  }
+  mode_ok = ok;
+  for(int i = 0; i < 8; ++i) update_table(i);
 }
 
 /* After an MPR or the CPU speed changed (page < 0). */
 void jit_update(int page)
 {
   if(page >= 0) update_page(page);
-  update_tables();
+  if(page >= 2 && mode_ok && g_mprmap_val[page] != 0xFF) update_table(page);
+  else update_tables();
 }
 
 static void jit_flush(void)
@@ -334,8 +341,8 @@ typedef struct {
   u16 pc;
   s16 n;
 } Stub;
-enum { ST_EXIT, ST_LOCAL, ST_BAIL, ST_IDLE };
-static Stub stubs[MAXINS + 2];
+enum { ST_EXIT, ST_LOCAL, ST_BAIL, ST_IDLE, ST_LOAD };
+static Stub stubs[2 * MAXINS + 2];
 static int nstubs;
 static struct { u16 *at; int label; } fixes[MAXINS];
 static int nfixes;
@@ -391,7 +398,7 @@ static void bcc_to(u16 *site, int cc, u16 *to)
 
 extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt_cli(void),
   rt_tam(void), rt_push16(void), rt_rts(void), rt_php(void), rt_ld(void), rt_st(void),
-  rt_stx(void), rt_jmpi(void), rt_idle(void);
+  rt_stx(void), rt_jmpi(void), rt_idle(void), rt_idle_n(void), rt_ld_io(void);
 extern void vdc_w_sel(void), vdc_w_lo(void), vdc_w_hi(void), vdc_w_pair(void);
 extern void vce_w_ctrl(void), vce_w_alo(void), vce_w_ahi(void), vce_w_dlo(void), vce_w_dhi(void);
 
@@ -451,6 +458,15 @@ static void leave(u16 pc, int refund)
   }
 }
 
+static int idle_cost;	/* cycles per iteration, 0 if it has to be worked out */
+static void emit_idle(u16 pc, u16 target)
+{
+  jump(JAL, idle_cost ? rt_idle_n : rt_idle);
+  put16(pc);
+  put16(target);
+  if(idle_cost) put16(idle_cost);
+}
+
 static void branch_stub(int cc, int kind, u16 pc, int n)
 {
   Stub *s = &stubs[nstubs++];
@@ -488,9 +504,11 @@ static void emit_stubs(void)
       put16(s->n);
       break;
     case ST_IDLE:
-      jump(JAL, rt_idle);
-      put16(s->pc);
-      put16(s->n);
+      emit_idle(s->pc, s->n);
+      break;
+    case ST_LOAD:
+      jump(JAL, rt_ld_io);
+      jump(JR, s->site + 3);
       break;
     }
   }
@@ -616,7 +634,13 @@ static void load(const Ins *i)
     return;
   }
   address(i);
-  jump(JAL, rt_ld);
+  mov(10, 11);
+  r2(SARI, 11, 11);
+  r3(LDW, (u32)JRD, 11, 11);
+  r2(ADD, 11, 10);
+  r2(CMPI, 1, 11);
+  branch_stub(CC_Z, ST_LOAD, 0, 0);
+  r3(LDB, 0, 10, 10);
 }
 
 /* Store reg. Everything needed later must survive calls: see rt.S. */
@@ -1146,12 +1170,20 @@ static void liveness(int n)
 static int idle_loop(const Ins *i)
 {
   u16 counter;
+  idle_cost = 0;
 #if NO_IDLE
   return 0;
 #endif
   if(i->kind == BBR || i->kind == BBS || i->target < block_pc) return 0;
   for(const Ins *j = ins; j <= i; ++j)
-    if(j->pc == i->target) return idle_classify(i->pc, &counter);
+    if(j->pc == i->target) {
+      int cost = idle_classify(i->pc, &counter);
+      if(!cost) return 0;
+      idle_cost = counter ? 0 : cost;
+      /* Pointers can change. */
+      for(; j < i; ++j) if(j->mode == IND) idle_cost = 0;
+      return 1;
+    }
   return 0;
 }
 
@@ -1216,9 +1248,7 @@ static void emit_block(int n, int end)
       switch(i->kind) {
       case BRA:
         if(idle) {
-          jump(JAL, rt_idle);
-          put16(i->pc);
-          put16(i->target);
+          emit_idle(i->pc, i->target);
         } else leave(i->target, 0);
         break;
       case BSR: case JSR:

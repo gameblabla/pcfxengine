@@ -221,4 +221,45 @@ show_color:
 	out.h	r1, VCE_BASE+0[r0]
 	out.h	r10, VCE_BASE+4[r0]
 	jmp	[lp]
+
+/* TIA to the data port: r8 bytes, an even number, from host address r6.
+ * Returns 1. */
+	.global	_vce_tia
+_vce_tia:
+	ld.h	TBLADR[r0], r11
+	movhi	hi(_vce_palcache), r0, r13
+	movea	lo(_vce_palcache), r13, r13
+	movhi	hi(_rgb2yuv_tbl), r0, r14
+	movea	lo(_rgb2yuv_tbl), r14, r14
+	mov	1, r1
+	mov	2, r15
+	shl	1, r11
+1:	ld.b	0[r6], r10
+	ld.b	1[r6], r12
+	andi	0xFF, r10, r10
+	andi	1, r12, r12
+	shl	8, r12
+	or	r12, r10
+	mov	r13, r12
+	add	r11, r12
+	st.h	r10, 0[r12]
+	shl	1, r10
+	add	r14, r10
+	ld.h	0[r10], r10
+	mov	r11, r12
+	shr	1, r12
+	out.h	r1, VCE_BASE+0[r0]
+	out.h	r12, VCE_BASE+4[r0]
+	out.h	r15, VCE_BASE+0[r0]
+	out.h	r10, VCE_BASE+4[r0]
+	add	2, r11
+	andi	0x3FF, r11, r11
+	add	2, r6
+	add	-2, r8
+	bne	1b
+	shr	1, r11
+	st.h	r11, TBLADR[r0]
+	st.b	r0, PENDING[r0]
+	mov	1, r10
+	jmp	[lp]
 _vce_text_end:
