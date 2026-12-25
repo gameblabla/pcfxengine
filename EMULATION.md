@@ -71,21 +71,48 @@ translated code, so games run at the same speed with both.
 Assembly functions that return `u8` or `u16` to C must clear the upper bits for
 clang, or be called through a wrapper as in `mem.h`.
 ld.lld warns about the alignment of `.bss`, which has no effect.
-Supply a raw 256 KiB `syscard3.pce` at the project root. ROMs stay
-local and are ignored by Git. The PC-FX boot executable embeds the
-System Card and optional HuCard, so both are in RAM before the swap.
+CD games need no System Card, see below. If there is a raw 256 KiB `syscard3.pce`
+at the project root, it is embedded and serves the calls that the native
+BIOS lacks. ROMs stay local and are ignored by Git. The PC-FX boot executable
+embeds the HuCard and the card, so both are in RAM before the swap.
 
 | Command | Boot options |
 | --- | --- |
 | `make cd` | CD-ROM² and Super CD-ROM², plus HuCard if `src/rom/shanghai.pce` exists |
 | `make cd HUCARD=game.pce` | Include a headerless HuCard of your choice |
 | `make cd HUCARD=` | Show only CD-ROM² |
+| `make cd SYSCARD=` | Leave the System Card out even if there is one |
+| `make cd BIOS=card` | Run the CD BIOS of the System Card, which is required then |
 | `make cd CD_MEMORY=0 HUCARD=game.pce` | Boot the HuCard directly without a System Card |
 
 Boot `fxeng_cd.cue`. Use Up or Down and button I. At the swap prompt,
 replace the boot disc with a PC Engine game disc without resetting.
-Press I after closing the drive, or II to go back. Press RUN at the
-System Card title. The same System Card handles both disc formats.
+Press I after closing the drive, or II to go back. The game starts at once. With
+`BIOS=card`, press RUN at the System Card title.
+
+### The native CD BIOS
+
+`src/bios/bios.c` does the calls of the System Card 3 in C, as well as its interrupt
+handlers and the start of the disc. `BIOS=hle` is the default, except for
+`CPU_CORE=c`. Each entry point in bank 0 is an unused opcode (`FC`), the number of
+the call and an RTS. The interpreter passes it to `bios_trap` with the registers of the
+guest in `g_cpu`. The variables stay where the card has them, as games
+use them directly. Reads from the disc and copies to and from ADPCM RAM stop for each
+event and go on after it, so games still get their VBlanks. They are charged about
+a fifth of the time that the card takes, plus a frame per access to the drive.
+
+- Kanji come from the ROM of the PC-FX. Of the 16x16 characters that both have at $8140-$98FF, 76% are the same as
+  on the card, the rest and most of the 12x12 ones are drawn a little differently. Codes
+  that the PC-FX lacks are blank.
+- These run on the card, and do nothing without one: the PSG driver (`psg_bios`),
+  `grp_bios`, arithmetic (`ma_*`) and backup RAM (`bm_*`, which report an error).
+  `bios_missing` counts such calls. Valis made none of them so far.
+- Bank 1 has only the routine at $C950 that prints tiles, since Valis calls it. Other
+  games may use more of the card's insides, and would need the card or an addition.
+- There is no title screen, and the CD player and backup RAM menu of the card are missing.
+- Errors of the drive end a call after 8 attempts. The card tries some of them for good.
+
+Only Valis has been tried, up to the first stage and the continue screen.
 
 A command to the drive may take several seconds because of long seeks. If the
 SCSI bus is still busy after that, `src/io/cdrom.c` resets it. Valis
@@ -98,7 +125,7 @@ survive a power cycle. The guest issues SCSI commands at $1800–$180F.
 READ(6) uses synchronous READ(10) commands via KING KRAM word 0x8000. The
 drive takes about half a second to start, so a command fetches the whole
 request, up to 64 sectors, and that many ahead if it follows on from the
-last one. The loops of the System Card that copy from the disc to RAM or VRAM and
+last one. With `BIOS=card`, the loops of the System Card that copy from the disc to RAM or VRAM and
 between RAM and ADPCM RAM are recognized by their code. `cdrom.c` does as many of
 their iterations at once as fit before the next event. They are still charged
 their time, since games run
@@ -129,7 +156,7 @@ metering remain incomplete. The guest runs slower than the drive, so
 audio can finish well before an opening sequence does.
 
 The assembly interpreter services audio between CPU slices.
-The diagnostic profiles `CD_MEMORY=1 SYSCARD=` and `CD_MEMORY=2` keep
+The diagnostic profiles `CD_MEMORY=1 BIOS=card SYSCARD=` and `CD_MEMORY=2` keep
 the CD RAM mapped for HuCard probes. Profile 2 also reserves 1040 KiB
 of main RAM and 1008 KiB of KING KRAM for the Arcade storage accessors.
 This conflicts with the disc buffers. Arcade Card registers are
@@ -153,7 +180,8 @@ and checks a marker from the last sector, Super RAM, the card ID,
 backup protection, ADPCM RAM, a direct CD-to-ADPCM transfer and
 playback completion. It checks pitch and duration of a generated tone
 at divisor 3 and reads the marker back after playback. No retail game
-image is needed.
+image is needed. This, `tests/cdcopy.py` and `tests/valis.py` run the card's code
+unless called with `--bios hle`.
 
 Run the host register and converter tests with the headers of libgamefx.
 
@@ -377,6 +405,7 @@ instruction there also looks for translated code.
 | `tests/kernels.py` | The same for the loops in `kernel_at` |
 | `tests/lines.py` | The native raster interrupt handler leaves the same state as the guest code, and the lines it does together show the same picture |
 | `tests/cdcopy.py` | The bulk copies of the System Card's loops move the right data, and take the guest as long as the loops |
+| `tests/bios.py` | About 200 calls leave the same registers, variables, VRAM, colors and ADPCM RAM with the native BIOS as with the System Card. What the card's loops leave behind by chance is listed there and skipped |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump, with `v810-objdump` |
 

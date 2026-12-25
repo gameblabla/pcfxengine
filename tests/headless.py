@@ -62,7 +62,7 @@ def check(mode):
   for(i = 0; i < 7; ++i) arcade_ram_write(offsets[i], 0x51+i);
   for(i = 0; i < 7; ++i) g_hwmap[0xf8][16+i] = arcade_ram_read(offsets[i]);
   emu_run();"""))
-        subprocess.run(["make", "-s", "-j4", "SYSCARD=", f"CD_MEMORY={mode}"],
+        subprocess.run(["make", "-s", "-j4", "SYSCARD=", "BIOS=card", f"CD_MEMORY={mode}"],
                        cwd=tmp, check=True)
         (path / "cdlink.txt").write_text((ROOT / "cdlink.txt").read_text().replace("./out.bin", "./fxeng.bin"))
         subprocess.run(["pcfx-cdlink", "cdlink.txt", "probe"], cwd=tmp, check=True)

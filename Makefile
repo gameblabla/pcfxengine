@@ -5,9 +5,9 @@ CPU_CORE       = jit
 # 0 = HuCard, 1 = Super CD RAM, 2 = Super CD RAM plus Arcade backing
 CD_MEMORY     ?= 1
 HUCARD        ?= $(wildcard src/rom/shanghai.pce)
-# card = run the System Card's own code, hle = native code (src/bios), which
-# needs no card. If there is a card, it still does what the latter lacks.
-BIOS          ?= card
+# hle = native CD BIOS (src/bios), which needs no System Card. If there is one, it
+# still does what the former lacks. card = run the card's own code.
+BIOS          ?= $(if $(filter c,$(CPU_CORE)),card,hle)
 ifeq ($(CD_MEMORY)$(BIOS),1hle)
 ifeq ($(CPU_CORE),c)
 $(error BIOS=hle requires CPU_CORE=asm or jit)

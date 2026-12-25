@@ -5,7 +5,7 @@ usage: bios.py [--frames N] [-v]
 A test disc makes the same calls on both. After each one it saves the registers, the
 BIOS's part of the zero page and its variables at $2200. These have to be the same, and
 so do the registers of the VDC, VRAM and the colors at the end, but for what is listed at
-IGNORE. The native one runs without the card.
+IGNORE. The native one runs without the card, and then with it for the calls that only that has.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +20,7 @@ LOG_BANK, RECORD, PER_BANK = 0x68, 256, 32
 # Registers and flags at 0, the zero page from $F0 at 16, $2200 from 32 on
 VARS = 32
 names = []
+CARD = set()	# calls that need it
 flags = []	# which bits of P count, and which registers
 
 # What games have no use for: counters and scratch of the card's own loops, and the
@@ -180,13 +181,28 @@ def program():
     call("pause again", 8)
     call("play on", 6, ax=0, bx=0xC000, cx=2, dx=0x8300)
     call("search", 7, ax=1, bx=0x8000)
+    # ---- what src/bios leaves to the card ----
+    CARD.clear()
+    first = len(names)
+    for i, (v, w) in enumerate(((0x1234, 0x0056), (0xFFFF, 0xFFFF), (0x8001, 0x0003), (0x00C8, 0x2710))):
+        for n, name in ((63, "mul8u"), (64, "mul8s"), (65, "mul16u"), (66, "div16u"), (67, "div16s"), (68, "sqrt")):
+            call(f"{name} {i}", n, ax=v, bx=w, cx=w, dx=0, p=0)
+    for v in (0, 1, 0x40, 0x99): call(f"sin {v}", 69, v, p=0)
+    call("cos", 70, 0x21, p=0)
+    call("bm_free", 25)
+    call("bm_format", 24, bx=0x3180)
+    call("bm_free again", 25)
+    put(0x20E7, 0x80)
+    call("psg off", 72, dx=0x0100, p=0)
+    call("psg on", 72, ax=1, dx=0x0000, p=0)
+    CARD.update(range(first, len(names)))
     # ---- interrupts ----
     hook = bytes.fromhex("e6 40 ba 86 41 a9 55 a2 66 a0 77 60")	# INC $40 / TSX / STX $41 / change A, X, Y / RTS
     raster = bytes.fromhex("e6 42 ba 86 43 a9 55 a2 66 a0 77 60")
     for i, x in enumerate(hook): put(0x3F40 + i, x)
     for i, x in enumerate(raster): put(0x3F60 + i, x)
     for i in range(4): put(0x2040 + i, 0)
-    call("hook vsync", 31, 4, 0x40, 0x3F, p=0)
+    call("hook vsync", 31, 4, 0x40, 0x3F, ax=0, bx=0, cx=0, dx=0, p=0)
     call("hook raster", 31, 5, 0x60, 0x3F, p=0)
     call("raster line", 56, 0x80, 0, p=0)
     put16(0x220C, 0x11)
@@ -225,17 +241,7 @@ def state(path):
     return chunk(b"\x04VRAM"), chunk(b"palette_table")[:1024]
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--frames", type=int, default=3000)
-    p.add_argument("-v", action="store_true", help="name the calls")
-    args = p.parse_args()
-    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(2) as pool:
-        def one(n):
-            path = Path(tmp) / ("card", "hle")[n]
-            out = cdcopy.run(path, "", args.frames, program, ("BIOS=hle", "SYSCARD=") if n else ("BIOS=card",), not n)
-            return out, state(path)
-        runs = list(pool.map(one, (0, 1)))
+def compare(kind, runs, verbose):
     bad = 0
     logs = []
     known = set()
@@ -245,6 +251,7 @@ def main():
             bad += 1
         logs.append(b"".join(bank(LOG_BANK + i) for i in range(len(names) // PER_BANK + 1)))
     for n, name in enumerate(names):
+        if n in CARD and kind == "hle": continue
         x, y = (log[n*RECORD:(n+1)*RECORD] for log in logs)
         what = [f"{r} {x[i]:02x} {y[i]:02x}" for i, r in enumerate("AXYPS")
                 if (x[i] ^ y[i]) & (flags[n][0] if r == "P" else 255) and r in flags[n][1]]
@@ -257,8 +264,8 @@ def main():
         known = set(more)
         if what:
             bad += 1
-            print(f"{n} {name} (card, hle): " + ", ".join(what))
-        elif args.v: print(f"{n} {name}: ok")
+            print(f"{n} {name} (card, {kind}): " + ", ".join(what))
+        elif verbose: print(f"{n} {name}: ok")
     (ram, bank, *_, sym), (ram2, bank2, *_, sym2) = (r[0] for r in runs)
     for name, a, b in (("VDC registers", ram[0x1144:0x116C], ram2[0x1144:0x116C]), ("VRAM", runs[0][1][0], runs[1][1][0]),
                        ("colors", runs[0][1][1], runs[1][1][1]),
@@ -268,7 +275,22 @@ def main():
         if d:
             bad += 1
             print(f"{name}: {len(d)} bytes from {d[0]:x} to {d[-1]:x} differ, first {a[d[0]:d[0]+8].hex()} {b[d[0]:d[0]+8].hex()}")
-    print(f"{len(names)} calls, {bad} differences")
+    print(f"{kind}: {len(names)} calls, {bad} differences")
+    return bad
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--frames", type=int, default=3000)
+    p.add_argument("-v", action="store_true", help="name the calls")
+    args = p.parse_args()
+    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(3) as pool:
+        def one(n):
+            path = Path(tmp) / ("card", "hle", "both")[n]
+            out = cdcopy.run(path, "", args.frames, program, (("BIOS=card",), ("BIOS=hle", "SYSCARD="), ("BIOS=hle", "SYSCARD=syscard3.pce"))[n], not n)
+            return out, state(path)
+        runs = list(pool.map(one, (0, 1, 2)))
+    bad = compare("hle", runs[:2], args.v) + compare("hle with the card", runs[::2], args.v)
     raise SystemExit(bad != 0)
 
 
