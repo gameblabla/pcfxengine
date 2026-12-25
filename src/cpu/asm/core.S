@@ -83,6 +83,13 @@ _regbounds_failed:
 	.global	_cpu_pop
 
 _cpucore_init:
+#if JIT
+	add	-4, sp
+	st.w	lp, 0[sp]
+	jal	_jit_init
+	ld.w	0[sp], lp
+	add	4, sp
+#endif
 	mov	1, r10
 	st.b	r10, LOW_CPU+CPU_FRAME_READY[r0]
 	st.w	r0, LOW_CPU+CPU_FRAMES[r0]
@@ -141,6 +148,24 @@ opcode_end:
 opcode_end_skip_T:
 	cmp	0, ERG_LEFT
 	ble	cpu_event
+#if JIT
+	mov	ERG_PC, r10
+	sar	11, r10
+	mov	ERG_PC, r12
+	shl	1, r12
+	ld.w	LOW_JTAB[r10], r11
+	cmp	2, r11
+	bnh	cpu_fetch
+	add	r12, r11
+	ld.h	0[r11], r13
+	cmp	0, r13
+	bgt	opcode_end_jit
+	cmp	-8, r13
+	bne	cpu_fetch
+	jr	jit_make
+opcode_end_jit:
+	jr	jit_enter
+#endif
 
 #if REG_BOUNDS_CHECKING
 	movea	0xFF00, r0, r10
@@ -400,7 +425,7 @@ idle_try:
 	jal	_idle_skip
 	mov	r10, ERG_LEFT
 	jal	_cpu_kick_check
-	jr	opcode_end
+	jr	jump_end_T
 
 /* Sleep until an unmasked guest interrupt is pending. The 7up handler
  * moves an interrupt that hits just before the halt past it. */
@@ -447,6 +472,22 @@ cpu_run_done:
 event_done:
 	ldsr	r14, psw	/* the next instruction is live again */
 _cpu_live2:
+#if JIT
+	br	jump_end
+#else
+	jr	opcode_end_skip_T
+#endif
+
+/* End of an instruction that may have jumped */
+jump_end_T:
+	andi	~PFLG_T, ERG_P, ERG_P
+jump_end:
+#if JIT
+	cmp	0, ERG_LEFT
+	ble	1f
+	jr	jit_jump
+1:
+#endif
 	jr	opcode_end_skip_T
 
 fetch_io:
@@ -612,5 +653,8 @@ _cpu_pop:
 cpuop_BAD:
 	jr	opcode_end
 
+#if JIT
+#include "../jit/rt.S"
+#endif
 #include "prims.inc.S"
 #include "ops.inc.S"

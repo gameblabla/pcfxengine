@@ -48,10 +48,11 @@ OBJECTS       += src/cpu/$(CPU_CORE)/core.o
 else ifeq ($(CPU_CORE),asm)
 CFLAGS        += -DCPUCORE_ASM=1
 OBJECTS       += src/cpu/$(CPU_CORE)/core.o
-else ifeq ($(CPU_CORE),jitc)
-CFLAGS        += -DCPUCORE_JIT=1
-OBJECTS       += src/cpu/$(CPU_CORE)/core.o src/cpu/$(CPU_CORE)/base.o \
-		src/cpu/$(CPU_CORE)/jit.o
+else ifeq ($(CPU_CORE),jit)
+# The assembly interpreter plus a translator
+CFLAGS        += -DCPUCORE_ASM=1 -DJIT=1
+ASFLAGS       += -DJIT=1 -DPCE_CD_MEMORY=$(CD_MEMORY)
+OBJECTS       += src/cpu/asm/core.o src/cpu/jit/jit.o
 endif
 
 ifeq ($(DEBUG),1)
@@ -91,7 +92,7 @@ all: $(OBJECTS) $(TARGETS)
 
 $(CD_OBJECTS): .FORCE lbas.h
 
-src/cpu/asm/core.o: src/cpu/asm/ops.inc.S src/cpu/asm/prims.inc.S
+src/cpu/asm/core.o: src/cpu/asm/ops.inc.S src/cpu/asm/prims.inc.S src/cpu/jit/rt.S src/cpu/jit/jit.h
 src/rom/tmprom.o: .FORCE
 src/mem.o: src/cdmem.h .FORCE
 src/io/cdrom.o: src/io/adpcm.h

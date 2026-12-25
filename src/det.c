@@ -12,6 +12,9 @@
 #ifndef DET_TRACE
 #define DET_TRACE 0
 #endif
+#ifndef DET_STEP
+#define DET_STEP 128
+#endif
 #define FRAME 119665
 #define LINE 455
 
@@ -19,12 +22,12 @@ extern u16 vdc_regbuf[32];
 extern u8 vdc_flags;
 u32 det_log[DET_FRAMES];
 /* Registers at each event of the frame DET_TRACE. */
-u32 det_trace[1024][4];
+u32 det_trace[2048][4];
 static u32 traced;
 
 static void trace(s32 pos)
 {
-  if(!DET_TRACE || g_cpu.frames != DET_TRACE || traced >= 1024) return;
+  if(!DET_TRACE || g_cpu.frames != DET_TRACE || traced >= 2048) return;
   u32 *t = det_trace[traced++];
   t[0] = g_cpu.pc | (g_cpu.p << 16) | (g_cpu.irq_pend << 24);
   t[1] = g_cpu.a | (g_cpu.x << 8) | (g_cpu.y << 16) | (g_cpu.s << 24);
@@ -70,6 +73,9 @@ void det_event(s32 elapsed)
   *pos = now;
   r = raster(now);
   g_cpu.frame_left = (r < FRAME ? r : FRAME) - now;
+  /* Look more closely at the frame being traced. */
+  if(DET_TRACE && g_cpu.frames == DET_TRACE && g_cpu.frame_left > DET_STEP)
+    g_cpu.frame_left = DET_STEP;
 }
 #endif
 

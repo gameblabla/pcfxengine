@@ -18,12 +18,12 @@ import tempfile
 import games
 
 
-def log_of(path, rom, n, args, trace=0):
+def log_of(path, rom, n, args, options, trace=0):
     core = args.cores.split(",")[n]
     path.mkdir()
     defs = f"-DDET_FRAMES={args.guest} -DDET_TRACE={trace} "
     defs += args.defs if n else ""
-    games.build(path, rom, "DET=1", f"CPU_CORE={core}", defs=defs.strip())
+    games.build(path, rom, "DET=1", f"CPU_CORE={core}", *options, defs=defs.strip())
     games.run(path, args.frames, "--dump", "ram", "ram", "--screenshot", "shot.png")
     ram = (path / "ram").read_bytes()
     sym = games.symbols(path)
@@ -31,7 +31,7 @@ def log_of(path, rom, n, args, trace=0):
     log = struct.unpack_from(f"<{args.guest}I", ram, sym["_det_log"])
     events = []
     if trace:
-        events = [struct.unpack_from("<4I", ram, sym["_det_trace"] + 16*i) for i in range(1024)]
+        events = [struct.unpack_from("<4I", ram, sym["_det_trace"] + 16*i) for i in range(2048)]
     return done, log, events, (path / "shot.png").read_bytes()
 
 
@@ -40,12 +40,12 @@ def show(e):
             f"y={e[1]>>16&255:02x} s={e[1]>>24:02x} cycle={e[2]} ram={e[3]:08x}")
 
 
-def check(rom, args):
+def check(rom, args, *options):
     cores = args.cores.split(",")
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         with ThreadPoolExecutor(2) as pool:
-            a, b = pool.map(lambda n: log_of(tmp / f"a{n}", rom, n, args), (0, 1))
+            a, b = pool.map(lambda n: log_of(tmp / f"a{n}", rom, n, args, options), (0, 1))
         n = min(a[0], b[0])
         bad = next((i for i in range(n) if a[1][i] != b[1][i]), None)
         if bad is None:
@@ -55,7 +55,7 @@ def check(rom, args):
             return n > 0, f"{rom.stem}: {n} guest frames identical" + ("" if full else f" (reached {a[0]} and {b[0]})")
         text = [f"{rom.stem}: frame {bad} of {n} differs"]
         with ThreadPoolExecutor(2) as pool:
-            a, b = pool.map(lambda n: log_of(tmp / f"b{n}", rom, n, args, bad), (0, 1))
+            a, b = pool.map(lambda n: log_of(tmp / f"b{n}", rom, n, args, options, bad), (0, 1))
         for i, (x, y) in enumerate(zip(a[2], b[2])):
             if x != y:
                 text += [f"  event {i}"] + [f"    {k:8} {show(e)}" for k, e in

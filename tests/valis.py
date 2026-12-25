@@ -24,11 +24,14 @@ def measure(log):
                 continue
             if ticks and counter == ticks[-1][1]:
                 continue
+            if ticks and counter == (ticks[-1][1] + 2) % 256:
+                # Two ticks in one PC-FX frame, catching up after a stall.
+                ticks.append((int(frame), (counter - 1) % 256))
             if ticks and counter != (ticks[-1][1] + 1) % 256:
                 raise ValueError(f"Unexpected Valis counter {counter} at frame {frame}")
             ticks.append((int(frame), counter))
-            if len(ticks) == 381:
-                start, end = ticks[0][0], ticks[-1][0]
+            if len(ticks) >= 381:
+                start, end = ticks[0][0], ticks[380][0]
                 print(f"380 Valis ticks in {end-start} PC-FX frames ({start} to {end})")
                 return
     raise ValueError(f"Incomplete opening, saw {len(ticks)} counter values")

@@ -73,6 +73,10 @@ void cpu_wait_irq(void);
 /* Wait loop detection, see idle.c */
 int idle_classify(u16 pc, u16 *counter);
 s32 idle_skip(s32 left, u32 pc, u32 p);
+/* Translator, see jit/jit.c */
+void jit_init(void);
+void jit_reset(void);
+void jit_update(int page);
 /* Push a byte */
 void cpu_push(u8 v);
 /* Pop a byte */

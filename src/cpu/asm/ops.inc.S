@@ -214,7 +214,7 @@ cpuop_brk: /* 0x00 */
 /**** bsr ****/
 cpuop_bsr_rel: /* 0x44 */
 	ARD_REL(OP_BSR)
-	jr	opcode_end
+	jr	jump_end_T
 
 /**** bvc ****/
 cpuop_bvc_rel: /* 0x50 */
@@ -409,18 +409,18 @@ cpuop_iny: /* 0xC8 */
 /**** jmp ****/
 cpuop_jmp_abindx: /* 0x7C */
 	ARD_ABINDX(OP_JMP)
-	jr	opcode_end
+	jr	jump_end_T
 cpuop_jmp_abind: /* 0x6C */
 	ARD_ABIND(OP_JMP)
-	jr	opcode_end
+	jr	jump_end_T
 cpuop_jmp_abadr: /* 0x4C */
 	ARD_ABADR(OP_JMP)
-	jr	opcode_end
+	jr	jump_end_T
 
 /**** jsr ****/
 cpuop_jsr_abadr: /* 0x20 */
 	ARD_ABADR(OP_JSR)
-	jr	opcode_end
+	jr	jump_end_T
 
 /**** lda ****/
 cpuop_lda_iy: /* 0xB1 */
@@ -668,12 +668,12 @@ cpuop_ror_zpx: /* 0x76 */
 cpuop_rti: /* 0x40 */
 	OP_RTI
 	jal	_cpu_force_event
-	jr	opcode_end_skip_T
+	jr	jump_end
 
 /**** rts ****/
 cpuop_rts: /* 0x60 */
 	OP_RTS
-	jr	opcode_end
+	jr	jump_end_T
 
 /**** sax ****/
 cpuop_sax: /* 0x22 */
@@ -994,7 +994,7 @@ branch_to:
 	be	9f
 	jr	idle_try
 1:	st.h	r12, LOW_IDLE_LAST[r0]
-9:	jr	opcode_end
+9:	jr	jump_end_T
 _cpu_live2_end:
 
 /* One aligned load gives the signed cost and the handler address.

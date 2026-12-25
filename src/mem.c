@@ -39,7 +39,7 @@ void mem_backup_enable(int enabled)
 
 void mem_init(void)
 {
-  memset32((void*)LOW_BASE, 0, (LOW_END-LOW_BASE)/4);
+  memset32((void*)LOW_BASE, 0, LOW_END-LOW_BASE);
   mem_reset();
 }
 
@@ -47,10 +47,10 @@ void mem_reset(void)
 {
   int i;
   u8 *ptr;
-  memset32(g_cpuram, 0, EMURAM_SIZE/4);
+  memset32(g_cpuram, 0, EMURAM_SIZE);
 
 #if PCE_CD_MEMORY
-  memset32(cd_ram, 0, sizeof(cd_ram)/4);
+  memset32(cd_ram, 0, sizeof(cd_ram));
 #endif
   g_io_buf = 0;
 
@@ -77,8 +77,8 @@ void mem_reset(void)
 #endif
 
   if(g_cd_mode) {
-    memset32(unmapped, ~0u, sizeof(unmapped)/4);
-    memset32(backup+2048, ~0u, (sizeof(backup)-2048)/4);
+    memset32(unmapped, ~0u, sizeof(unmapped));
+    memset32(backup+2048, ~0u, sizeof(backup)-2048);
     mem_backup_enable(0);
   }
 

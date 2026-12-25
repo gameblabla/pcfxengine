@@ -19,6 +19,9 @@ void cpu_reset(void)
   g_cpu.vblank_latched = 0;
   g_cpu.p = PFLG_B | PFLG_I;
   g_cpu.speed = 0;
+#if JIT
+  jit_reset();
+#endif
 }
 
 #if !CPUCORE_JIT

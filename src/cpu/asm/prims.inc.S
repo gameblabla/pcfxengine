@@ -754,13 +754,23 @@
 #define OP_SET \
 	ori	PFLG_T, ERG_P, ERG_P
 
+#if JIT
+#define SPEED_CHANGED \
+	mov	-1, r6 ;\
+	jal	_jit_update ;\
+	jal	_cpu_kick_check
+#else
+#define SPEED_CHANGED
+#endif
 #define OP_CSH \
 	mov	0, ERG_SHIFT ;\
 	mov	1, r10 ;\
-	st.b	r10, 0x0E[ERG_CPU] /* g_cpu.speed */
+	st.b	r10, 0x0E[ERG_CPU] /* g_cpu.speed */ ;\
+	SPEED_CHANGED
 #define OP_CSL \
 	mov	2, ERG_SHIFT ;\
-	st.b	r0, 0x0E[ERG_CPU] /* g_cpu.speed */
+	st.b	r0, 0x0E[ERG_CPU] /* g_cpu.speed */ ;\
+	SPEED_CHANGED
 
 #define OP_TRB \
 	andi	~(PFLG_Z|PFLG_V|PFLG_N), ERG_P, ERG_P ;\

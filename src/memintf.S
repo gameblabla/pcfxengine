@@ -20,6 +20,7 @@ _mem_text:
 	.global	_mem_r8
 	.global	_mem_r8_hw
 	.global	_mem_w8
+	.global	_mem_r8_io
 	.global	_mem_w8_hw
 
 	.global	_mem_setmpr
@@ -86,17 +87,42 @@ _mem_w8:
 	andi	0xFFFF, r6, r6
 #endif
 	andi	0x1FFF, r6, r10
+#if JIT
+	mov	r6, r11
+#endif
 	shr	11, r6
 	/* r6 is automatically aligned by the CPU */
 	/* r6 is the segment offset, r10 is the address */
 	movhi	hi(_g_mpr_write), r6, r6
 	ld.w	lo(_g_mpr_write)[r6], r6
 	cmp	0, r6 /* If pointer is NULL, it's I/O */
+#if JIT
+	be	_mem_w8_null
+#else
 	be	_mem_w8_io
+#endif
 
 	add	r10, r6
 	st.b	r7, 0[r6]
 	jmp	[lp]
+
+#if JIT
+/* I/O, or RAM with translated code in it */
+_mem_w8_null:
+	mov	r11, r6
+	shr	11, r6
+	movhi	hi(_g_mprmap), r6, r6
+	ld.w	lo(_g_mprmap)[r6], r6
+	cmp	0, r6
+	be	_mem_w8_io
+	mov	r11, r6
+	add	-4, sp
+	st.w	lp, 0[sp]
+	jal	_jit_store
+	ld.w	0[sp], lp
+	add	4, sp
+	jr	_cpu_kick_check
+#endif
 
 /* void mem_w8_hw(u32 adr, u8 dat); */
 _mem_w8_hw:
@@ -144,7 +170,17 @@ _mem_setmpr:
 	movhi	hi(_g_hwmap), r7, r7
 	ld.w	lo(_g_hwmap)[r7], r7 /* r7 = g_hwmap[bank] */
 	st.w	r7, lo(_g_mprmap)[r6] /* g_mprmap[mpr] = r7 */
+#if JIT
+	add	-4, sp
+	st.w	lp, 0[sp]
+	shr	2, r6
+	jal	_jit_update
+	ld.w	0[sp], lp
+	add	4, sp
+	jr	_cpu_kick_check
+#else
 	jmp	[lp]
+#endif
 
 /* u8 mem_getmpr(int mpr); */
 _mem_getmpr:
