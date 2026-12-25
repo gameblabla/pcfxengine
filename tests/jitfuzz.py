@@ -209,6 +209,27 @@ class Gen:
             else: self.emit(0xA5, m, 0x69 if kind == 2 else 0xE9, 0, 0x85, m if r.random() < .95 else a)
         self.emit(*r.choice(((), (0xA5, a), (0xA9, 5), (0xA9, 5, 0x18), (0x90, 0), (0xF0, 0), (0xC9, 3), (0x08, 0x68))))
 
+    def table_diff(self):
+        """Look up a 16-bit difference in tables with split bytes, as fast
+        multiplications do. Now and then something is off."""
+        r = self.r
+        p = r.choice((0xE3, 0xE3, 0xE3, 0xE7, 0xE4))
+        work = 0x0000 if self.nes else 0x2000
+        # Over a pointer only its low byte: no telling what I/O it would reach.
+        d = r.choice((r.randrange(0x7E), r.randrange(0x7E), p + 2 * r.randrange(5)))
+        for n in range(4):
+            # The last choice overlaps the zero page: the result may be read back.
+            a = r.choice((self.source(), self.source(), self.data(), work | (d - r.randrange(4)) & 0xFF,
+                          0x8404 if self.nes else 0x0404))
+            self.emit(0xA9, a & 255, 0x85, p + 2*n, 0xA9, a >> 8, 0x85, p + 2*n + 1)
+        for _ in range(r.randrange(1, 4)):
+            self.emit(0xA0, r.choice((0, 1, 3, 0xFF, r.randrange(256))))
+            self.emit(0x38 if r.random() < .95 else 0x18)
+            self.emit(0xB1, p, 0xF1, p + 4)
+            self.emit(*r.choice(((0x85, d), (0x85, d), (0xAA,), (0xAA,), (0x8D, *W16(work | d)))))
+            self.emit(0xB1, p + 2, 0xF1, p + 6)
+            self.emit(*r.choice(((0x85, 0x7F), (0x02, 0x18, 0x65, d), (0x18, 0x65, d, 0x85, d), (0x90, 0), (0x08, 0x68), (0x86, 0x7E))))
+
     def vdc_pair(self):
         """Low and high byte for a VDC register with something in between"""
         r = self.r
@@ -324,6 +345,7 @@ class Gen:
             elif k < .79: self.pair()
             elif k < .82: self.carries()
             elif k < .84: self.vdc_pair()
+            elif k < .855: self.table_diff()
             elif k < .88: self.leaf()
             elif k < .94: self.forward(depth)
             elif k < .96: self.back_out()

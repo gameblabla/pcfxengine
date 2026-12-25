@@ -550,7 +550,8 @@ extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt
   rt_stx(void), rt_jmpi(void), rt_idle(void), rt_idle_n(void), rt_idle_c(void), rt_idle_call(void),
   rt_rti(void), rt_plp(void), rt_ldiy(void),
   rt_ldind(void), rt_stiy(void), rt_stind(void), rt_tam1(void),
-  rt_pull(void), rt_ld_io(void), rt_ldy(void), rt_ldwy(void), rt_sty(void), rt_jmpw(void);
+  rt_pull(void), rt_ld_io(void), rt_ldy(void), rt_ldwy(void), rt_sty(void), rt_jmpw(void),
+  rt_diff(void), rt_diffx(void);
 extern void vdc_w_sel(void), vdc_w_lo(void), vdc_w_hi(void), vdc_w_pair(void), vdc_w_both(void);
 extern void vce_w_ctrl(void), vce_w_alo(void), vce_w_ahi(void), vce_w_dlo(void), vce_w_dhi(void);
 
@@ -1510,6 +1511,34 @@ static int pair_add(const Ins *i, int n)
   return len - 1;
 }
 
+/* LDA (p),Y / SBC (p+4),Y / STA d or TAX / LDA (p+2),Y / SBC (p+6),Y after SEC, see
+ * rt_diff in rt.S. This is how fast multiplications with tables of squares look. */
+#define DIFF_LEN 5
+static int is_diff(const Ins *i)
+{
+  int p = i->arg, d = ram_operand(i + 2);
+  return i->kind == LDA && i->mode == IY && (p & 3) == 3 && p <= 0xF8
+    && i[1].kind == SBC && i[1].mode == IY && i[1].arg == p + 4
+    && (i[2].kind == TAX || (i[2].kind == STA && d && (u32)(d - 0x2000 - p) >= 8))
+    && i[3].kind == LDA && i[3].mode == IY && i[3].arg == p + 2
+    && i[4].kind == SBC && i[4].mode == IY && i[4].arg == p + 6;
+}
+
+static int table_diff(const Ins *i, int n)
+{
+  if(n < DIFF_LEN - 1 || fl.c != C_1 || !is_diff(i) || i[4].live & (F_C | F_V) || !unbroken(i, DIFF_LEN)) return 0;
+  int tax = i[2].kind == TAX;
+  if(!tax) li(ram_operand(i + 2), 7);
+  li(0x2000 + i->arg, 12);
+  jump(JAL, tax ? rt_diffx : rt_diff);
+  if(tax) mov(10, X);
+  mov(6, A);
+  fl.c = C_REG;
+  c_at = NULL;
+  set_a(1);
+  return DIFF_LEN - 1;
+}
+
 /* LDA a / STA d / LDA a+1 / STA d+1, or with constants */
 static int pair_move(const Ins *i, int n)
 {
@@ -1669,7 +1698,7 @@ static int emit_pair(const Ins *i, int n)
   if(hoisted) return 0;
   switch(i->kind) {
   case LDA:
-    if((k = pair_add(i, n))) return k;
+    if((k = pair_add(i, n)) || (k = table_diff(i, n))) return k;
     return pair_move(i, n);
   case ASL: case ROL: case LSR: case ROR: return pair_shift(i, n);
   case STZ: {
@@ -2049,6 +2078,23 @@ static int leaf(u16 pc, int *count)
   return 0;
 }
 
+/* The block got too long at i. If that is in the middle of what table_diff
+ * takes in one go, leave all of it to the next block. */
+static Ins *before_diff(Ins *i)
+{
+#if NO_PAIRS
+  return i;
+#endif
+  for(Ins *s = i - 1; s > ins && s >= i - DIFF_LEN; --s) if(s->kind == SEC) {
+    const u8 *b = block_code + (s->pc & 0x1FFF) + 1;
+    int len = b[4] == 0xAA ? 1 : 2, p = b[1];
+    if((s->pc & 0x1FFF) < 0x1FF0 && b[0] == 0xB1 && (p & 3) == 3 && b[2] == 0xF1 && b[3] == p + 4
+       && (len == 1 || b[4] == 0x85) && b[4 + len] == 0xB1 && b[5 + len] == p + 2 && b[6 + len] == 0xF1) return s;
+    break;
+  }
+  return i;
+}
+
 static int loop_calls(const Ins *i);
 static int calls;	/* the last instruction repeats a loop with calls, see jit_idle_call */
 
@@ -2154,6 +2200,14 @@ undo:   /* Not this subroutine, then. Start over at the call. */
         ++i;
         break;
       }
+    }
+  }
+  if(*end == END_FALL && i[-1].kind != RET) {
+    Ins *cut = before_diff(i);
+    if(cut != i) {
+      i = cut;
+      pc = i->pc;
+      cyc = i->before;
     }
   }
   i->pc = pc;

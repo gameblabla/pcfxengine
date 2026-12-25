@@ -665,6 +665,106 @@ _rt_php:
 
 /* _rt_ldiy, _rt_ldind, _rt_ldy and _rt_ld are in vdc.S. */
 
+/* A difference of two 16-bit table entries with split bytes, as in a multiply
+ * with tables of squares: SEC / LDA (p),Y / SBC (p+4),Y / STA d / LDA (p+2),Y /
+ * SBC (p+6),Y. r12 = host address of p, which is 3 past a multiple of 4, and
+ * r7 = that of d. _rt_diffx is for TAX in place of the STA. Returns the low
+ * byte in r10, zero-extended, and the high one in r6 with junk above it.
+ * Clobbers what _rt_ld does.
+ *
+ * The bytes may be compared sign-extended: that keeps their order. */
+	.global	_rt_diff, _rt_diffx
+	.balign	4
+_rt_diffx:
+	movea	LOW_JIT_VOID, r0, r7
+_rt_diff:
+	ld.b	0[r12], r14
+	ld.w	1[r12], r6
+	ld.w	5[r12], r8
+	andi	0xFF, r14, r14
+	mov	r6, r10
+	mov	r6, r11
+	mov	r8, r15
+	shl	24, r10
+	shr	24, r11
+	shl	24, r15
+	sar	16, r10
+	sar	16, r15
+	or	r14, r10	/* p */
+	or	r11, r15	/* p+4 */
+	shl	8, r6
+	shl	8, r8
+	sar	16, r6		/* p+2 */
+	sar	16, r8		/* p+6 */
+	add	ERG_Y, r10
+	add	ERG_Y, r15
+	add	ERG_Y, r6
+	add	ERG_Y, r8
+	mov	r10, r9
+	mov	r15, r11
+	mov	r6, r16
+	mov	r8, r17
+	sar	11, r9
+	sar	11, r11
+	sar	11, r16
+	sar	11, r17
+	ld.w	LOW_JRD[r9], r9
+	ld.w	LOW_JRD[r11], r11
+	ld.w	LOW_JRD[r16], r16
+	ld.w	LOW_JRD[r17], r17
+	mov	r9, r18
+	or	r11, r18
+	or	r16, r18
+	or	r17, r18
+	andi	1, r18, r0	/* only I/O is odd */
+	bne	1f
+	add	r9, r10
+	add	r11, r15
+	ld.b	0[r10], r10
+	ld.b	0[r15], r15
+	add	r16, r6
+	add	r17, r8
+	sub	r15, r10
+	setf	c, r11
+	st.b	r10, 0[r7]	/* before the other loads, they may read it */
+	ld.b	0[r6], r6
+	ld.b	0[r8], r8
+	andi	0xFF, r10, r10
+	sub	r8, r6
+	sub	r11, r6
+	jmp	[lp]
+1:	addi	-24, sp, sp
+	st.w	lp, 0[sp]
+	st.w	r6, 4[sp]
+	st.w	r15, 8[sp]
+	st.w	r8, 12[sp]
+	st.w	r7, 16[sp]
+	jal	_rt_ld
+	st.w	r10, 20[sp]
+	ld.w	8[sp], r10
+	jal	_rt_ld
+	ld.w	20[sp], r11
+	sub	r10, r11
+	setf	c, r12
+	ld.w	16[sp], r7
+	st.b	r11, 0[r7]
+	st.w	r11, 8[sp]
+	st.w	r12, 20[sp]
+	ld.w	4[sp], r10
+	jal	_rt_ld
+	st.w	r10, 4[sp]
+	ld.w	12[sp], r10
+	jal	_rt_ld
+	ld.w	4[sp], r6
+	sub	r10, r6
+	ld.w	20[sp], r11
+	sub	r11, r6
+	ld.w	8[sp], r10
+	andi	0xFF, r10, r10
+	ld.w	0[sp], lp
+	addi	24, sp, sp
+	jmp	[lp]
+
 /* JMP (r10), r10 sign-extended */
 	.global	_rt_jmpi
 	.balign	4

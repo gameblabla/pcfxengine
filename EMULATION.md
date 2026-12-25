@@ -284,6 +284,9 @@ the reasoning behind the design. What was built differs in a few points:
   An interrupt may save such a value, but nobody uses it. The test mode does
   without this unless `DET_LOOSE=1`.
 - Adding a carry to the upper bytes of a sum is skipped if there is none.
+- `SEC / LDA (p),Y / SBC (p+4),Y / STA / LDA (p+2),Y / SBC (p+6),Y`, the heart of
+  multiplications with tables of squares, is one call (`_rt_diff`). Blocks that
+  get too long end before such a group instead of inside it.
 - A write to VDC port 2 and one to port 3 soon after become one call.
 - A short subroutine in the same bank becomes part of the block that calls it,
   if it is straight code but for branches forward and leaves the stack alone.
@@ -334,7 +337,7 @@ the Valis opening:
 | Reflectron | 35.5% | 98.4% |
 | Super Mario Bros. port | 20.0% | 99.6% |
 | Uwol | 23.7% | 89.8% |
-| Fractal Engine demo | 7.1% | 71.2% |
+| Fractal Engine demo | 7.1% | 87.7% |
 | Valis opening, frames | 523 | 379 |
 
 Keith Courage and Reflectron only fall behind at scene changes. Code in
