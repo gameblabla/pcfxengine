@@ -19,6 +19,10 @@ void bios_w8(u32 physical, u32 data);
 void bios_store(u32 adr, u32 data);
 void bios_setmpr(u32 page, u32 bank);
 
+/* psg.c, the sound driver */
+u8 psg_call(int n, u8 al, u8 ah);
+u32 psg_step(void);
+
 /* cdrom.c */
 void cd_command(const u8 *c, int n);
 u32 cd_data(const u8 **from);
