@@ -108,6 +108,30 @@ _ioprt_io_r:
 	addi	4, sp, sp
 	jr	_cpu_kick_check
 
+#if CD_GAMES
+/* What the BIOS does for a pad: 1 to the port, read the directions, 0, read the buttons. Returns the directions
+ * in the upper half. */
+	.global	_ioprt_pads
+_ioprt_pads:
+	add	-8, sp
+	movhi	hi(_ioprt_state), r0, r1
+	st.w	lp, 0[sp]
+	mov	1, r10
+	st.b	r10, lo(_ioprt_state)[r1]
+	jal	_ioprt_io_r
+	shl	4, r10
+	movhi	hi(_ioprt_state), r0, r1
+	st.w	r10, 4[sp]
+	st.b	r0, lo(_ioprt_state)[r1]
+	jal	_ioprt_io_r
+	ld.w	4[sp], r11
+	ld.w	0[sp], lp
+	andi	15, r10, r10
+	add	8, sp
+	or	r11, r10
+	jmp	[lp]
+#endif
+
 /* void ioprt_io_w(u16 adr, u8 dat); */
 _ioprt_io_w:
 	movhi	hi(_ioprt_state), r0, r1

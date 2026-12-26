@@ -160,7 +160,8 @@ def run(boot, slow, arcade):
     for frames, stage in rows[1500:]:
         stage &= 255
         (end if stage & 128 else start).setdefault(stage & 127, frames)
-    taken = [end[w] - start[w] if w in end else -1 for w in range(1, 5)]	# -1: it hangs
+    # -1: it hangs. There is one sample per field, so a way that is over within one was never seen to start.
+    taken = [end[w] - start.get(w, end[w]) if w in end else -1 for w in range(1, 5)]
     want = sum(pattern(FIRST + SECTORS - 1)) & 255
     data = [ram[SUM + w] == want for w in range(1, 5)]
     return path.name, slow, taken, data

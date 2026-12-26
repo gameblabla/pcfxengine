@@ -11,7 +11,7 @@
 #include <eris/cd.h>
 #include <eris/scsi.h>
 
-enum { OVER, SENT, MOVING, PAUSED, FAILED };
+enum { OVER, SELECTING, SENT, MOVING, PAUSED, FAILED };
 enum { READS = 1, REPLIES };
 static u8 state, attempt, reads, cdb[10];
 static u32 from, count, since;
@@ -50,8 +50,11 @@ static void settle(void)
     (void)lines();
 }
 
-/* eris_scsi_command also waits for the answer to the command. */
-static int send(void)
+/* eris_scsi_command also waits for the answer to the command.
+ * The drive answers at once most of the time, but takes several fields if it still has something to do. So
+ * do not wait for long, disc_poll looks again. The other registers of the KING can be used meanwhile. */
+#define ANSWER 100
+static int select_drive(void)
 {
   if (!wait_for(BSY | SEL, 0))
     return 0;
@@ -61,9 +64,21 @@ static int send(void)
   king(1, 1);
   settle();
   king(1, 5);		/* select it */
-  int ok = wait_for(BSY, BSY);
+  return 1;
+}
+
+static int answered(void)
+{
+  for (int n = ANSWER; n; --n)
+    if (lines() & BSY)
+      return 1;
+  return 0;
+}
+
+static int send(void)
+{
   king(1, 0);
-  ok = ok && wait_for(BSY | REQ | PHASE, BSY | REQ | CD);
+  int ok = wait_for(BSY | REQ | PHASE, BSY | REQ | CD);
   if (ok)
     king(3, 2);
   for (int i = 0; ok && i < 10; ++i) {
@@ -94,14 +109,32 @@ void disc_free_bus(void)
       break;
 }
 
+static void no_answer(void)
+{
+  king(1, 0);
+  disc_free_bus();
+  state = PAUSED;
+}
+
+static void selecting(void)
+{
+  if (answered()) {
+    if (send())
+      state = SENT;
+    else
+      no_answer();
+  } else if (g_fields - since > TOO_LONG)
+    no_answer();
+}
+
 static void command(void)
 {
   since = g_fields;
-  state = SENT;
-  if (send())
-    return;
-  disc_free_bus();
-  state = PAUSED;
+  state = SELECTING;
+  if (select_drive())
+    selecting();
+  else
+    no_answer();
 }
 
 void disc_start(u32 lba, u32 n)
@@ -190,6 +223,9 @@ int disc_poll(void)
 {
   u32 l;
   switch (state) {
+  case SELECTING:
+    selecting();
+    break;
   case SENT:
     if (reads == REPLIES) {
       take_reply();

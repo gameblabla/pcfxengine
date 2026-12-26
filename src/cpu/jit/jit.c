@@ -3214,7 +3214,8 @@ static void kernel_at(int n)
 
 #if WORK_CODE
 /* Compare the code with what it was, except for operands that are read when they are
- * needed. Data for rt_same, all aligned: PC, 0, then runs of address, count and words, or
+ * needed. The words at both ends are compared as a whole if nothing changes in them, as one run of whole words takes half
+ * the time of three pieces. Data for rt_same, all aligned: PC, length, then runs of address, count and words, or
  * address, -1, word and mask, then 0 as the address. With WORK_CHAIN, two words more follow the first, see _rt_work. */
 #if WORK_CHAIN
 static u32 *work_skip;	/* where the distance to the block goes */
@@ -3271,17 +3272,17 @@ static void emit_same(int n)
   u16 *count = NULL;
 #if WORK_CHAIN
   jump(JAL, chain(n) ? rt_work_new : rt_work);
-  put32(block_pc);
+  put32(block_pc | (end - from) << 16);
   put32(0);
   work_skip = (u32*)out;
   put32(0);
 #else
   jump(JAL, rt_same);
-  put32(block_pc);
+  put32(block_pc | (end - from) << 16);
 #endif
   for(int a = from & ~3; a < end; a += 4) {
     u32 mask = 0, word = *(u32*)(block_code + a);
-    for(int i = 0; i < 4; ++i) if(a + i >= from && a + i < end && !patched(a + i)) mask |= 0xFFu << i * 8;
+    for(int i = 0; i < 4; ++i) if(!patched(a + i)) mask |= 0xFFu << i * 8;
     if(!mask) count = NULL;
     else if(mask != ~0u) {
       put32(0xFFFF0000 | 0x2000 | a);
@@ -3301,10 +3302,13 @@ static void emit_same(int n)
 }
 
 /* rt_same found other code: drop the block at pc, which starts at head. If only a few bytes
- * differ and did so before, the guest keeps changing them, see patched. */
+ * differ and did so before, the guest keeps changing them, see patched. That includes bytes next to
+ * the block in the same word: a variable there is left out after two changes. If the block itself
+ * has changed as well, they may be new code, so only its own bytes count. */
 void jit_changed(u16 pc, u16 *head)
 {
   int n = JIDX[0xF8 * 8 + 1], few = 0;
+  u32 len = head[3], from = pc & 0x1FFF;
   if(n) {
     s16 *e = entry_at(TABLE_BASE(n - 1, 1), pc);
     if(*e > 0 && BLOCK(*e) == head) {
@@ -3319,8 +3323,10 @@ void jit_changed(u16 pc, u16 *head)
       int words = (s32)*d++ >> 16, part = words < 0;
       u32 mask = part ? d[1] : ~0u;
       for(int i = 0; i < (part ? 4 : words * 4); ++i) if(mask >> (i & 3) * 8 & 0xFF && ((u8*)d)[i] != at[i]) {
-        if(!mark) ++few;
-        else if(few <= 4) set_mark(0xF8, (u32)(at + i) & 0x1FFF);
+        u32 ofs = (u32)(at + i) & 0x1FFF;
+        int own = ofs - from < len;
+        if(!mark) few += own;
+        else if(own ? few <= 4 : !few) set_mark(0xF8, ofs);
       }
       d += part ? 2 : words;
     }

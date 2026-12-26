@@ -89,26 +89,6 @@ opcode_end:
 opcode_end_skip_T:
 	cmp	0, ERG_LEFT
 	ble	cpu_event
-#if JIT
-	mov	ERG_PC, r10
-	sar	11, r10
-	mov	ERG_PC, r12
-	shl	1, r12
-	ld.w	LOW_JTAB[r10], r11
-	cmp	2, r11
-	bnh	cpu_fetch
-	JIT_CHUNK ERG_PC
-	add	r12, r11
-	ld.h	0[r11], r13
-	cmp	0, r13
-	bgt	opcode_end_jit
-	cmp	-8, r13
-	bne	cpu_fetch
-	jr	jit_make
-opcode_end_jit:
-	jr	jit_enter
-#endif
-
 #if REG_BOUNDS_CHECKING
 	movea	0xFF00, r0, r10
 	movhi	0xFFFF, r0, r11
@@ -145,28 +125,52 @@ opcode_end_jit:
 	jal	_regbounds_failed
 1:
 #endif
+/* Is there translated code? If not, r6 already has the page for the fetch, which follows. Loads
+ * take some clocks, so the instructions after them do something else first. */
+#if JIT
+	mov	ERG_PC, r6
+	shr	11, r6			/* loads ignore the low address bits */
+	ld.w	LOW_JTAB[r6], r11
+	mov	ERG_PC, r12
+	shl	1, r12
+	cmp	2, r11
+	bnh	fetch_page
+	JIT_CHUNK ERG_PC
+	add	r12, r11
+	ld.h	0[r11], r13
+	ld.w	LOW_MPRMAP[r6], r6
+	andi	0x1FFF, ERG_PC, r8
+	cmp	0, r13
+	bgt	opcode_end_jit
+	cmp	-8, r13
+	bne	fetch_mapped
+	jr	jit_make
+opcode_end_jit:
+	jr	jit_enter
+#endif
+
 /* Inline the normal mapped fetch. Keep I/O fetches on the bus path. */
 cpu_fetch:
 	mov	ERG_PC, r6
-	andi	0x1FFF, ERG_PC, r8
 	shr	11, r6
-	movhi	hi(_g_mprmap), r6, r6
-	ld.w	lo(_g_mprmap)[r6], r6
+fetch_page:
+	ld.w	LOW_MPRMAP[r6], r6
+	andi	0x1FFF, ERG_PC, r8
+fetch_mapped:
 	cmp	0, r6
 	be	fetch_io
 	add	r8, r6
-	ld.b	0[r6], r10
 	/* r6 is the operand cursor. Force bus fetches when even the
 	 * longest instruction (7 bytes) could reach the next MPR or wrap PC. */
+	ld.b	0[r6], r10
 	addi	-8185, r8, r8
 	bge	fetch_edge
-dispatch_opcode:
 	andi	0xFF, r10, r10
 	shl	2, r10
 	movhi	hi(_cpu_tbl_base), r10, r10
 	ld.w	lo(_cpu_tbl_base)[r10], lp
-	add	1, ERG_PC
-	andi	0xFFFF, ERG_PC, ERG_PC
+	add	1, ERG_PC		/* cannot wrap here */
+dispatch_handler:
 	mov	lp, r11
 	sar	24, r11
 	shl	8, lp
@@ -682,7 +686,13 @@ fetch_io:
 	jal	_mem_r8
 fetch_edge:
 	mov	0, r6
-	br	dispatch_opcode
+	andi	0xFF, r10, r10
+	shl	2, r10
+	movhi	hi(_cpu_tbl_base), r10, r10
+	ld.w	lo(_cpu_tbl_base)[r10], lp
+	add	1, ERG_PC
+	andi	0xFFFF, ERG_PC, ERG_PC
+	jr	dispatch_handler
 
 _cpu_run_once:
 	addi	-4, sp, sp

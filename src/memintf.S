@@ -26,6 +26,7 @@ _mem_text:
 	.global	_mem_w8
 	.global	_mem_r8_io
 	.global	_mem_w8_hw
+	.global	_mem_w8_io
 
 	.global	_mem_setmpr
 	.global	_mem_getmpr
@@ -149,6 +150,9 @@ _mem_try_tii:
 	be	9f
 	add	r11, r6
 	add	r12, r7
+	addi	-16, r8, r0
+	blt	1f
+	jr	_mem_tii_long		/* copy.S */
 1:	ld.b	0[r6], r10
 	add	1, r6
 	st.b	r10, 0[r7]

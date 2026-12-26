@@ -414,20 +414,12 @@ static void count_writes(u32 n)
 
 static void sample_dma(void)
 {
-  typedef u32 alias_word __attribute__((may_alias));
   while (phase == DATA && (port[11] & 3)) {
     while (pos < length) {
       u32 n = length - pos;
       if (n > 65536u - write_addr)
         n = 65536u - write_addr;
-      u8 *dst = samples + write_addr;
-      const u8 *src = source + pos;
-      u32 i = 0;
-      if (!((write_addr | pos) & 3))
-        for (; i + 4 <= n; i += 4)
-          *(alias_word *)(dst + i) = *(const alias_word *)(src + i);
-      for (; i < n; ++i)
-        dst[i] = src[i];
+      copy_up(samples + write_addr, source + pos, n);
       note_written(write_addr, n);
       write_addr += n;
       pos += n;
@@ -926,19 +918,11 @@ static u32 store_reply(u32 to, u32 n)
     return n;
   }
 #endif
-  typedef u32 alias_word __attribute__((may_alias));
   u8 *host;
   const u8 *from = source + pos;
   n = cd_writable(to, from, n, &host);
-  u32 i = 0;
-  if (!(((u32)host ^ (u32)from) & 3)) {
-    for (; i < n && ((u32)from + i & 3); ++i)
-      host[i] = from[i];
-    for (; i + 4 <= n; i += 4)
-      *(alias_word *)(host + i) = *(const alias_word *)(from + i);
-  }
-  for (; i < n; ++i)
-    host[i] = from[i];
+  if (n)
+    copy_up(host, from, n);
   return n;
 }
 
@@ -1021,12 +1005,16 @@ static u32 take_samples(u8 *to, u32 n)
     n = least(n, remaining);
   if (!n || (ended && (!(port[12] & 1) || (port[3] & 12) != 8)))
     return 0;
-  u8 latch = read_latch;
-  for (u32 i = 0; i < n; ++i) {
-    to[i] = latch;
-    latch = samples[read_addr++];
+  /* Each read gives the byte of the one before. */
+  *to++ = read_latch;
+  for (u32 left = n - 1; left;) {
+    u32 k = least(left, 65536u - read_addr);
+    copy_up(to, samples + read_addr, k);
+    to += k;
+    read_addr += k;
+    left -= k;
   }
-  read_latch = latch;
+  read_latch = samples[read_addr++];
   /* As the last of these reads leaves it */
   if (counting) {
     remaining -= n;
@@ -1258,8 +1246,13 @@ u32 adpcm_get(u8 *to, u32 n)
 void adpcm_put(const u8 *from, u32 n)
 {
   note_written(write_addr, n);
-  for (u32 i = 0; i < n; ++i)
-    samples[write_addr++] = from[i];
+  for (u32 left = n; left;) {
+    u32 k = least(left, 65536u - write_addr);
+    copy_up(samples + write_addr, from, k);
+    from += k;
+    write_addr += k;
+    left -= k;
+  }
   count_writes(n);
 }
 #endif

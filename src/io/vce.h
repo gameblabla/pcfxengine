@@ -12,6 +12,9 @@ static inline int vce_mode(void)
   return in16(0x304);
 }
 extern u16 vce_palcache[512];
+/* n bytes, an even number and not 0, to the data port. C code may only call this while LOW_RUN is
+ * clear, as in the calls of the BIOS: an interrupt may change r20 meanwhile. */
+int vce_tia(const u8 *from, u32 unused, u32 n);
 /* Border color, see backdrop.c */
 void backdrop_update(void);
 void backdrop_off(void);

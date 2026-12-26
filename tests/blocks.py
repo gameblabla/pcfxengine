@@ -47,13 +47,13 @@ def card(seed):
         count += 1
         if r.random() < .4:
             b += bank(r.randrange(2, 6), r.randrange(BANKS))
-        n = r.choice((1, 2, 3, 8, 255, 256, 0x1000, 0x2000, 0x2001, 0x4000, 0x7800, r.randrange(1, 0x100), r.randrange(1, 0x7000)))
+        n = r.choice((1, 2, 3, 8, r.randrange(14, 80), r.randrange(14, 80), 255, 256, 0x1000, 0x2000, 0x2001, 0x4000, 0x7800, r.randrange(1, 0x100), r.randrange(1, 0x7000)))
         # Often start close to a border
         at = lambda size: min(0xC000 - size, max(0x4000, r.choice((0x4000, 0x6000, 0x8000, 0xA000)) + r.choice((0, 0, -1, -2, 1, -r.randrange(300)))))
         src, dst, kind = at(n), at(n), r.randrange(4)
         if kind == 0:
-            if r.random() < .3:
-                dst = min(0xC000 - n, src + r.randrange(1, 6))
+            if r.random() < .4:	# copy_up loads up to 32 bytes ahead
+                dst = max(0x4000, min(0xC000 - n, src + r.choice((r.randrange(1, 6), r.randrange(6, 40), -r.randrange(1, 40)))))
             b += tr(0x73, src, dst, n)
             for i in range(n):
                 put(dst + i, get(src + i))
