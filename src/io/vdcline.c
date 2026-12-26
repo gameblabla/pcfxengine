@@ -184,6 +184,14 @@ static void update(Split *l, int reg)
   Split *to = find(l);
   if(!to) return;
   Split new = rec[count-1];
+  /* The entry starts out with what the end of the last frame or the split before had. Sapphire
+   * turns the sprites off for its status bar, and its VBlank handler sets the scroll first and turns
+   * them on later. If the display starts in between, it must not take the old value for the new one. */
+  if(reg != 5) new.disp = to->disp;
+  else if(count == 1) {
+    new.bxr = to->bxr;
+    new.byr = to->byr;
+  }
   if(count > 1) {
     if(half(to->bxr, new.bxr)) new.bxr = to->bxr;
     if(new.byr & NO_BYR) {

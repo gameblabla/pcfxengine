@@ -94,6 +94,13 @@ own VBlank and the table is complete:
 - If it is late, it goes on at once. So `copy_sprites` puts a copy at $FE00 or $FF00, above the 32K words of a PC Engine,
   for the 7up to take at the next VBlank.
 
+The copy takes 9000 to 13000 cycles, nearly all of it for access to the 7up, and only in late frames. Bugcatcher and Uwol lost 0.7 and 0.5% of their speed to it.
+
+Sapphire lost all its sprites at once in 6% of the fields of its demo, for another reason. It turns them off for the status bar, and its
+VBlank handler sets the scroll, then turns them on. Writes in the VBlank go into the frame on display too (`update` in `vdcline.c`), and
+the one for the scroll took the old state of the sprites along. If the picture began before the next write, it had none.
+Now each write only changes what it is about. No picture of the demo is without sprites any more.
+
 The patterns of sprites have no such protection. `tests/sprites.py` checks this.
 
 ## Border color
@@ -327,9 +334,9 @@ translating the same code again, so:
 
 Stage 1 runs at about 95% speed, and at 85 to 95% with a bomb on screen. It is slower for some seconds after a load, while
 its code is translated. About 1 to 2% of the frames with a bomb still show wrong patterns in its middle, as the guest is late.
-Mednafen does not show these. The two-player demo of stage 2, which starts some time after a game over, runs at about 89%
-between loads, on average over four `JIT_PAD` (88% without the jumps to older blocks, the loads without checks, and the faster ADPCM
-decoder and sound driver, which took 3.7% off the cycles for each frame of the guest).
+Mednafen does not show these. The two-player demo of stage 2, which starts some time after a game over, runs at 95.8%
+including its loads, over three `JIT_PAD`. It was 85.7% before converted ADPCM sounds were kept, sub-Q was asked in the background, addresses that the
+guest rewrites were translated and tables stayed on with a port mapped. The fields without progress of the guest fell from 373 to 150 of about 1450.
 The first version of this build took 1.5 times as long, and 7% of the fields had a wrong split. Now that is 0 to 5 of 5000. The stages after that were not
 tried, nor other Arcade Card games.
 
