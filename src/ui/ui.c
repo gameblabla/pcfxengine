@@ -408,6 +408,7 @@ static void title(void)
   printstr("P C   E N G I N E", 7, 36, 1);
   ink = 3;
   printstr("------------------------", 4, 59, 0);
+  printstr("By gameblabla", 9, 218, 0);
 }
 
 #define ROW(i) (72 + (i) * 20)
