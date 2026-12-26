@@ -23,7 +23,7 @@ import raster
 import speed
 
 W = lambda a: [a & 255, a >> 8]
-WAITS = 4	# kinds of main program that wait, the others work
+WAITS = 5	# kinds of main program that wait, the others work
 
 
 def handler(at, v, mask, vblank):
@@ -92,7 +92,10 @@ def card(seed, still=False, wait=None):
     elif kind == 1: J(0xA9, 0, 0x20, *W(sub), 0xB0, 3, 0x4C, *W(loop), 0x80, 0xF6)	# calls that save registers
     elif kind == 2: J(0xA6, 0x10, 0x8A, 0xC5, 0x10, 0xD0, 0xFB, 0x80, 0xFA)
     elif kind == 3: J(0x20, *W(sub), 0x80, 0xFB)
-    elif kind == 4: J(0xE6, 0x11, 0xD0, 0xFC, 0xE6, 0x12, 0x20, *W(sub), 0x80, 0xF5)
+    elif kind == 4:	# as before the title of Valis: the carry on the way in is not the one of the loop, and is never read
+        # LDX $10 / LDA #0 / PHA / PLP / TXA / CMP $10 / BEQ to the TXA / CLC / LDA #0 / BRA
+        J(0xA6, 0x10, 0xA9, 0, 0x48, 0x28, 0x8A, 0xC5, 0x10, 0xF0, 0xFB, 0x18, 0xA9, 0, 0x80, 0xF0)
+    elif kind == 5: J(0xE6, 0x11, 0xD0, 0xFC, 0xE6, 0x12, 0x20, *W(sub), 0x80, 0xF5)
     else: J(0xA2, 9, 0xCA, 0xD0, 0xFD, 0xE6, 0x11, 0x20, *W(sub), 0x4C, *W(loop))
     assert len(code) < 0x400
 
@@ -129,7 +132,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--first", type=int, default=0)
     p.add_argument("--seeds", type=int, default=12)
-    p.add_argument("--pictures", type=int, default=4)
+    p.add_argument("--pictures", type=int, default=WAITS)
     p.add_argument("--cores", default="asm,jit")
     p.add_argument("--guest", type=int, default=200)
     p.add_argument("--frames", type=int, default=2500)

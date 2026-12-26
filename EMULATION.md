@@ -245,8 +245,11 @@ Fields without progress of the guest for two `JIT_PAD` (0 and 264):
   to see if that happens, unless the cache is three quarters full. The same bytes over translated code are also copied at once (`cd_writable`). From
   "continue" to the stage, 12 or 13 fields are lost instead of 43 to 45, with four `JIT_PAD`. Only the Super CD build has this.
   To test it, build `tests/jitfuzz.py` with `--defs="-DPARKS=8 -DDROPS_PER_FRAME=0 -DPARK_FRAMES=0x7fffffff -DPARK_AGAIN=0"`.
-- Open: the title of Valis has a raster interrupt in each line, and may run at a quarter of its speed for up to 200 fields before the
-  logo appears. That depends on the field in which START skips the opening: more than 40 fields were lost for 19 of 32 such fields before the change above, and for 22 after it.
+- The title of Valis has a raster interrupt in each line, and ran at a quarter of its speed for up to 200 fields before the logo appeared,
+  depending on the field in which START skipped the opening. `jit_lines` does the lines together only if the guest waits, that is, if
+  an iteration of its loop changes nothing. This one starts with `TXA / CMP $03`, so nobody reads the A and flags from before it, and translated code
+  never stores the right ones. If they differed on the way in, the loop did not count as waiting for the whole second. Now it is enough that
+  the second iteration changes nothing (`TRY_TWICE`). Only the Super CD build has this.
 - A faster division for `MA_DIV16U` did not help Asuka, and moved the code behind it so that Sapphire lost 12% more fields.
 
 ### The native CD BIOS
