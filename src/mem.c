@@ -42,7 +42,7 @@ void mem_backup_enable(int enabled)
 
 void mem_init(void)
 {
-  memset32((void*)LOW_BASE, 0, LOW_END-LOW_BASE);
+  fill32((void*)LOW_BASE, 0, LOW_END-LOW_BASE);
 #if PCE_CD_MEMORY == 2
   arcade_init();
 #endif
@@ -53,10 +53,10 @@ void mem_reset(void)
 {
   int i;
   u8 *ptr;
-  memset32(g_cpuram, 0, EMURAM_SIZE);
+  fill32(g_cpuram, 0, EMURAM_SIZE);
 
 #if PCE_CD_MEMORY
-  memset32(cd_ram, 0, sizeof(cd_ram));
+  fill32(cd_ram, 0, sizeof(cd_ram));
 #endif
   g_io_buf = 0;
 
@@ -91,7 +91,7 @@ void mem_reset(void)
 #endif
 
   if(g_cd_mode) {
-    memset32(unmapped, ~0u, 8192);
+    fill32(unmapped, ~0u, 8192);
     mem_backup_enable(0);
   }
 

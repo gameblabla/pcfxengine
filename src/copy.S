@@ -174,3 +174,32 @@ _mem_tii_long:
 	ld.w	0[sp], lp
 	add	4, sp
 	jmp	[lp]
+
+/* void fill32(void *to, u32 value, u32 bytes): memset32 of the library needs 9 clocks for
+ * each word. This one needs 2 to 3. */
+	.global	_fill32
+	.balign	8
+_fill32:
+	shr	2, r8			/* words */
+	be	3f
+1:	andi	7, r8, r0
+	be	2f
+	st.w	r7, 0[r6]
+	add	4, r6
+	add	-1, r8
+	br	1b
+2:	cmp	0, r8
+	be	3f
+	.balign	8
+4:	st.w	r7, 0[r6]
+	st.w	r7, 4[r6]
+	st.w	r7, 8[r6]
+	add	-8, r8
+	st.w	r7, 12[r6]
+	st.w	r7, 16[r6]
+	st.w	r7, 20[r6]
+	st.w	r7, 24[r6]
+	st.w	r7, 28[r6]
+	movea	32, r6, r6
+	bne	4b
+3:	jmp	[lp]

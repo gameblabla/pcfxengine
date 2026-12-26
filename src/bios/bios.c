@@ -88,7 +88,7 @@ u8 bios_bank[0x2000] __attribute__((aligned(4)));
 void bios_install(void)
 {
   u8 *const bank = bios_bank;
-  memset32(bank, 0x60606060, sizeof(bios_bank));
+  fill32(bank, 0x60606060, sizeof(bios_bank));
   for (int n = 0; n < CALLS; ++n) {
     u8 *p = bank + n * 3;
     p[0] = BIOS_OPCODE;
@@ -2147,7 +2147,7 @@ static void backup(int n)
       }
     }
     /* The card writes zeros until one does not stay. */
-    memset32(g_backup, 0, BACKUP_SIZE);
+    fill32(g_backup, 0, BACKUP_SIZE);
     copy_up(g_backup, (const u8*)"HUBM", 4);
     bram_set(0x8004, 0x8000 + BACKUP_SIZE);
     bram_set(0x8006, 0x8010);

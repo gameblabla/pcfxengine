@@ -286,10 +286,10 @@ rt_store:
 	sar	11, r6
 	mov	r10, r12
 	ld.w	LOW_JWR[r6], r11
+	add	r11, r10
 	cmp	1, r11
 	be	1f
-	add	r10, r11
-	st.b	r7, 0[r11]
+	st.b	r7, 0[r10]
 	jmp	[lp]
 	.balign	4
 /* Loads need their address 3 clocks before they start, and conditional branches the flags 2, so the
@@ -311,6 +311,7 @@ rt_store:
 	.endm
 1:
 #if PCE_CD_MEMORY
+	mov	r12, r10
 	STORE_PROTECTED 7f
 7:
 #endif
@@ -398,8 +399,8 @@ _rt_dispatch:
 _rt_push16:
 	mov	r10, r11
 	shr	8, r11
-	st.b	r11, 0[ERG_S]
 	andi	0xFE, ERG_S, r0
+	st.b	r11, 0[ERG_S]
 	be	1f
 	st.b	r10, -1[ERG_S]
 	add	-2, ERG_S
@@ -629,34 +630,35 @@ _rt_cli:
 	.balign	4
 _rt_tam1:
 	addi	-0xFF, ERG_A, r0
+	ld.h	2[lp], r12
+	mov	ERG_A, r13
 	be	rt_tam_slow		/* I/O */
 #if PCE_CD_MEMORY == 2
 	ld.b	LOW_PORTS[r0], r10
 	cmp	0, r10
 	bne	rt_tam_slow		/* not all tables may be used now */
 #endif
-	ld.h	2[lp], r12
-	mov	ERG_A, r13
 	shl	2, r13
 	movhi	hi(_g_hwmap), r13, r10
+	movhi	hi(_g_hw_write), r13, r11
+	movhi	hi(_bank_protected), ERG_A, r14
 	ld.w	lo(_g_hwmap)[r10], r10
+	ld.w	lo(_g_hw_write)[r11], r11
+	ld.b	lo(_bank_protected)[r14], r14
 #if PCE_CD_MEMORY == 2
 	cmp	0, r10
 	be	rt_tam_slow		/* ports of the Arcade Card */
 #endif
-	movhi	hi(_g_hw_write), r13, r11
-	ld.w	lo(_g_hw_write)[r11], r11
-	movhi	hi(_bank_protected), ERG_A, r14
-	ld.b	lo(_bank_protected)[r14], r14
 	andi	7, r12, r15
-	st.b	ERG_A, LOW_MPRVAL[r15]
-	shl	2, r15
-	st.w	r10, LOW_MPRMAP[r15]
 	mov	r12, r16
-	shl	13, r16
-	sub	r16, r10
-	sub	r16, r11
+	mov	r12, r17
+	shl	13, r16			/* page base */
+	st.b	ERG_A, LOW_MPRVAL[r15]
+	shl	2, r17			/* index for LOW_JRD */
+	shl	2, r15			/* and for page 0-7 */
 	cmp	0, r14
+	st.w	r10, LOW_MPRMAP[r15]
+	st.w	r11, LOW_MPRWRITE[r15]
 	be	1f
 	st.w	r0, LOW_MPRWRITE[r15]
 #if PCE_CD_MEMORY
@@ -666,64 +668,61 @@ _rt_tam1:
 	shl	10, r14
 	movhi	hi(_code_map-0x68*0x400), r14, r14
 	movea	lo(_code_map-0x68*0x400), r14, r14
-	mov	r12, r11
-	shl	2, r11
-	st.w	r14, LOW_JCODE[r11]
-	addi	-0x2000, r14, r14
 	cmp	-4, r12
+	st.w	r14, LOW_JCODE[r17]
+	movea	-0x2000, r14, r11
 	bne	3f
-	st.w	r14, LOW_JCODE+16[r0]
+	st.w	r11, LOW_JCODE+16[r0]
 3:
 #endif
 	mov	1, r11
 	br	2f
-1:	add	r16, r11
-	st.w	r11, LOW_MPRWRITE[r15]
-	sub	r16, r11
-2:	mov	r12, r14
-	shl	2, r14
-	st.w	r10, LOW_JRD[r14]
-	st.w	r11, LOW_JWR[r14]
+1:	sub	r16, r11
+2:	sub	r16, r10
 	cmp	-4, r12
+	st.w	r10, LOW_JRD[r17]
+	st.w	r11, LOW_JWR[r17]
 	bne	2f
 	/* Page 4 is also reached by indexing past $7FFF. */
-	movhi	1, r0, r17
-	sub	r17, r10
+	movhi	0xFFFF, r10, r10
 	st.w	r10, LOW_JRD+16[r0]
 	cmp	1, r11
 	be	1f
-	sub	r17, r11
+	movhi	0xFFFF, r11, r11
 1:	st.w	r11, LOW_JWR+16[r0]
 2:	/* Block table */
-	mov	0, r17
 	addi	-0xF7, ERG_A, r0
+	mov	0, r17
+	mov	r15, r16
 	bge	3f
-	shr	2, r15
+	shr	2, r16
 	shl	1, r13
-	or	r15, r13
-	ld.b	LOW_JIT_IDX[r13], r13
+	or	r16, r13
 	mov	2, r17
+#if JIT_SPARSE
+	shl	JIT_SPARSE_SHIFT, r16
+#else
+	shl	14, r16
+#endif
+	ld.b	LOW_JIT_IDX[r13], r13
 	andi	0xFF, r13, r13
+#if JIT_SPARSE
+	movhi	hi(_jit_sparse), r0, r14
+	movea	lo(_jit_sparse), r14, r14
 	be	3f
 	add	-1, r13
-#if JIT_SPARSE
 	shl	JIT_SPARSE_SHIFT, r13
-	movhi	hi(_jit_sparse), r13, r13
-	movea	lo(_jit_sparse), r13, r13
-	shl	JIT_SPARSE_SHIFT, r15
 #else
+	movhi	hi(_jit_tables), r0, r14
+	movea	lo(_jit_tables), r14, r14
+	be	3f
+	add	-1, r13
 	shl	14, r13
-	movhi	hi(_jit_tables), r13, r13
-	movea	lo(_jit_tables), r13, r13
-	shl	14, r15
 #endif
-	sub	r15, r13
+	add	r14, r13
+	sub	r16, r13
 	mov	r13, r17
-3:	/* indexed by page 0-7, as is the lookup */
-	mov	r12, r15
-	andi	7, r15, r15
-	shl	2, r15
-	st.w	r17, LOW_JTAB[r15]
+3:	st.w	r17, LOW_JTAB[r15]
 	add	6, lp
 	jmp	[lp]
 rt_tam_slow:
