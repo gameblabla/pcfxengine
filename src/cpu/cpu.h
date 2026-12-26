@@ -50,7 +50,12 @@ struct CpuState {
   s32 raster_left;
 };
 
-extern CpuState g_cpu; /* in low RAM, see low.h */
+#if CPUCORE_C
+extern CpuState g_cpu;
+#else
+#include "low.h"
+#define g_cpu (*(CpuState*)LOW_CPU)
+#endif
 
 #ifndef DET
 #define DET 0

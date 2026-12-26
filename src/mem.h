@@ -1,5 +1,6 @@
 #ifndef FXENG_MEM_H_
 #define FXENG_MEM_H_
+#include "low.h"
 
 typedef u8 (*MmioR8)(u16 adr);
 typedef void (*MmioW8)(u16 adr, u8 dat);
@@ -30,12 +31,14 @@ extern u8 g_backup_touched;	/* it was open, or the BIOS wrote there, see save_po
 #define BACKUP_SIZE 2048
 #endif
 extern u8 g_backup[BACKUP_SIZE + 8192]; /* Bank F7, then what other banks without memory read */
-extern u8 g_cpuram[0x2000]; /* Bank F8 */
+/* What is in low RAM (low.h) has its address in the program: the compiler needs one instruction to get
+ * there, not two, as it would with a symbol. Assembly has symbols for them. */
+#define g_cpuram (*(u8 (*)[0x2000])LOW_CPURAM) /* Bank F8 */
 
 extern u8 *g_hwmap[0x100]; /* Every 0x2000 */
-extern u8 *g_mprmap[0x8]; /* Every 0x2000 */
-extern u8 *g_mpr_write[0x8];
-extern u8 g_mprmap_val[0x8]; /* Every 0x2000 */
+#define g_mprmap (*(u8 *(*)[8])LOW_MPRMAP) /* Every 0x2000 */
+#define g_mpr_write (*(u8 *(*)[8])LOW_MPRWRITE)
+#define g_mprmap_val (*(u8 (*)[8])LOW_MPRVAL) /* Every 0x2000 */
 extern MmioR8 g_iormap[0x8]; /* Every 0x400 */
 extern MmioW8 g_iowmap[0x8]; /* Every 0x400 */
 

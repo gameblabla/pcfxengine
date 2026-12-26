@@ -17,6 +17,7 @@ static const u32 expected[] = {
 };
 
 #define FXENG_TOP_H_
+#define CPUCORE_C 1	/* g_cpu is a variable */
 #define PSG_TEST
 #define dbgbrk0(...)
 #include "../src/cpu/cpu.h"
