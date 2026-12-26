@@ -37,9 +37,15 @@ extern int g_cd_mode;
 #if PCE_CD_MEMORY == 2
 #define DISC_SECTORS 16
 #define ARCADE_SCRATCH_END (ARCADE_SCRATCH + DISC_SECTORS * 1024)
-#define ARCADE_ADPCM 0x30000	/* 64 KiB of samples take less than 0x10000 words */
+#define ARCADE_ADPCM 0x34000	/* 64 KiB of samples take 0x8000 words at the usual rates, 0xF000 at the worst */
+/* The text of the menu is only needed before a game starts. */
+#if defined(DEBUGGER) && DEBUGGER
+#define ARCADE_TEXT 0
+#else
+#define ARCADE_TEXT 0x2000
+#endif
 /* Main RAM for the Arcade Card in bytes, what KRAM and 7up-B do not hold of 2 MiB */
-#define ARCADE_MAIN (0x200000 - 0x80000 - (0x8000 - 0x4000 + ARCADE_ADPCM - ARCADE_SCRATCH_END) * 2 - 0x20000)
+#define ARCADE_MAIN (0x200000 - 0x80000 - (ARCADE_TEXT + 0x8000 - 0x4000 + ARCADE_ADPCM - ARCADE_SCRATCH_END) * 2 - 0x20000)
 #else
 #define DISC_SECTORS (PCE_CD_MEMORY ? 64 : 8)
 #define ARCADE_ADPCM 0x20000

@@ -193,12 +193,17 @@ ifeq ($(DISC_PART),1)
 LDFLAGS       += --defsym __stack=$(KEPT)
 RAM_END        = $(KEPT) - 0x4000
 else
+ifeq ($(CD_MEMORY),2)
+# Sapphire needs 1 KiB of stack.
+RAM_END        = 0x1fe000
+else
 RAM_END        = 0x1fc000
+endif
 endif
 $(ELF_TARGET): $(OBJECTS) $(GAMEFX_BUILD)/libgamefx.a
 	$(LD) $(LDFLAGS) $(OBJECTS) $(LIBS) -o $@
 	@end=$$($(NM) $@ | awk '$$3=="__end" {print "0x"$$1}'); \
-	test $$((end)) -le $$(($(RAM_END))) || { echo "Image exceeds RAM with 16 KiB stack reserve. Leave HUCARD out"; exit 1; }
+	test $$((end)) -le $$(($(RAM_END))) || { echo "Image exceeds RAM with the stack reserve. Leave HUCARD out"; exit 1; }
 $(BIN_TARGET): $(ELF_TARGET)
 	$(OBJCOPY) -O binary $< $@
 endif

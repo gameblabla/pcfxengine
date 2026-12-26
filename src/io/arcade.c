@@ -33,7 +33,7 @@ static u8 shift, rotate;
 
 /* What cdrom.c, ui.c and backdrop.c leave of KRAM, in words */
 static const struct { u32 from, to; } kram[] = {
-  {0x80000000, 0x80040000}, {0x4000, ARCADE_SCRATCH}, {ARCADE_SCRATCH_END, ARCADE_ADPCM}};
+  {0x80000000, 0x80040000}, {0x4000, ARCADE_SCRATCH}, {ARCADE_SCRATCH_END, ARCADE_ADPCM}, {0, ARCADE_TEXT}};
 
 static void forget(void);
 

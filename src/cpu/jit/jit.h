@@ -8,7 +8,7 @@
  * drops all translations. */
 #ifndef JIT_CACHE_SIZE
 #if PCE_CD_MEMORY == 2	/* The Arcade Card leaves less room. */
-#define JIT_CACHE_SIZE 0x39000
+#define JIT_CACHE_SIZE 0x40000
 #elif PCE_CD_MEMORY && !CD_OR_HUCARD	/* what HuCards leave to CD games */
 #define JIT_CACHE_SIZE 0x80000
 #else
@@ -25,7 +25,7 @@
 #define JIT_TABLES 24
 #endif
 #ifndef JIT_CHUNKS
-#define JIT_CHUNKS 156
+#define JIT_CHUNKS 220
 #endif
 /* Jumps from a block to an older one, see unlink_old */
 #ifndef JIT_LINKS

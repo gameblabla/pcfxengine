@@ -23,10 +23,10 @@ u8 g_io_buf;
 
 /* A write to $1807 unlocks g_backup RAM. A read of $1803
  * closes it again, including any MPR already pointing at bank F7. */
-u8 g_backup[8192] __attribute__((aligned(4))) =
+u8 g_backup[BACKUP_SIZE + 8192] __attribute__((aligned(4))) =
   {'H','U','B','M',0,0x88,0x10,0x80};
 u8 g_backup_touched;
-static u8 unmapped[8192] __attribute__((aligned(4)));
+#define unmapped (g_backup + BACKUP_SIZE)	/* all $FF, as is the rest of bank F7 */
 
 void mem_backup_enable(int enabled)
 {
@@ -90,8 +90,7 @@ void mem_reset(void)
 #endif
 
   if(g_cd_mode) {
-    memset32(unmapped, ~0u, sizeof(unmapped));
-    memset32(g_backup+2048, ~0u, sizeof(g_backup)-2048);
+    memset32(unmapped, ~0u, 8192);
     mem_backup_enable(0);
   }
 

@@ -24,12 +24,12 @@ void mem_setmpr(int mpr, int bank);
 MEM_BYTE_FN(mem_getmpr, int)
 
 extern u8 g_io_buf;
-extern u8 g_backup[8192]; /* Bank F7 */
 extern u8 g_backup_touched;	/* it was open, or the BIOS wrote there, see save_poll */
 /* What a PC Engine has of it. The recording of the card for tests/bios.py had all 8 KiB. */
 #ifndef BACKUP_SIZE
 #define BACKUP_SIZE 2048
 #endif
+extern u8 g_backup[BACKUP_SIZE + 8192]; /* Bank F7, then what other banks without memory read */
 extern u8 g_cpuram[0x2000]; /* Bank F8 */
 
 extern u8 *g_hwmap[0x100]; /* Every 0x2000 */
