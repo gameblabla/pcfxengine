@@ -37,11 +37,12 @@ static u32 audio_end, audio_poll;
 static u32 fade_ticks;
 /* Fast clocks that the access took, for the guest. See cd_io_r in ext2.S. */
 u32 cd_cycles;
-/* The V810 waits for the drive with commands other than reads, which holds up the guest. On a PC Engine
- * the guest runs on and sees VBlanks during any seek. So let a guest frame pass, which delivers the VBlank
- * that came in the meantime. Valis needs one during a read: it starts a load with interrupts masked, and the
+/* What an access takes with CD_BLOCKING, where the guest cannot run on while the drive seeks: a frame, which delivers the
+ * VBlank that came in the meantime. Valis needs one during a read: it starts a load with interrupts masked, and the
  * BIOS turns the VBlank interrupt off after the seek. The VBlank flagged before that has to be left over for
- * the program that was loaded, or it hangs with a black screen. */
+ * the program that was loaded, or it hangs with a black screen.
+ * Otherwise the guest sees a busy drive, and a frame at once would jump over its raster interrupts: Fray showed the
+ * status bar at the top of the picture for a field whenever a voice started. */
 #define DRIVE_CYCLES 119665
 
 /* The drive of the PC-FX always reads data at double speed. It has no command to change that. So the menu
@@ -277,7 +278,9 @@ static void execute(void)
   /* A read also stops audio, and the disc may have been changed. */
   if (cmd[0] != 3 && cmd[0] != 8) {
     stop_reading();
+#if CD_BLOCKING
     cd_cycles += DRIVE_CYCLES;
+#endif
   }
   switch (cmd[0]) {
   case 0:

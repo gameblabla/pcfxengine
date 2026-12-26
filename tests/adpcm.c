@@ -159,7 +159,23 @@ static void read_time(void)
   assert(asked && audio_poll == g_cpu.frames);
   cd_poll();
   assert(!asked && audio_poll != g_cpu.frames && !cd_cycles);
+  /* Nor does the start of audio, or the guest would miss the raster interrupts of a frame. */
+  static const u8 play[2][10] = {{0xd8, 0, 0x45, 0x53, 0x25, 0, 0, 0, 0, 0x40}, {0xd9, 0, 0x45, 0x54, 0x24, 0, 0, 0, 0, 0x40}};
+  for (int n = 0; n < 2; ++n) {
+    ext1_reset();
+    cd_cycles = 0;
+    write_port(0, 0);
+    for (int i = 0; i < 10; ++i) {
+      write_port(1, play[n][i]);
+      write_port(2, 128);
+      write_port(2, 0);
+    }
+    assert(ordered && phase == WAIT && !cd_cycles);
+    cd_poll();
+    assert(!ordered && phase == STATUS && !cd_cycles);
+  }
   audio_irq = 0;
+  ext1_reset();
 }
 
 static void event(int flags)
