@@ -40,8 +40,8 @@ def rom(ask, step, bar=False):
     if bar:
         c += reg(0, 0x7f00) + bytes([3, 2, 0xe3, table & 255, table >> 8, 2, 0, 0, 2]) + reg(6, 0x40 + 215)
         irq = bytes.fromhex("48 ad 00 00 29 20 d0 08") + reg(5, 0x8c) + bytes.fromhex("68 40") + reg(7, 0) + reg(8, 0)
-        # Decimal mode again: 4500 cycles are 10 lines there and more than 20 here
-        irq += bytes.fromhex("da f8 a2") + bytes([SLOW]) + bytes([0xea] * 8) + bytes.fromhex("ca d0 f5 d8 fa") + reg(5, 0xcc)
+        # Decimal mode again: 6200 cycles are 14 lines there and more than 20 here
+        irq += bytes.fromhex("da f8 a2") + bytes([SLOW]) + bytes([0xea] * 12) + bytes.fromhex("ca d0 f1 d8 fa") + reg(5, 0xcc)
         irq += bytes.fromhex("e6 20 68 40")
     c += bytes.fromhex("a9 05 8d 02 14") + reg(5, 0xcc if bar else 0xc8) + bytes.fromhex("64 20 58")
     if bar:
@@ -51,7 +51,7 @@ def rom(ask, step, bar=False):
     c += reg(5, 0xc8)
     c += reg(0, 0x7f00) + bytes.fromhex("03 02 a2 00 13 00 23 00 ca d0 f9")
     # Decimal mode is left to the interpreter, which takes longer than a frame
-    c += bytes.fromhex("f8 a0 02 a2 00") + bytes([0xea] * 8) + bytes.fromhex("ca d0 f5 88 d0 f2 d8")
+    c += bytes.fromhex("f8 a0 04 a2 00") + bytes([0xea] * 8) + bytes.fromhex("ca d0 f5 88 d0 f2 d8")
     c += reg(0, 0x7f00) + bytes([3, 2, 0xe3, table & 255, table >> 8, 2, 0, 0, 2])
     if ask:
         c += reg(19, 0x7f00)

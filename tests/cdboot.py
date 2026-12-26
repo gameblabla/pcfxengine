@@ -89,7 +89,8 @@ def check():
         # A guest that starts anywhere else may still get here by luck.
         subprocess.run([EMU, "--save-dir", ".", "boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
                         "--frames", "1485", "--dump", "ram", "start"], cwd=tmp, check=True)
-        assert (path / "start").read_bytes()[0x1004:0x1006] == b"\xf3\xe0", "wrong reset address"
+        # The BIOS starts at $E0F3 with SEI and CSH, and may have got that far by now.
+        assert (path / "start").read_bytes()[0x1004:0x1006] in (b"\xf3\xe0", b"\xf4\xe0", b"\xf5\xe0"), "wrong reset address"
         assert b"CD2-BOOT\x7f\x68\xaa\x03\xffR7C\x01C" in ram
         with wave.open(str(path / "out.wav")) as audio:
             pcm = array.array("h", audio.readframes(audio.getnframes()))[::audio.getnchannels()]

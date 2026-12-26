@@ -44,6 +44,8 @@ extern MmioW8 g_iowmap[0x8]; /* Every 0x400 */
 
 /* Ascending, see copy.S */
 void copy_up(u8 *to, const u8 *from, u32 n);
+/* n is a multiple of 4 */
+void fill32(void *to, u32 value, u32 n);
 /* n bytes to the data port of the VDC. Both are even, and n is not 0. */
 void to_vram(const u8 *from, u32 n);
 

@@ -513,11 +513,12 @@ _vdc_w_pair:
 	ld.b	REG[r0], r10
 	cmp	2, r10
 	bne	5f
-	st.h	r7, REGBUF+4[r0]
-4:	out.h	r7, VDC_BASE+4[r0]
-	/* VWR advances MAWR by the CR step, */
-	ld.h	REGBUF[r0], r10
+	/* A load waits for all writes before it, and the port is slow. So load first. */
+4:	ld.h	REGBUF[r0], r10
 	ld.h	STEP[r0], r1
+	st.h	r7, REGBUF+4[r0]
+	out.h	r7, VDC_BASE+4[r0]
+	/* VWR advances MAWR by the CR step, */
 	add	r1, r10
 	st.h	r10, REGBUF[r0]
 	jmp	[lp]

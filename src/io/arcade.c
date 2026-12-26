@@ -51,7 +51,7 @@ void arcade_init(void)
 
 void arcade_reset(void)
 {
-  memset32(arcade_ports, 0, sizeof(arcade_ports));
+  fill32(arcade_ports, 0, sizeof(arcade_ports));
   latch = shift = rotate = 0;
   forget();
 }

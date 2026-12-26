@@ -129,9 +129,9 @@ static int marks_used;
  * would have to change each byte twice again, and that drops its bank. */
 static void clear_marks(void)
 {
-  memset32(marks, 0, MARKS * 4);
+  fill32(marks, 0, MARKS * 4);
   marks_used = 0;
-  memset32(marked_twice, 0, (RAM_BANKS + 1) * 4);
+  fill32(marked_twice, 0, (RAM_BANKS + 1) * 4);
 }
 
 static u32 *mark_of(int bank, int ofs)
@@ -335,7 +335,7 @@ static void clear_table(int t, int page)
   for(int i = 0; i < JIT_CHUNKS; ++i) if(chunk_of[i] == t + 1) chunk_of[i] = 0;
   for(int i = 0; i < PARTS; ++i) SPARSE[t][i] = (u32)jit_no_chunk - (page * PARTS + i) * CHUNK * 2;
 #else
-  memset32(jit_tables[t], 0, 0x4000);
+  fill32(jit_tables[t], 0, 0x4000);
 #endif
 }
 
@@ -357,15 +357,15 @@ void jit_update(int page)
 
 static void jit_flush(void)
 {
-  memset32((void*)LOW_JIT_IDX, 0, LOW_JIT_IDX_SIZE);
+  fill32((void*)LOW_JIT_IDX, 0, LOW_JIT_IDX_SIZE);
   tables_used = 0;
 #if JIT_SPARSE
-  memset32(chunk_of, 0, JIT_CHUNKS);
+  fill32(chunk_of, 0, JIT_CHUNKS);
 #endif
   line_handlers = 0;
 #if WORK_CHAIN
-  memset32(work_map, 0, sizeof(work_map));
-  memset32(work_stores, 0, sizeof(work_stores));
+  fill32(work_map, 0, sizeof(work_map));
+  fill32(work_stores, 0, sizeof(work_stores));
 #endif
   cache_pos = CACHE_START;
 #if JIT_SPARSE
@@ -387,8 +387,8 @@ static void jit_flush(void)
     }
   }
 #if PCE_CD_MEMORY
-  memset32(code_map, 0, sizeof(code_map));
-  memset32(FAR_MAP, 0, LOW_JIT_FAR_SIZE);
+  fill32(code_map, 0, sizeof(code_map));
+  fill32(FAR_MAP, 0, LOW_JIT_FAR_SIZE);
   far_count = far_first = 0;
   if(marks_used > MARKS / 2) clear_marks();
 #endif
@@ -536,8 +536,8 @@ static void park(int bank)
   }
   parks[o].bank = bank;
   parks[o].age = ++park_age;
-  memset32(map, 0, 0x400);
-  memset32(far, 0, 32);
+  fill32(map, 0, 0x400);
+  fill32(far, 0, 32);
   protect(bank, 0);
   update_tables();
 }
@@ -604,8 +604,8 @@ void jit_store(u16 adr, u8 val)
   }
   /* Forget the whole bank. Its code stays in the cache until the next
    * flush, but no lookup or link outside the bank leads there. */
-  memset32(map, 0, 0x400);
-  memset32(FAR_MAP + (bank - RAM_FIRST) * 32, 0, 32);
+  fill32(map, 0, 0x400);
+  fill32(FAR_MAP + (bank - RAM_FIRST) * 32, 0, 32);
   bank_protected[bank] = 0;
   for(int i = 0; i < 8; ++i) {
     int n = JIDX[bank*8 + i];
@@ -3772,7 +3772,7 @@ static void new_chunk(int t, u16 pc)
       int i = next;
       if(++next == JIT_CHUNKS) next = 0;
       if(chunk_of[i]) continue;
-      memset32(chunks[i], 0, sizeof(chunks[i]));
+      fill32(chunks[i], 0, sizeof(chunks[i]));
       chunk_of[i] = t + 1;
       chunk_blocks[i] = 0;
       SPARSE[t][pc / CHUNK % PARTS] = (u32)chunks[i] - pc / CHUNK * CHUNK * 2;
