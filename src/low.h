@@ -25,6 +25,7 @@
 #define LOW_RP_TOP	0x1136	/* lines from the VBlank to that warning, less its RCR */
 #define LOW_RP_SKEW	0x1138	/* cycles that raster interrupts are ahead of the guest frame */
 #define LOW_IRQ_STEP	0x113C	/* 2: one more instruction before an interrupt, 1: it ran */
+#define LOW_IDLED	0x113E	/* not 0 if the guest was in a wait loop in this frame, see cpu_frame_end */
 #define LOW_VDC		0x1140	/* flags, register, increment, then 32 registers */
 #define LOW_VCE_ADR	0x1190
 #define LOW_IDLE_NEG	0x1200	/* 64 branches known not to be wait loops */

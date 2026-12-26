@@ -1374,6 +1374,15 @@ static int rows(void)
 static int rows(void) { return 0; }
 #endif
 
+/* Do not show the scroll of the BIOS before the game's routine had its turn, see vdcline.c. */
+#if DET
+#define HOLD(on) ((void)0)
+#define RELEASE() ((void)0)
+#else
+#define HOLD(on) (vdc_line_hold = (on))
+#define RELEASE() vdc_line_release()
+#endif
+
 /* The rest of the VBlank or raster interrupt, from a stage on. The user's routines
  * run in between, with the registers on the stack as the card leaves them. */
 static void irq1(int stage)
@@ -1414,8 +1423,10 @@ static void irq1(int stage)
   raster:
     if (Z(VDC_STATUS) & 4) {
       if (!(Z(IRQ_HOOKS) & 0x80)) {
+        HOLD(Z(IRQ_HOOKS) & 0x40);
         bios_vdc_w(7, W(BXR_RCR));
         bios_vdc_w(8, W(BYR_RCR));
+        HOLD(0);
         charge(60);
       }
       if ((Z(IRQ_HOOKS) & 0x40) && !rows())
@@ -1423,6 +1434,7 @@ static void irq1(int stage)
     }
     /* fall through */
   case IRQ1_RCR:
+    RELEASE();
     io_w(0, Z(VDC_SELECT));
     if (stacked)
       pull_registers();
