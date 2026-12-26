@@ -24,11 +24,19 @@
 #define LOW_RP_LATE	0x1135	/* 1: the display is about to reach the first split, 2: so the guest was interrupted */
 #define LOW_RP_TOP	0x1136	/* lines from the VBlank to that warning, less its RCR */
 #define LOW_RP_SKEW	0x1138	/* cycles that raster interrupts are ahead of the guest frame */
-#define LOW_IRQ_STEP	0x113C	/* 2: one more instruction before an interrupt, 1: it ran */
+#define LOW_IRQ_STEP	0x113C	/* 2: one more instruction before an interrupt, 1: it ran, or an SEI came too late,
+				 * 3: a write to $1402 may have */
 #define LOW_IDLED	0x113E	/* not 0 if the guest was in a wait loop in this frame, see cpu_frame_end */
 #define LOW_VDC		0x1140	/* flags, register, increment, then 32 registers */
 #define LOW_RP_LAG	0x118C	/* cycles that the guest took to accept the last raster interrupt */
 #define LOW_VCE_ADR	0x1190
+#define LOW_FRAME	0x1194	/* cycles in a frame of the guest, which chooses between 262 and 263 lines */
+#define LOW_VCE_CR	0x1198	/* the guest's control register of the VCE */
+#define LOW_BLANK_WAS	0x1199	/* CR changed with the end of the frame: 8 if the VBlank interrupt is on or off in
+				 * spite of it. 1: it was turned on in this frame */
+#define LOW_OLD_MASK	0x119A	/* $1402 before the write, if LOW_IRQ_STEP is 3 */
+#define LOW_LINES	0x119C	/* lines in a frame of the guest */
+#define LOW_PHASE	0x11A0	/* RASTER_PHASE of vdcline.c */
 #define LOW_IDLE_NEG	0x1200	/* 64 branches known not to be wait loops */
 /* Replay of raster effects, see io/vdcline.c */
 #define LOW_RP_NEXT	0x1280	/* entry for the next 7up raster interrupt */
@@ -85,14 +93,17 @@
 #define LOW_AGAIN	0x7C04	/* AGAIN if a program started over to show the menu */
 #define AGAIN		0x4D454E55
 
-/* From this period on, translated blocks do not run past its end, see rt_bail. */
+/* From this period on, translated blocks do not run past its end, see rt_bail. After a start they never do so the
+ * first time. timer_enabled is 3 then, else 1. */
 #ifndef TIMER_EXACT
 #define TIMER_EXACT 2048
 #endif
 
+/* A write that starts the timer takes effect this many cycles later. */
+#define TIMER_START 2
 /* An access sees the request of the timer if it ends this many cycles after the
- * counter ran out. */
-#define TIMER_LATE 3
+ * counter ran out. One cycle earlier the CPU takes the interrupt all the same. */
+#define TIMER_LATE 1
 
 /* The timer of the PC-FX, which gives that warning */
 #define TIMER_CONTROL	0xF00

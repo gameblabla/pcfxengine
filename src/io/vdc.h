@@ -13,7 +13,7 @@ void vdc_frame_start(void);
 void vdc_frame_end(void);
 extern int vdc_line_hold;
 void vdc_line_release(void);
-int vdc_line_write(int reg, s32 left, s32 late);
+int vdc_line_write(int reg, s32 left, s32 late, u32 from);
 int vdc_line_rows(int line, int n, const u8 *table, int high);
 int vdc_line_run(s32 elapsed, int rcr, int want, const u8 *table, volatile u8 *index, int size, int base);
 

@@ -19,12 +19,14 @@ __asm__(".section .text\n\t.space 32\n");
 #endif
 
 #if !DET
-#define FRAME 119665
+#define FRAME (*(s32*)LOW_FRAME)
 #define LINE 455
-#define LINES 263
+#define LINES 263	/* of the display, and the most that the guest has */
+#define lines (*(s32*)LOW_LINES)	/* of the guest */
 /* From the start of the VBlank interrupt's line to a raster interrupt, less
  * a line, and from there until BYR is latched for the next line. */
-#define RASTER_PHASE 355	/* the VBlank comes 99 or 100 cycles after the interrupt of the line before it */
+#define phase (*(s32*)LOW_PHASE)	/* the VBlank comes 99 or 100 cycles after the interrupt of the line before it, see set_timing */
+#define RASTER_PHASE phase
 #define LATCH 92
 #define NEVER 0x40000000
 /* Lines that the VBlank handler of a guest may take to set the scroll */
@@ -105,23 +107,31 @@ static void write_cr(void)
 static s32 top(void)
 {
   s32 height = (vdc_regbuf[13] & 0x1FF) + 1;
-  return LINES - (height > 243 ? 243 : height);
+  return lines - (height > 243 ? 243 : height);
 }
 
-/* Schedule the next raster interrupt after guest cycle pos of the frame. */
-static void schedule(s32 pos)
+static u32 timing_from = ~0u;	/* the registers that set_timing used last */
+static void set_timing(void) __attribute__((noinline));	/* at the end of this file, which leaves the others where they were */
+
+/* Schedule the next raster interrupt more than margin cycles after guest cycle pos of the frame. */
+static inline __attribute__((always_inline)) void schedule(s32 pos, int margin)
 {
   s32 line = (vdc_regbuf[6] & 0x3FF) - 0x40;
   g_cpu.raster_left = NEVER;
-  if(!(CR & 4) || line < 0 || line >= LINES) return;
+  if(!(CR & 4) || line < 0 || line >= lines) return;
   s32 t = (top() + line - 1) * LINE + RASTER_PHASE;
   if(t >= FRAME) t -= FRAME;
-  if(t > pos) g_cpu.raster_left = t - pos;
+  if(t > pos + margin) g_cpu.raster_left = t - pos;
 }
 
 void vdc_line_reset(void)
 {
   cr_now = rcr_now = -1;
+  timing_from = ~0u;
+  lines = LINES;
+  FRAME = LINES * LINE;
+  phase = 355;
+  LOW8(LOW_VCE_CR) = LOW8(LOW_BLANK_WAS) = 0;
   u32 psw = irq_off();
   for(int i = 0; i < 3; ++i) {
     splits[i][0] = (Split){FIRST, 0, 0, 0};
@@ -386,6 +396,8 @@ void vdc_frame_end(void)
 void vdc_frame_start(void)
 {
   vdc_frame_end();
+  LOW8(LOW_BLANK_WAS) = 0;
+  set_timing();
   *(volatile u16*)LOW_IDLED = 0;
   /* It calls into vce.S with r20 in use, see ext2.S. */
   u8 run = LOW8(LOW_RUN);
@@ -403,39 +415,65 @@ void vdc_frame_start(void)
    * change. If the picture starts before that, the display goes on with the values it has. */
   s32 lead = base + FIRST - LINES - ((in16(0x300) >> 5) & 511);
   if(RP_LIVE[1].rcr == END && (lead < 0 || lead >= START_LEAD)) RP_LIVE[0] = rec[0];
-  *(volatile s16*)LOW_RP_TOP = top() - RCR_OF(0) - RASTER_LEAD;
+  *(volatile s16*)LOW_RP_TOP = top() + LINES - lines - RCR_OF(0) - RASTER_LEAD;
   SKEW = LAG = 0;
   if(LOW8(LOW_RP_LATE) == 2) LOW8(LOW_RP_LATE) = 0;
-  schedule(POS);
+  schedule(POS, 0);
   s32 line = (vdc_regbuf[6] & 0x3FF) - 0x40;
-  due[match_of(rec) - match] = (CR & 4) && line >= 0 && line < LINES - top() ? line + 0x40 : END;
+  due[match_of(rec) - match] = (CR & 4) && line >= 0 && line < lines - top() ? line + 0x40 : END;
 }
 
+/* The VBlank interrupt was turned on or off. If the end of the frame falls in this instruction, it comes before the write,
+ * and the interrupt depends on the old value. */
+static void __attribute__((noinline)) blank_written(int ended)
+{
+  if(ended) LOW8(LOW_BLANK_WAS) |= 8;
+  if(CR & 8) LOW8(LOW_BLANK_WAS) |= 1;
+}
+
+#if JIT
+/* See vdc_late in jit.c. */
+static inline s32 late_at(u32 from)
+{
+  extern struct { u32 at; s32 late; } jit_late_sites[64];
+  int n = (from >> 1) & 63;
+  return jit_late_sites[n].at == from ? jit_late_sites[n].late : 0;
+}
+#endif
+
 /* The guest wrote register reg (5 to 8) with left cycles on its countdown,
- * late of which are for instructions after the write. Returns the cycles to
+ * late of which are for instructions after the write. If that is 0, from may be
+ * the return address of a call that jit_late_sites knows. Returns the cycles to
  * take off the countdown because the next raster interrupt falls inside the
  * current span, or -1 if one is due and the span has to end. */
-int vdc_line_write(int reg, s32 left, s32 late)
+int vdc_line_write(int reg, s32 left, s32 late, u32 from)
 {
   int over = g_cpu.frame_left <= 0;
   /* Handlers often write all registers whether they changed or not. */
   if(reg == 5) {
     if(CR == cr_now) return 0;
-    cr_now = CR;
   } else if(reg == 6) {
     if(vdc_regbuf[6] == rcr_now) return 0;
     rcr_now = vdc_regbuf[6];
   } else if(over || !count || (reg == 7 && rec[count-1].bxr == vdc_regbuf[7])) return 0;
+#if JIT
+  if(!late) late = late_at(from);
+#endif
   s32 elapsed = g_cpu.span - left;
   s32 pos = POS + elapsed - late;
   s32 cut = 0;
 
   if(reg == 6 || reg == 5) {
     static const u8 steps[4] = {1, 32, 64, 128};
-    if(reg == 5) STEP = steps[(CR >> 11) & 3];
+    if(reg == 5) {
+      STEP = steps[(CR >> 11) & 3];
+      if((CR ^ cr_now) & 8) blank_written(!over && cr_now >= 0 && g_cpu.frame_left <= elapsed - late);
+      cr_now = CR;
+    }
     s32 old = g_cpu.raster_left;
     int due = 0;
-    if(old != NEVER && old <= elapsed - late) {
+    /* The VDC compares the line 3 cycles before the interrupt, and looks at the enable bit right before it. */
+    if(old != NEVER && old <= elapsed - late + (reg == 6 ? 2 : 0)) {
       /* The previous one was due before this write. */
       u32 psw = irq_off();
       vdc_flags |= 4;
@@ -443,7 +481,7 @@ int vdc_line_write(int reg, s32 left, s32 late)
       irq_back(psw);
       due = 1;
     }
-    schedule(over ? FRAME : pos);
+    schedule(over ? FRAME : pos, reg == 6 ? 2 : due ? 0 : -1);
     /* The countdown in progress still has to be taken off. */
     if(g_cpu.raster_left != NEVER) g_cpu.raster_left += elapsed - late;
     if(due) cut = -1;
@@ -463,7 +501,7 @@ int vdc_line_write(int reg, s32 left, s32 late)
     n = n < 0 ? 0 : n / LINE + 1;
   }
   u16 disp = CR & DISP;
-  if(n < LINES - top()) {
+  if(n < lines - top()) {
     Split *s = &rec[count-1];
     if(reg >= 7 || s->disp != disp) {
       if(n > (count > 1 ? s->rcr - RCR_OF(0) : 0)) {
@@ -516,7 +554,7 @@ int vdc_line_run(s32 elapsed, int rcr, int want, const u8 *table, volatile u8 *i
   Split *s = &rec[count-1];
   u16 disp = CR & DISP;
   if(s->disp != disp || (count > 1 && s->rcr >= RCR_OF(n))) return 0;
-  s32 room = LINES - top() - 1 - (n > rcr - 0x40 ? n : rcr - 0x40);
+  s32 room = lines - top() - 1 - (n > rcr - 0x40 ? n : rcr - 0x40);
   if(want > room) want = room;
   if(want <= 0) return 0;
 
@@ -561,7 +599,7 @@ int vdc_line_rows(int line, int n, const u8 *table, int high)
   typedef u32 __attribute__((may_alias)) Word;
   Split *s = &rec[count-1], *l[2];
   int row = line - 0x40 + 1;	/* where the first takes effect */
-  if(!count || g_cpu.frame_left <= 0 || row < 2 || row + n > LINES - top()
+  if(!count || g_cpu.frame_left <= 0 || row < 2 || row + n > lines - top()
      || (count > 1 && s->rcr >= RCR_OF(row))) return 0;
   /* The same place in the frame on display and in one that waits, see vdc_line_write */
   u32 psw = irq_off();
@@ -598,4 +636,67 @@ int vdc_line_rows(int line, int n, const u8 *table, int high)
   return 1;
 }
 #endif
+
+/* The VRAM access mode 3 leaves the CPU no access while the background is read. The second one in a row then waits for
+ * most of a line. Only ST1 and ST2 in the interpreter do so (_cpuop_st1_wait): hardly any game uses this mode. */
+static int waits;
+static s32 vram_free;	/* clock of the frame from which on the next access can end */
+extern void cpuop_st1_im(void), cpuop_st2_im(void), cpuop_st1_wait(void), cpuop_st2_wait(void);
+
+static int dot_clocks(void)
+{
+  int d = LOW8(LOW_VCE_CR) & 3;
+  return d == 0 ? 4 : d == 1 ? 3 : 2;
+}
+
+static void set_waits(int on)
+{
+  u32 *op = (u32*)LOW_OPS;
+  waits = on;
+  vram_free = 0;
+  op[0x13] = (op[0x13] & 0xFF000000) | (u32)(on ? cpuop_st1_wait : cpuop_st1_im);
+  op[0x23] = (op[0x23] & 0xFF000000) | (u32)(on ? cpuop_st2_wait : cpuop_st2_im);
+}
+
+/* After ST1 or ST2 to port, with left cycles on the countdown. Returns how many more it takes. */
+int vdc_wait(s32 left, int port)
+{
+  int reg = SELECT, d = dot_clocks(), wait = 0;
+  if(reg > 2) return 0;
+  s32 z = (POS + g_cpu.span - left) * 3;
+  if(vram_free > z) {
+    wait = (vram_free - z + 2) / 3;
+    if(!g_cpu.speed) wait = (wait + 3) & ~3;
+    z += wait * 3;
+  }
+  if(port == 3 && reg) {
+    /* The VBlank interrupt comes 6 dots after the start of the display part. */
+    s32 u = z + 6 * d, line = u / (3 * LINE), v = u % (3 * LINE);
+    s32 end = (8 * ((vdc_regbuf[11] & 0x7F) + 1) + 18) * d, step = 4 * d;
+    if(line >= top() && line < lines && (CR & DISP) && v < end) v = end;
+    else v = (v + 3 + step - 1) / step * step;
+    vram_free = line * (3 * LINE) + v + (reg == 2 ? 1 : 3) * d + 3;	/* 7 or 9 dots, less those 6 */
+  }
+  return wait;
+}
+
+/* What a frame takes over from the registers when it starts */
+static void set_timing(void)
+{
+  vram_free = 0;
+  u32 from = LOW8(LOW_VCE_CR) | (vdc_regbuf[11] & 0x7F) << 8 | (vdc_regbuf[9] & 3) << 16;
+  if(from == timing_from) return;
+  timing_from = from;
+  int n = LOW8(LOW_VCE_CR) & 4 ? 263 : 262;
+  if(n != lines) {
+    g_cpu.frame_left += (n - lines) * LINE;
+    lines = n;
+    FRAME = n * LINE;
+  }
+  /* The raster interrupt comes 17 dots after the display part of a line, and the VBlank 6 after its start. */
+  int d = dot_clocks(), clocks = (8 * ((vdc_regbuf[11] & 0x7F) + 1) + 11) * d - d / 2;
+  phase = clocks < 600 ? 200 : clocks > 1320 ? 440 : clocks * 21846 >> 16;
+  int on = (vdc_regbuf[9] & 3) == 3;
+  if(on != waits) set_waits(on);
+}
 #endif

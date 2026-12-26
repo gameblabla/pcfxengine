@@ -1,3 +1,9 @@
+/* For late.S and vdc_wait */
+	.global	cpuops, cpuops_end, cpuop_sei, cpuop_tai_blk, cpuop_tam_im, cpuop_tdd_blk, cpuop_tma_im, cpuop_tst_imzp, cpuop_tsx
+	.global	_cpuop_st1_im, _cpuop_st2_im
+	.set	_cpuop_st1_im, cpuop_st1_im
+	.set	_cpuop_st2_im, cpuop_st2_im
+cpuops:
 
 /**** adc ****/
 cpuop_adc_abx: /* 0x7D */
@@ -943,6 +949,7 @@ cpuop_tya: /* 0x98 */
 	OP_TYA
 	jr	opcode_end
 
+cpuops_end:
 /* Conditional branches cost two more cycles when taken. */
 branch_taken:			/* r10 = offset */
 	add	1, ERG_PC
