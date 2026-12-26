@@ -41,14 +41,16 @@ extern u16 jit_cache[]; /* in rt.S */
 /* Entries: > 0 block at BLOCK(n), 0 not seen, -9 - n seen n times, -8
  * translate when reached in any way, -9 leave to the interpreter. */
 #if JIT_SPARSE
-#define CHUNK 0x400
+#define CHUNK (1 << JIT_CHUNK_BITS)
+#define PARTS (0x2000 / CHUNK)	/* of a table */
 static s16 chunks[JIT_CHUNKS][CHUNK];
 s16 jit_no_chunk[CHUNK] __attribute__((aligned(4)));	/* always 0, where there is no code */
-static u8 chunk_of[JIT_CHUNKS];	/* number of its table, + 1, or 0 */
-#define SPARSE ((u32 (*)[8])LOW_JIT_SPARSE)	/* where the entries of each KiB would start if they began at address 0 */
-#define TABLE_BASE(t, page) ((u32)SPARSE[t] - (page) * 32)
+#define chunk_of ((u8*)LOW_JIT_CHUNKS)	/* number of its table, + 1, or 0 */
+u32 jit_sparse[JIT_TABLES][PARTS];	/* where the entries of each chunk of the guest would start if they began at address 0 */
+#define SPARSE jit_sparse
+#define TABLE_BASE(t, page) ((u32)SPARSE[t] - (page) * PARTS * 4)
 /* tab: as in JTAB */
-static inline s16 *entry_at(u32 tab, u16 pc) { return (s16*)(((u32*)tab)[pc >> 10] + pc * 2); }
+static inline s16 *entry_at(u32 tab, u16 pc) { return (s16*)(((u32*)tab)[pc >> JIT_CHUNK_BITS] + pc * 2); }
 #define NO_CHUNK(e) ((u32)(e) - (u32)jit_no_chunk < sizeof(jit_no_chunk))
 #else
 s16 jit_tables[JIT_TABLES][0x2000];
@@ -64,7 +66,8 @@ static u32 cache_free;	/* the room for new blocks ends here, see make_room */
 /* Each block has a word before it: the place of its entry in chunks, and how many halfwords it is to the
  * next of these words, from bit 17 on. 0 after the last one. */
 static u32 *cache_oldest;
-static u16 chunk_blocks[JIT_CHUNKS];	/* entries of blocks in each */
+#define chunk_blocks ((u16*)(LOW_JIT_CHUNKS + JIT_CHUNKS))	/* entries of blocks in each */
+_Static_assert(!(JIT_CHUNKS & 3) && JIT_CHUNKS * 3 <= LOW_JIT_CHUNKS_SIZE, "no room for chunk_blocks");
 #define NEXT_ROOM 4	/* halfwords, as blocks start at multiples of 8 bytes. The word is in the last two. */
 #define CACHE_START (jit_cache + JIT_PAD / 2 + NEXT_ROOM)
 static int cache_wrapped;
@@ -152,11 +155,27 @@ u8 bank_protected[256];
 #endif
 
 #if PCE_CD_MEMORY
-/* One bit per 32 bytes of CD RAM: blocks that start elsewhere depend on them, see drop_blocks. */
+/* Blocks that depend on code elsewhere in CD RAM, in units of 32 bytes: their PC, then the bank from bit 16 and the unit
+ * from bit 21 on. Some may be gone. If there are too many, there is only a bit for each unit that tells of such blocks, and a
+ * change drops the bank, see drop_blocks. */
 #define FAR_MAP ((u8*)LOW_JIT_FAR)
+#ifndef FAR_NOTES
+#define FAR_NOTES 448
+#endif
+static u32 far_notes[FAR_NOTES];
+static int far_count, far_first;	/* first of the current block */
+static void make_far_room(void);
 static void depends_far(int bank, int from, int to)
 {
-  for(int i = from >> 5; i <= to >> 5 && i < 0x100; ++i) FAR_MAP[(bank - RAM_FIRST) * 32 + (i >> 3)] |= 1 << (i & 7);
+  extern u16 far_block;
+  for(int i = from >> 5; i <= to >> 5 && i < 0x100; ++i) {
+    u32 note = far_block | (bank - RAM_FIRST) << 16 | i << 21;
+    int k = far_first;
+    while(k < far_count && far_notes[k] != note) ++k;
+    if(k < far_count) continue;
+    if(far_count == FAR_NOTES) make_far_room();
+    far_notes[far_count++] = note;
+  }
 }
 #endif
 
@@ -179,6 +198,9 @@ static inline void forgotten(s16 *e)
   --chunk_blocks[((u32)e - (u32)chunks) / sizeof(chunks[0])];
 #endif
 }
+
+/* The block at this entry must not run any more: make it an exit to the same address, for those that jump there. */
+static void drop_block(s16 *entry, u16 pc);
 
 /* ---- memory map ---- */
 
@@ -271,7 +293,7 @@ static void clear_table(int t, int page)
 #if JIT_SPARSE
   assumes[t] = 0;
   for(int i = 0; i < JIT_CHUNKS; ++i) if(chunk_of[i] == t + 1) chunk_of[i] = 0;
-  for(int i = 0; i < 8; ++i) SPARSE[t][i] = (u32)jit_no_chunk - (page * 8 + i) * CHUNK * 2;
+  for(int i = 0; i < PARTS; ++i) SPARSE[t][i] = (u32)jit_no_chunk - (page * PARTS + i) * CHUNK * 2;
 #else
   memset32(jit_tables[t], 0, 0x4000);
 #endif
@@ -298,7 +320,7 @@ static void jit_flush(void)
   memset32((void*)LOW_JIT_IDX, 0, LOW_JIT_IDX_SIZE);
   tables_used = 0;
 #if JIT_SPARSE
-  memset32(chunk_of, 0, sizeof(chunk_of));
+  memset32(chunk_of, 0, JIT_CHUNKS);
 #endif
   line_handlers = 0;
   cache_pos = CACHE_START;
@@ -319,6 +341,7 @@ static void jit_flush(void)
 #if PCE_CD_MEMORY
   memset32(code_map, 0, sizeof(code_map));
   memset32(FAR_MAP, 0, LOW_JIT_FAR_SIZE);
+  far_count = far_first = 0;
   if(marks_used > MARKS / 2) clear_marks();
 #endif
   update_tables();
@@ -2319,6 +2342,7 @@ static int emit(const Ins *i, int n)
 /* Does the guest keep changing this byte of the page being translated? */
 #if PCE_CD_MEMORY
 static u32 block_marks;	/* its part of marked_twice */
+u16 far_block;	/* the one that depends_far is about */
 static int __attribute__((noinline)) is_patched(int ofs) { return *mark_of(block_bank, ofs) & 1; }
 static inline int patched(int ofs) { return block_marks >> (ofs >> 8 & 31) & 1 && is_patched(ofs); }
 /* In one of so many bytes? */
@@ -3274,6 +3298,47 @@ static void mark_next(u16 pc)
  * first instruction becomes an unlinked exit to the same address, for those that jump
  * there. Returns 0 if the whole bank has to go, since others may depend on it as
  * well, or because the guest seems to load something. */
+static void drop_block(s16 *entry, u16 pc)
+{
+  int e = *entry;
+  *entry = 0;
+  if(e <= 0) return;
+  forgotten(entry);
+  u16 *keep = out;
+  out = BLOCK(e);
+  clear_icache_at((u32)out);
+  jump(JAL, rt_exit);
+  put16(pc);
+  out = keep;
+}
+
+static s16 *far_entry(u32 note)
+{
+  int n = JIDX[((note >> 16 & 31) + RAM_FIRST) * 8 + (note >> 13 & 7)];
+  return n ? entry_at(TABLE_BASE(n - 1, note >> 13 & 7), note) : 0;
+}
+
+/* Forget those whose block is gone. If most are still there, the bits have to do. */
+static void make_far_room(void)
+{
+  int left = 0;
+  for(int i = 0; i < far_first; ++i) {
+    s16 *e = far_entry(far_notes[i]);
+    if(e && *e > 0) far_notes[left++] = far_notes[i];
+  }
+  if(left > FAR_NOTES * 3 / 4) {
+    for(int i = 0; i < left; ++i) {
+      u32 unit = far_notes[i] >> 21;
+      FAR_MAP[(far_notes[i] >> 16 & 31) * 32 + (unit >> 3)] |= 1 << (unit & 7);
+    }
+    left = 0;
+  }
+  int first = left;
+  for(int i = far_first; i < far_count; ++i) far_notes[left++] = far_notes[i];
+  far_first = first;
+  far_count = left;
+}
+
 #ifndef DROPS_PER_FRAME
 #define DROPS_PER_FRAME 8
 #endif
@@ -3287,6 +3352,10 @@ static int drop_blocks(int bank, int ofs)
   }
   if(!left || FAR_MAP[(bank - RAM_FIRST) * 32 + (ofs >> 8)] >> (ofs >> 5 & 7) & 1) return 0;
   --left;
+  for(int i = 0; i < far_count; ++i) if(far_notes[i] >> 16 == (u32)((bank - RAM_FIRST) | ofs >> 5 << 5)) {
+    s16 *e = far_entry(far_notes[i]);
+    if(e) drop_block(e, far_notes[i]);
+  }
   const u8 *code = g_hwmap[bank];
   const int reach = MAXINS + LOOK_AHEAD;	/* instructions, see decode and needed_at */
   for(int page = 0; page < 8; ++page) {
@@ -3295,23 +3364,15 @@ static int drop_blocks(int bank, int ofs)
     const u32 tab = TABLE_BASE(n - 1, page);
     for(int from = ofs > reach * 7 ? ofs - reach * 7 : 0; from <= ofs; ++from) {
       s16 *entry = entry_at(tab, page << 13 | from);
-      int e = *entry, at = from;
-      if(!e) continue;
+      int at = from;
+      if(!*entry) continue;
       for(int k = 0; k < reach && at <= ofs; ++k) {
         int op = code[at], kind = optab[op][0];
         at += op_class[op] & OP_LEN;
         if(kind == BRA || kind == JMP || kind == JMI || kind == RTS || kind == RTI) break;
       }
       if(at <= ofs) continue;	/* it ends before */
-      *entry = 0;
-      if(e <= 0) continue;
-      forgotten(entry);
-      u16 *keep = out;
-      out = BLOCK(e);
-      clear_icache_at((u32)out);
-      jump(JAL, rt_exit);
-      put16(page << 13 | from);
-      out = keep;
+      drop_block(entry, page << 13 | from);
     }
   }
   return 1;
@@ -3383,11 +3444,15 @@ static int new_table(void)
 static void new_chunk(int t, u16 pc)
 {
   do {
-    for(int i = 0; i < JIT_CHUNKS; ++i) if(!chunk_of[i]) {
+    static int next;
+    for(int n = 0; n < JIT_CHUNKS; ++n) {
+      int i = next;
+      if(++next == JIT_CHUNKS) next = 0;
+      if(chunk_of[i]) continue;
       memset32(chunks[i], 0, sizeof(chunks[i]));
       chunk_of[i] = t + 1;
       chunk_blocks[i] = 0;
-      SPARSE[t][pc >> 10 & 7] = (u32)chunks[i] - (pc >> 10) * CHUNK * 2;
+      SPARSE[t][pc / CHUNK % PARTS] = (u32)chunks[i] - pc / CHUNK * CHUNK * 2;
       chunks[i][pc % CHUNK] = -10;
       return;
     }
@@ -3449,8 +3514,8 @@ static void make_room(void)
   }
   for(int i = 0; i < JIT_CHUNKS; ++i) if(chunk_of[i] && !chunk_blocks[i]) {
     int t = chunk_of[i] - 1;
-    for(int k = (table_key[t] & 7) * 8, end = k + 8; k < end; ++k)
-      if(SPARSE[t][k & 7] == (u32)chunks[i] - k * CHUNK * 2) SPARSE[t][k & 7] = (u32)jit_no_chunk - k * CHUNK * 2;
+    for(int k = (table_key[t] & 7) * PARTS, end = k + PARTS; k < end; ++k)
+      if(SPARSE[t][k % PARTS] == (u32)chunks[i] - k * CHUNK * 2) SPARSE[t][k % PARTS] = (u32)jit_no_chunk - k * CHUNK * 2;
     chunk_of[i] = 0;
   }
   cache_old = 1;
@@ -3531,6 +3596,8 @@ static u32 translate(u16 pc, u32 tab)
   block_ram = IS_RAM(bank);
 #if PCE_CD_MEMORY
   ram_exists = IS_RAM(RAM_FIRST);
+  far_block = pc;
+  far_first = far_count;
   block_marks = block_ram ? marked_twice[bank - RAM_FIRST] : block_work ? marked_twice[RAM_BANKS] : 0;
 #endif
 #if PCE_CD_MEMORY == 2

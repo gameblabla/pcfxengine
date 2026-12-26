@@ -8,22 +8,24 @@
  * drops all translations. */
 #ifndef JIT_CACHE_SIZE
 #if PCE_CD_MEMORY == 2	/* The Arcade Card leaves less room. */
-#define JIT_CACHE_SIZE 0x2A000
+#define JIT_CACHE_SIZE 0x39000
 #elif PCE_CD_MEMORY && !CD_OR_HUCARD	/* what HuCards leave to CD games */
 #define JIT_CACHE_SIZE 0x80000
 #else
 #define JIT_CACHE_SIZE 0x30000
 #endif
 #endif
-/* So its tables come in pieces of 2 KiB for 1 KiB of the guest, which exist only where
+/* So its tables come in pieces of 512 bytes for 256 of the guest, which exist only where
  * there is code. The oldest are used again, see free_table. */
 #if PCE_CD_MEMORY == 2
 #define JIT_SPARSE 1
+#define JIT_CHUNK_BITS 8
+#define JIT_SPARSE_SHIFT (13 - JIT_CHUNK_BITS + 2)
 #ifndef JIT_TABLES
 #define JIT_TABLES 24
 #endif
 #ifndef JIT_CHUNKS
-#define JIT_CHUNKS 71
+#define JIT_CHUNKS 160
 #endif
 /* Jumps from a block to an older one, see unlink_old */
 #ifndef JIT_LINKS
@@ -71,7 +73,7 @@
 	.macro	JIT_CHUNK pc
 #if JIT_SPARSE
 	mov	\pc, r10
-	shr	8, r10
+	shr	JIT_CHUNK_BITS - 2, r10		/* the load ignores the lowest bits */
 	add	r10, r11
 	ld.w	0[r11], r11
 #endif

@@ -184,7 +184,7 @@ jit_miss:
 	movea	lo(_jit_no_chunk), r10, r10
 	mov	r11, r12
 	sub	r10, r12
-	shr	11, r12
+	shr	JIT_CHUNK_BITS + 1, r12
 	be	1f			/* shared, translate makes one */
 #endif
 	mov	-10, r13
@@ -663,9 +663,10 @@ _rt_tam1:
 	be	3f
 	add	-1, r13
 #if JIT_SPARSE
-	shl	5, r13
-	addi	LOW_JIT_SPARSE, r13, r13
-	shl	5, r15
+	shl	JIT_SPARSE_SHIFT, r13
+	movhi	hi(_jit_sparse), r13, r13
+	movea	lo(_jit_sparse), r13, r13
+	shl	JIT_SPARSE_SHIFT, r15
 #else
 	shl	14, r13
 	movhi	hi(_jit_tables), r13, r13
