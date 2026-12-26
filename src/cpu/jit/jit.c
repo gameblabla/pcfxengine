@@ -956,7 +956,7 @@ static void bcc_to(u16 *site, int cc, u16 *to)
   *site = 0x8000 | (cc << 9) | ((u32)((to - site) * 2) & 0x1FE);
 }
 
-extern void rt_same(void), rt_card_words(void), rt_work(void), rt_work_new(void), rt_rts_work(void);
+extern void rt_same(void), rt_card_words(void), rt_work(void), rt_work_new(void), rt_rts_work(void), rt_work_st(void), rt_work_sty(void), rt_bail_work(void);
 extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt_cli(void),
   rt_tam(void), rt_push16(void), rt_rts(void), rt_php(void), rt_ld(void), rt_st(void),
   rt_stx(void), rt_jmpi(void), rt_idle(void), rt_idle_n(void), rt_idle_c(void), rt_idle_call(void),
@@ -1498,6 +1498,15 @@ static void store(const Ins *i, int reg)
     } else break;
     return;
   }
+#if WORK_CHAIN
+  if(chained) {	/* see chain */
+    mov(reg, 7);
+    if(i->mode == IX) address(i);
+    else zp_pointer(i->arg);
+    jump(JAL, i->mode == IY ? rt_work_sty : rt_work_st);
+    return;
+  }
+#endif
   if(!block_ram) {
     mov(reg, 7);
     if((i->mode == IY || i->mode == IND) && !(i->arg & 1)) {
@@ -3236,7 +3245,9 @@ static int marked(const u8 *map, int at, int len)
 
 /* Set chained: may the block after this one take it that no code in work RAM has changed since this one
  * began? That is so if each store goes to an address that is known, and where no block compares
- * code. Blocks that come later and have code there always compare it. Returns 1 if this is one. */
+ * code. Blocks that come later and have code there always compare it. Returns 1 if this is one.
+ * A store through a pointer looks where it goes, and starts a new chain if that is work RAM (_rt_work_st). The block
+ * ends after it, see hits_next. */
 static int chain(int n)
 {
   int from = block_pc & 0x1FFF, end = from + (u16)(ins[n].pc - block_pc), always = 0;
@@ -3254,6 +3265,7 @@ static int chain(int n)
     } else if(!(k == STA || k == STX || k == STY || k == STZ || k == TSB || k == TRB || (k >= ASL && k <= INC && i->mode != IMP)))
       continue;
     else if(i->mode == ZP || i->mode == ZPX || i->mode == ZPY) continue;	/* no code there, nor on the stack */
+    else if(i->mode == IY || i->mode == IND || i->mode == IX) continue;
     else if(i->mode != AB) return always;
     if(is_io(a)) continue;
     a = work_ram(a) & 0x1FFF;
@@ -3369,7 +3381,11 @@ static void emit_block(int n, int end)
 #if WORK_CODE
   if(block_work) emit_same(n);
 #endif
+#if WORK_BAIL
+  jump(JAL, block_work ? rt_bail_work : rt_bail);
+#else
   jump(JAL, rt_bail);
+#endif
   put16(block_pc);
   put16(block_cost);
   block_host = out;
@@ -3423,7 +3439,8 @@ static void emit_block(int n, int end)
       else canon_branch(i, i->kind == BBR || i->kind == BBS ? 0 : i->flags & F_ALL);
       int cc = condition(i), e = entry_of(i->target);
       u16 *to = lasts(e) ? BLOCK(e) : NULL;
-      if(chained && i->target == block_pc) to = block_host;	/* still the same code */
+      /* Still the same code? Else leave() has to tell the next block of the chain. */
+      if(chained) to = i->target == block_pc ? block_host : NULL;
       if(idle) branch_stub(cc, ST_IDLE, i->pc, i->target, 0);
       else if(calls) branch_stub(cc, ST_CALLS, i->target, 0, 0);
       else if(to && out - to < 126 && to - out < 126) {
