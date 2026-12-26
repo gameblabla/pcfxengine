@@ -169,8 +169,9 @@ $(O)src/cpu/jit/jit.o: src/cpu/jit/jit.h
 $(O)src/rom/tmprom.o: .FORCE
 $(O)src/mem.o $(O)src/io/arcade.o: src/cdmem.h .FORCE
 $(O)src/save.o: src/save.h src/low.h
-# Nothing here has to be fast.
-$(O)src/save.o $(O)src/ui/ui.o $(O)src/main.o: CFLAGS += -Os
+# Nothing here has to be fast, and the Arcade build needs the room.
+$(O)src/save.o $(O)src/ui/ui.o $(O)src/main.o $(O)src/io/disc.o $(O)src/bios/bios.o: CFLAGS += -Os
+$(O)src/mem.o: CFLAGS += -O2
 $(O)src/io/disc.o: src/io/disc.h src/cdmem.h
 $(O)src/io/cdrom.o: src/io/disc.h src/io/adpcm.h src/bios/bios.h
 $(O)src/bios/bios.o $(O)src/bios/psg.o: src/bios/bios.h src/bios/psgdata.h src/low.h .FORCE

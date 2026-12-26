@@ -64,6 +64,7 @@
 #define LOW_ENCODE	0x6B00	/* CD builds: 49 * 32 bytes, see io/adpcm.h */
 #define LOW_AC_PAGES	0x7120	/* Arcade build: 256 pointers, see io/arcade.c */
 #define LOW_OLD_LINKS	0x7520	/* JIT_LINKS pointers, up to 384, see jit.c */
+#define LOW_JIT_TWICE	0x7B20	/* CD builds: 33 words, see marked_twice in jit.c */
 
 /* What the menu set, for both programs of the disc, and after a return to the menu. The startup code clears
  * what is below. It also copies something to $7C00-$7DFF if the first halfword there is 0. */

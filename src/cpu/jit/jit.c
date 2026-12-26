@@ -61,9 +61,17 @@ static int tables_used;
 u16 *cache_pos;	/* rt.S reads it too */
 #if JIT_SPARSE
 static u32 cache_free;	/* the room for new blocks ends here, see make_room */
+/* Each block has a word before it: the place of its entry in chunks, and how many halfwords it is to the
+ * next of these words, from bit 17 on. 0 after the last one. */
+static u32 *cache_oldest;
+static u16 chunk_blocks[JIT_CHUNKS];	/* entries of blocks in each */
+#define NEXT_ROOM 4	/* halfwords, as blocks start at multiples of 8 bytes. The word is in the last two. */
+#define CACHE_START (jit_cache + JIT_PAD / 2 + NEXT_ROOM)
 static int cache_wrapped;
 extern int old_link_count;
 #else
+#define NEXT_ROOM 0
+#define CACHE_START (jit_cache + JIT_PAD / 2)
 #define cache_free ((u32)jit_cache + JIT_CACHE_SIZE)
 #define cache_wrapped 0
 #endif
@@ -102,6 +110,8 @@ u8 code_map[RAM_BANKS][0x400] __attribute__((aligned(4)));	/* rt.S loads words *
 #define MARKS 1024
 #define marks ((u32*)LOW_JIT_MARKS)
 static int marks_used;
+/* Most code has none that count, so look here first: one bit per 256 bytes of a bank, the last one is work RAM. */
+#define marked_twice ((u32*)LOW_JIT_TWICE)
 
 /* After a load or if there are many. Otherwise they outlast a flush, or the guest
  * would have to change each byte twice again, and that drops its bank. */
@@ -109,6 +119,7 @@ static void clear_marks(void)
 {
   memset32(marks, 0, MARKS * 4);
   marks_used = 0;
+  memset32(marked_twice, 0, (RAM_BANKS + 1) * 4);
 }
 
 static u32 *mark_of(int bank, int ofs)
@@ -121,7 +132,10 @@ static u32 *mark_of(int bank, int ofs)
 static void set_mark(int bank, int ofs)
 {
   u32 *mark = mark_of(bank, ofs);
-  if(*mark) *mark |= 1;
+  if(*mark) {
+    *mark |= 1;
+    marked_twice[bank == 0xF8 ? RAM_BANKS : bank - RAM_FIRST] |= 1u << (ofs >> 8);
+  }
   else if(marks_used < MARKS * 3 / 4) {
     *mark = ((bank - RAM_FIRST) << 13 | ofs) * 2 + 2;
     ++marks_used;
@@ -156,6 +170,14 @@ static void clear_icache(void)
 static void clear_icache_at(u32 host)
 {
   __asm__ volatile("ldsr %0, chcw" : : "r"((host >> 3 & 0x7F) << 20 | 6 << 8 | 3));
+}
+
+/* An entry of the tables has no block any more. */
+static inline void forgotten(s16 *e)
+{
+#if JIT_SPARSE
+  --chunk_blocks[((u32)e - (u32)chunks) / sizeof(chunks[0])];
+#endif
 }
 
 /* ---- memory map ---- */
@@ -279,7 +301,7 @@ static void jit_flush(void)
   memset32(chunk_of, 0, sizeof(chunk_of));
 #endif
   line_handlers = 0;
-  cache_pos = jit_cache + JIT_PAD / 2;
+  cache_pos = CACHE_START;
 #if JIT_SPARSE
   cache_free = (u32)jit_cache + JIT_CACHE_SIZE;
   cache_wrapped = 0;
@@ -319,6 +341,13 @@ void jit_poll(void)
 {
   static int last;
   static int seen;
+#if JIT_SPARSE
+  /* The ring drops what is stale on its own. Sapphire reads from the disc often, and goes on with much of the same code. */
+  if(jit_loaded) {
+    jit_loaded = 0;
+    if(marks_used > MARKS / 2) clear_marks();
+  }
+#else
   /* A full cache starts over, and everything has to be translated once more. Do it
    * after a load, when much of it is stale and the picture stands still anyway, so that
    * it does not happen later in the game. */
@@ -331,6 +360,7 @@ void jit_poll(void)
       jit_flush();
     }
   }
+#endif
 #if PCE_CD_MEMORY == 2
   static int port_polls;
   int more = PORTS;
@@ -2287,13 +2317,38 @@ static int emit(const Ins *i, int n)
 /* ---- blocks ---- */
 
 /* Does the guest keep changing this byte of the page being translated? */
-static int patched(int ofs)
-{
 #if PCE_CD_MEMORY
-  if(block_ram || block_work) return *mark_of(block_bank, ofs) & 1;
-#endif
-  return 0;
+static u32 block_marks;	/* its part of marked_twice */
+static int __attribute__((noinline)) is_patched(int ofs) { return *mark_of(block_bank, ofs) & 1; }
+static inline int patched(int ofs) { return block_marks >> (ofs >> 8 & 31) & 1 && is_patched(ofs); }
+/* In one of so many bytes? */
+static inline int may_be_patched(int ofs, int len)
+{
+  return (block_marks >> (ofs >> 8 & 31) | block_marks >> ((ofs + len - 1) >> 8 & 31)) & 1;
 }
+
+/* A store to one of these bytes of a bank in RAM has to be noticed. No more than 256 */
+static void cover(int from, int to)
+{
+  u8 *map = code_map[block_bank - RAM_FIRST];
+  if(may_be_patched(from, to - from)) {
+    for(int i = from; i < to; ++i) if(!patched(i)) map[i >> 3] |= 1 << (i & 7);
+    return;
+  }
+  int first = from >> 3, last = to >> 3, start = 0xFF << (from & 7), end = ~(0xFF << (to & 7));
+  if(first == last) {
+    map[first] |= start & end;
+    return;
+  }
+  map[first] |= start;
+  while(++first < last) map[first] = 0xFF;
+  if(end) map[last] |= end;	/* not behind the bank */
+}
+#else
+#define block_marks 0
+static int patched(int ofs) { return 0; }
+static int may_be_patched(int ofs, int len) { return 0; }
+#endif
 
 /* Handle an instruction with bytes that change. Returns 0 if it cannot be
  * translated. */
@@ -2500,7 +2555,6 @@ static int decode(u16 pc, int *end)
 {
   Ins *i = ins, *const stop = ins + MAXINS;
   const u8 *const code = block_code;
-  const int in_ram = block_ram || block_work;
   int cyc = 0, ofs = pc & 0x1FFF;
   Ins *call = NULL, *plain = NULL;	/* the call being inlined, one that cannot be */
   *end = END_FALL;
@@ -2536,7 +2590,7 @@ static int decode(u16 pc, int *end)
     }
     /* A branch to the next instruction takes longer when taken and skips
      * nothing to make up for it: the block would not have paid for it. */
-    if((in_ram && !live_operand(i, ofs, len)) || ((cls & OP_CHECK) && !translatable(i))
+    if((may_be_patched(ofs, len) && !live_operand(i, ofs, len)) || ((cls & OP_CHECK) && !translatable(i))
        || ((cls & OP_ENDS) && is_branch(i->kind) && !b[len - 1])) {
       if(call) {
 undo:   /* Not this subroutine, then. Start over at the call. */
@@ -2981,7 +3035,10 @@ void jit_changed(u16 pc, u16 *head)
   int n = JIDX[0xF8 * 8 + 1], few = 0;
   if(n) {
     s16 *e = entry_at(TABLE_BASE(n - 1, 1), pc);
-    if(*e > 0 && BLOCK(*e) == head) *e = 0;
+    if(*e > 0 && BLOCK(*e) == head) {
+      *e = 0;
+      forgotten(e);
+    }
   }
   for(int mark = 0; mark < 2; ++mark) {
     const u32 *d = (u32*)head + 2;
@@ -3248,6 +3305,7 @@ static int drop_blocks(int bank, int ofs)
       if(at <= ofs) continue;	/* it ends before */
       *entry = 0;
       if(e <= 0) continue;
+      forgotten(entry);
       u16 *keep = out;
       out = BLOCK(e);
       clear_icache_at((u32)out);
@@ -3328,6 +3386,7 @@ static void new_chunk(int t, u16 pc)
     for(int i = 0; i < JIT_CHUNKS; ++i) if(!chunk_of[i]) {
       memset32(chunks[i], 0, sizeof(chunks[i]));
       chunk_of[i] = t + 1;
+      chunk_blocks[i] = 0;
       SPARSE[t][pc >> 10 & 7] = (u32)chunks[i] - (pc >> 10) * CHUNK * 2;
       chunks[i][pc % CHUNK] = -10;
       return;
@@ -3341,7 +3400,7 @@ static void new_chunk(int t, u16 pc)
 /* Jumps to blocks that are dropped before the one with the jump. _rt_exit writes them down, and
  * does not make any if there is no room. */
 #define old_links ((u32*)LOW_OLD_LINKS)	/* also in rt.S */
-_Static_assert(LOW_OLD_LINKS + JIT_LINKS * 4 <= LOW_KEEP, "no room for old_links");
+_Static_assert(LOW_OLD_LINKS + JIT_LINKS * 4 <= LOW_JIT_TWICE, "no room for old_links");
 int old_link_count;
 
 /* The blocks between two host addresses are dropped: undo the jumps there. */
@@ -3369,24 +3428,26 @@ static void unlink_old(u32 from, u32 to)
 static void make_room(void)
 {
   if((u32)cache_pos > (u32)jit_cache + JIT_CACHE_SIZE - 0x1000) {
-    cache_pos = jit_cache + JIT_PAD / 2;
+    if((u32)cache_pos <= (u32)jit_cache + JIT_CACHE_SIZE) *(u32*)(cache_pos - 2) = 0;
+    cache_pos = CACHE_START;
+    cache_oldest = (u32*)(cache_pos - 2);
     cache_free = (u32)jit_cache;
     cache_wrapped = 1;
   }
-  int first = (cache_free - (u32)jit_cache) >> JIT_SHIFT;
+  const u32 first = cache_free;
   while((u32)cache_pos > cache_free - 0x1000) cache_free += 1 << JIT_PART;
   if(cache_free > (u32)jit_cache + JIT_CACHE_SIZE) cache_free = (u32)jit_cache + JIT_CACHE_SIZE;
-  const u32 count = ((cache_free - (u32)jit_cache) >> JIT_SHIFT) - first;
-  unlink_old((u32)BLOCK(first), cache_free);
-  for(int i = 0; i < JIT_CHUNKS; ++i) if(chunk_of[i]) {
-    int used = 0;
-    for(s16 *e = chunks[i]; e < chunks[i] + CHUNK; e += 2) if(*(u32*)e) {	/* few are */
-      for(int k = 0; k < 2; ++k) if(e[k] > 0) {
-        if((u32)(e[k] - first) < count) e[k] = 0;
-        else used = 1;
-      }
-    }
-    if(used) continue;
+  unlink_old(first, cache_free);
+  /* Going through all tables instead took longer than a frame. */
+  for(u32 next; (u32)cache_oldest < cache_free && (next = *cache_oldest); cache_oldest = (u32*)((u32)cache_oldest + (next >> 17) * 2)) {
+    s16 *e = &chunks[0][next & 0x1FFFF];
+    u32 at = *e > 0 ? (u32)BLOCK(*e) - (u32)cache_oldest : 0;
+    if(at != 4 && at != 12) continue;	/* it was dropped before */
+    if((u32)cache_oldest + at >= cache_free) break;	/* only this word is in this part */
+    *e = 0;
+    forgotten(e);
+  }
+  for(int i = 0; i < JIT_CHUNKS; ++i) if(chunk_of[i] && !chunk_blocks[i]) {
     int t = chunk_of[i] - 1;
     for(int k = (table_key[t] & 7) * 8, end = k + 8; k < end; ++k)
       if(SPARSE[t][k & 7] == (u32)chunks[i] - k * CHUNK * 2) SPARSE[t][k & 7] = (u32)jit_no_chunk - k * CHUNK * 2;
@@ -3470,6 +3531,7 @@ static u32 translate(u16 pc, u32 tab)
   block_ram = IS_RAM(bank);
 #if PCE_CD_MEMORY
   ram_exists = IS_RAM(RAM_FIRST);
+  block_marks = block_ram ? marked_twice[bank - RAM_FIRST] : block_work ? marked_twice[RAM_BANKS] : 0;
 #endif
 #if PCE_CD_MEMORY == 2
   block_assumes = 0;
@@ -3497,6 +3559,9 @@ static u32 translate(u16 pc, u32 tab)
     u32 from = (u32)place(cache_pos, entry), size = (u32)out - from;
     u32 at = clear_of_hot(from, size);
     if(at != from && at + size < cache_free) {
+#if JIT_SPARSE
+      *(u32*)(cache_pos - 2) = (u32)(e - &chunks[0][0]) | (at - (u32)cache_pos) / 2 << 17;	/* to the real one */
+#endif
       cache_pos = (u16*)at;
       out = place(cache_pos, entry);
       start = at;
@@ -3507,7 +3572,14 @@ static u32 translate(u16 pc, u32 tab)
       emit_block(n, end);
     }
   }
-  cache_pos = (u16*)(((u32)out + 7) & ~7);
+#if JIT_SPARSE
+  u32 *head = (u32*)(cache_pos - 2);
+#endif
+  cache_pos = (u16*)(((u32)(out + NEXT_ROOM / 2) + 7) & ~7);
+#if JIT_SPARSE
+  *head = (u32)(e - &chunks[0][0]) | ((u32)(cache_pos - 2) - (u32)head) / 2 << 17;
+  ++chunk_blocks[(u32)(e - &chunks[0][0]) / CHUNK];
+#endif
   if(end == END_INTERP) mark_next(ins[n].pc);
 #if PCE_CD_MEMORY == 2
   assumes[JIDX[bank * 8 + page] - 1] |= block_assumes;
@@ -3518,12 +3590,10 @@ static u32 translate(u16 pc, u32 tab)
     /* Include the instruction the block stopped at. */
     int from = pc & 0x1FFF, to = (ins[n].pc & 0x1FFF) + 1;
     if(to < from) to = 0x2000;
-    for(int i = from; i < to && i < 0x2000; ++i)
-      if(!patched(i)) code_map[bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
+    cover(from, to);
     for(const Ins *c = ins; c < ins + n; ++c) if(c->kind == CALL) {
       depends_far(bank, c->target & 0x1FFF, c[c->imm].pc & 0x1FFF);
-      for(int i = c->target & 0x1FFF, to = c[c->imm].pc & 0x1FFF; i <= to; ++i)
-        if(!patched(i)) code_map[bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
+      cover(c->target & 0x1FFF, (c[c->imm].pc & 0x1FFF) + 1);
     }
     if(!bank_protected[bank]) {
       bank_protected[bank] = 1;
