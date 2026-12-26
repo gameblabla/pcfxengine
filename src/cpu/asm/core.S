@@ -31,6 +31,16 @@ _cpucore_init:
 	ld.w	0[sp], lp
 	add	4, sp
 #endif
+	movhi	hi(_cpu_tbl_base), r0, r11
+	movea	lo(_cpu_tbl_base), r11, r11
+	movea	1024, r0, r12
+1:	add	-4, r12
+	mov	r11, r13
+	add	r12, r13
+	ld.w	0[r13], r10
+	st.w	r10, LOW_OPS[r12]
+	cmp	0, r12
+	bne	1b
 	mov	1, r10
 	st.b	r10, LOW_CPU+CPU_FRAME_READY[r0]
 	st.w	r0, LOW_CPU+CPU_FRAMES[r0]
@@ -88,6 +98,8 @@ opcode_end:
 	andi	~PFLG_T, ERG_P, ERG_P
 opcode_end_skip_T:
 	cmp	0, ERG_LEFT
+	mov	ERG_PC, r6
+	mov	ERG_PC, r12
 	ble	cpu_event
 #if REG_BOUNDS_CHECKING
 	movea	0xFF00, r0, r10
@@ -125,51 +137,37 @@ opcode_end_skip_T:
 	jal	_regbounds_failed
 1:
 #endif
-/* Is there translated code? If not, r6 already has the page for the fetch, which follows. Loads
- * take some clocks, so the instructions after them do something else first. */
-#if JIT
-	mov	ERG_PC, r6
+/* Conditional branches wait until 2 clocks after the instruction that sets the flags, and loads until 3 clocks after the
+ * one that computes their address (4 after a load). So there is something else in between, mostly loads and moves,
+ * which leave the flags alone. */
 	shr	11, r6			/* loads ignore the low address bits */
-	ld.w	LOW_JTAB[r6], r11
-	mov	ERG_PC, r12
+	andi	0x1FFF, ERG_PC, r8
+#if JIT
+/* Is there translated code? */
 	shl	1, r12
+	ld.w	LOW_JTAB[r6], r11
 	cmp	2, r11
+	ld.w	LOW_MPRMAP[r6], r6
 	bnh	fetch_page
 	JIT_CHUNK ERG_PC
 	add	r12, r11
-	ld.h	0[r11], r13
-	ld.w	LOW_MPRMAP[r6], r6
-	andi	0x1FFF, ERG_PC, r8
-	cmp	0, r13
-	bgt	opcode_end_jit
-	cmp	-8, r13
-	bne	fetch_mapped
-	jr	jit_make
-opcode_end_jit:
-	jr	jit_enter
-#endif
-
-/* Inline the normal mapped fetch. Keep I/O fetches on the bus path. */
-cpu_fetch:
-	mov	ERG_PC, r6
-	shr	11, r6
-fetch_page:
-	ld.w	LOW_MPRMAP[r6], r6
-	andi	0x1FFF, ERG_PC, r8
-fetch_mapped:
-	cmp	0, r6
-	be	fetch_io
 	add	r8, r6
-	/* r6 is the operand cursor. Force bus fetches when even the
-	 * longest instruction (7 bytes) could reach the next MPR or wrap PC. */
-	ld.b	0[r6], r10
-	addi	-8185, r8, r8
+	addi	-8185, r8, r0
+	ld.h	0[r11], r13
 	bge	fetch_edge
+	cmp	0, r13
+	ld.b	0[r6], r10
+	bne	fetch_entry
+#else
+	ld.w	LOW_MPRMAP[r6], r6
+	br	fetch_page
+#endif
+/* r6 is the operand cursor, and all of the instruction is there. */
+fetch_go:
 	andi	0xFF, r10, r10
 	shl	2, r10
-	movhi	hi(_cpu_tbl_base), r10, r10
-	ld.w	lo(_cpu_tbl_base)[r10], lp
-	add	1, ERG_PC		/* cannot wrap here */
+	add	1, ERG_PC
+	ld.w	LOW_OPS[r10], lp
 dispatch_handler:
 	mov	lp, r11
 	sar	24, r11
@@ -178,6 +176,73 @@ dispatch_handler:
 	shl	ERG_SHIFT, r11
 	add	r11, ERG_LEFT
 	jmp	[lp]
+
+cpu_fetch:
+	mov	ERG_PC, r6
+	shr	11, r6
+	andi	0x1FFF, ERG_PC, r8
+	ld.w	LOW_MPRMAP[r6], r6
+fetch_page:
+	cmp	0, r6
+	be	fetch_slow		/* I/O */
+	add	r8, r6
+	/* Could the longest instruction (7 bytes) reach the next bank? */
+	addi	-8185, r8, r0
+	ld.b	0[r6], r10
+	blt	fetch_go
+	br	fetch_slow
+#if JIT
+fetch_edge:
+	cmp	0, r13
+	be	fetch_slow
+	ld.b	0[r6], r10
+	bgt	opcode_end_jit
+	cmp	-8, r13
+	bne	fetch_slow
+	jr	jit_make
+fetch_entry:			/* a block, or notes about one */
+	bgt	opcode_end_jit
+	cmp	-8, r13
+	bne	fetch_go
+	jr	jit_make
+opcode_end_jit:
+	jr	jit_enter
+#endif
+
+/* The instruction is in I/O or at the end of a bank. Collect it in a buffer, with zeros after it for index_end, so
+ * that the handlers can take their operands from r6 without a look. If it goes past $FFFF, the PC
+ * is negative until it gets there. */
+fetch_slow:
+	movea	LOW_FETCH, r0, ERG_ADR
+	st.w	r0, 0[ERG_ADR]
+	st.w	r0, 4[ERG_ADR]
+	st.w	r0, 8[ERG_ADR]
+	mov	ERG_PC, r6
+	jal	_mem_fetch8
+	st.b	r10, 0[ERG_ADR]
+	andi	0xFF, r10, r10
+	movhi	hi(op_length), r10, r10
+	ld.b	lo(op_length)[r10], ERG_PARAM
+	add	ERG_PC, ERG_PARAM		/* PC of the next one */
+	mov	ERG_PC, r6
+1:	add	1, r6
+	cmp	r6, ERG_PARAM
+	be	2f
+	add	1, ERG_ADR
+	add	-4, sp
+	st.w	r6, 0[sp]
+	andi	0xFFFF, r6, r6
+	jal	_mem_fetch8
+	st.b	r10, 0[ERG_ADR]
+	ld.w	0[sp], r6
+	add	4, sp
+	br	1b
+2:	shr	16, ERG_PARAM
+	be	3f
+	movhi	0xFFFF, ERG_PC, ERG_PC
+3:	movea	LOW_FETCH, r0, r6
+	ld.b	0[r6], r10
+	jr	fetch_go
 
 /* r11 = negative cost in instruction cycles. Only the countdown
  * register changes, so operand cursors and temporaries survive. */
@@ -681,19 +746,6 @@ jump_end:
 #endif
 	jr	opcode_end_skip_T
 
-fetch_io:
-	mov	ERG_PC, r6
-	jal	_mem_r8
-fetch_edge:
-	mov	0, r6
-	andi	0xFF, r10, r10
-	shl	2, r10
-	movhi	hi(_cpu_tbl_base), r10, r10
-	ld.w	lo(_cpu_tbl_base)[r10], lp
-	add	1, ERG_PC
-	andi	0xFFFF, ERG_PC, ERG_PC
-	jr	dispatch_handler
-
 _cpu_run_once:
 	addi	-4, sp, sp
 	st.w	lp, 0[sp]
@@ -706,27 +758,24 @@ _cpu_run_once:
 	addi	4, sp, sp
 	jmp	[lp]
 
-/* Index updates leave the mapped opcode cursor intact. Handle a
- * following BNE/BEQ without another dispatch, but only when no event
- * is due before it. r6 != 0 guarantees both bytes are
- * in this bank. Read them live (including code executing from RAM). */
+/* Index updates leave the opcode cursor in r6 intact. Handle a following BNE/BEQ without another dispatch, but
+ * only when no event is due before it. Read it live (including code executing from RAM). */
 index_end:
 	cmp	0, ERG_LEFT
-	ble	1f
-	cmp	0, r6
-	be	1f
 	ld.b	1[r6], r10
+	ble	1f
 	andi	0xDF, r10, r11
 	xori	0xD0, r11, r0
+	ld.b	2[r6], r7
 	bne	1f
 	/* Bit 5 selects branch on Z set. */
 	shr	4, r10
 	xor	ERG_P, r10
 	addi	2, ERG_PC, ERG_PC
-	mov	-2, r11
 	andi	PFLG_Z, r10, r0
+	mov	-2, r11
+	mov	r7, r10
 	bne	2f
-	ld.b	2[r6], r10
 	mov	-4, r11
 	add	r10, ERG_PC
 	andi	0xFFFF, ERG_PC, ERG_PC
@@ -734,41 +783,85 @@ index_end:
 	add	r11, ERG_LEFT
 1:	jr	opcode_end
 
-/* Slow operands can wrap at $ffff or touch I/O. Leave r6 zero so
- * subsequent operands (TST and block transfers) stay on this path. */
-fetch_operand:
-	mov	lp, ERG_PARAM
-	mov	ERG_PC, r6
-	add	1, ERG_PC
-	andi	0xFFFF, ERG_PC, ERG_PC
-	jal	_mem_fetch8
-	mov	0, r6
-	jmp	[ERG_PARAM]
-
-_cpu_push_int:
-	addi	-4, sp, sp
+/* Zero page and stack. Nearly always, page 1 is work RAM, and then the guest address is also the host address.
+ * zp_r8 and zp_w8 are mem_r8 and mem_w8 for that page. They keep r6 then. */
+zp_r8:
+	ld.w	LOW_MPRMAP+4[r0], r10
+	addi	-LOW_CPURAM, r10, r0
+	ld.b	0[r6], r10
+	bne	1f
+	jmp	[lp]
+1:	jr	_mem_r8
+zp_w8:
+	ld.w	LOW_MPRWRITE+4[r0], r10
+	addi	-LOW_CPURAM, r10, r0
+	bne	1f			/* the stall is no worse than another store */
+	st.b	r7, 0[r6]
+	jmp	[lp]
+1:	jr	_mem_w8
+/* Pointer at r10 in the zero page -> ERG_ADR */
+zp_pointer:
+	andi	0xFF, r10, r6
+	ld.w	LOW_MPRMAP+4[r0], r11
+	addi	1, r10, r10
+	andi	0xFF, r10, r10
+	addi	-LOW_CPURAM, r11, r0
+	ld.b	LOW_CPURAM[r6], ERG_ADR
+	ld.b	LOW_CPURAM[r10], r11
+	bne	1f
+	andi	0xFF, ERG_ADR, ERG_ADR
+	shl	8, r11
+	or	r11, ERG_ADR
+	andi	0xFFFF, ERG_ADR, ERG_ADR
+	jmp	[lp]
+1:	add	-8, sp
 	st.w	lp, 0[sp]
-	mov	r6, r7
-	mov	ERG_S, r6
-	jal	_mem_w8
-	add	-1, ERG_S
-	st.b	ERG_S, 0x08[ERG_CPU]
-	ld.h	0x08[ERG_CPU], ERG_S
+	ori	ZP_BASE, r10, r10
+	st.w	r10, 4[sp]
+	ori	ZP_BASE, r6, r6
+	jal	_mem_r8
+	andi	0xFF, r10, ERG_ADR
+	ld.w	4[sp], r6
+	jal	_mem_r8
+	shl	8, r10
+	or	r10, ERG_ADR
+	andi	0xFFFF, ERG_ADR, ERG_ADR
 	ld.w	0[sp], lp
-	addi	4, sp, sp
+	add	8, sp
 	jmp	[lp]
 
-_cpu_pop_int:
-	addi	-4, sp, sp
-	st.w	lp, 0[sp]
-	add	1, ERG_S
-	st.b	ERG_S, 0x08[ERG_CPU]
-	ld.h	0x08[ERG_CPU], ERG_S
+_cpu_push_int:
+	ld.w	LOW_MPRWRITE+4[r0], r10
+	mov	r6, r7
+	addi	-LOW_CPURAM, r10, r0
 	mov	ERG_S, r6
+	bne	1f
+	st.b	r7, 0[ERG_S]
+	add	-1, ERG_S
+	ori	0x100, ERG_S, ERG_S	/* $20FF wraps to $21FF */
+	jmp	[lp]
+1:	add	-1, ERG_S
+	ori	0x100, ERG_S, ERG_S
+	jr	_mem_w8
+
+/* Zero-extended */
+_cpu_pop_int:
+	add	1, ERG_S
+	andi	0x21FF, ERG_S, ERG_S
+	ori	0x100, ERG_S, ERG_S	/* $2200 wraps to $2100 */
+	ld.w	LOW_MPRMAP+4[r0], r11
+	mov	ERG_S, r6
+	addi	-LOW_CPURAM, r11, r0
+	ld.b	0[ERG_S], r10
+	bne	1f
+	andi	0xFF, r10, r10
+	jmp	[lp]
+1:	add	-4, sp
+	st.w	lp, 0[sp]
 	jal	_mem_r8
 	andi	0xFF, r10, r10
 	ld.w	0[sp], lp
-	addi	4, sp, sp
+	add	4, sp
 	jmp	[lp]
 
 _cpu_irq_int:

@@ -41,27 +41,28 @@ _mem_r8_raw:
 #if MEM_ARG_MASKING
 	andi	0xFFFF, r6, r6
 #endif
-	andi	0x1FFF, r6, r10
+/* The order fills the stalls: a branch waits for flags for 2 clocks, a load for its address for 3. */
+	mov	r6, r10
 #if PCE_CD_MEMORY == 2
 	mov	r6, r1
 #endif
 	shr	11, r6
 	/* r6 is automatically aligned by the CPU */
 	/* r6 is the segment offset, r10 is the address */
-	movhi	hi(_g_mprmap), r6, r6
-	ld.w	lo(_g_mprmap)[r6], r6
-	cmp	0, r6 /* If pointer is NULL, it's I/O */
+	andi	0x1FFF, r10, r10
+	ld.w	LOW_MPRMAP[r6], r6
+	add	r10, r6
+	cmp	r10, r6 /* If pointer is NULL, it's I/O */
+	ld.b	0[r6], r6	/* harmless then */
 #if PCE_CD_MEMORY == 2
 	be	mem_r8_null
 #else
 	be	_mem_r8_io
 #endif
-
-	add	r10, r6
-	ld.b	0[r6], r10
 #if MEM_RET_MASKING
-	andi	0xFF, r10, r10
+	andi	0xFF, r6, r6
 #endif
+	mov	r6, r10
 	jmp	[lp]
 
 /* u8 mem_r8_hw(u32 adr); */
@@ -174,8 +175,7 @@ _mem_w8:
 	shr	11, r6
 	/* r6 is automatically aligned by the CPU */
 	/* r6 is the segment offset, r10 is the address */
-	movhi	hi(_g_mpr_write), r6, r6
-	ld.w	lo(_g_mpr_write)[r6], r6
+	ld.w	LOW_MPRWRITE[r6], r6
 	cmp	0, r6 /* If pointer is NULL, it's I/O */
 #if JIT
 	be	_mem_w8_null
