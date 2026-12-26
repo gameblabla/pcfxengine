@@ -26,4 +26,21 @@
 	GUEST	_bios_w8, _mem_w8_hw
 	GUEST	_bios_store, _mem_w8
 	GUEST	_bios_setmpr, _mem_setmpr
+
+/* A register of the VDC at once instead of four calls of bios_w8, which would also record a
+ * half new scroll position in vdcline.c. */
+	.global	_bios_vdc_w
+_bios_vdc_w:
+	add	-8, sp
+	st.w	lp, 0[sp]
+	st.w	r20, 4[sp]
+	ld.w	LOW_BIOS_LEFT[r0], r20
+	st.b	r6, LOW_VDC+1[r0]	/* first, for the 7up handler */
+	out.h	r6, 0x400[r0]
+	jal	_vdc_w_pair
+	st.w	r20, LOW_BIOS_LEFT[r0]
+	ld.w	4[sp], r20
+	ld.w	0[sp], lp
+	add	8, sp
+	jmp	[lp]
 #endif

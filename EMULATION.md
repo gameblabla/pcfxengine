@@ -82,6 +82,20 @@ Random fights of 1500 frames in Valis have about 0.05 broken frames each. The re
 code behind jump tables, which `jit_ahead` does not see. This depends on the code layout, so compare several (`.space` in the text section) and many fights. Making late frames
 wait for the next VBlank, or not interrupting the guest early in its frame, did not help.
 
+## Sprites
+
+The VDC copies its table of sprites from VRAM at the VBlank, if the guest wrote to DVSSR or, with bit 4 of DCR, every time. The
+7up did the same at the VBlank of the display. A guest that is behind may be just rewriting the table then, so
+sprites dropped out for a frame, mostly in the busiest scenes. Ginga Fukei Densetsu Sapphire has bit 4 set and was in the middle of the table in 4% of
+the fields of its demo. Now the 7up only copies when `show_sprites` in `vdcline.c` says so, which is when the guest gets to its
+own VBlank and the table is complete:
+
+- If the guest is on time, it waits for the display, and the 7up copies from the guest's address.
+- If it is late, it goes on at once. So `copy_sprites` puts a copy at $FE00 or $FF00, above the 32K words of a PC Engine,
+  for the 7up to take at the next VBlank.
+
+The patterns of sprites have no such protection. `tests/sprites.py` checks this.
+
 ## Border color
 
 The PC Engine shows color 0 behind the picture and color 256 around it.
@@ -187,7 +201,9 @@ read, seek or play audio wait in traps that go on after each event, so interrupt
   data. Each sector of KRAM gets a mark that has to be gone. Three attempts, then the guest gets the error.
 - 8 sectors per poll go on to RAM. Once KRAM is empty, the drive goes on with the rest of the request while
   the guest takes these.
-- The table of contents, sub-Q and other commands with a reply still hold up the guest, for 10 to 20 fields.
+- The place in the audio, which `cd_poll` asks for (sub-Q) to tell the guest of the end, comes the same way (`disc_query`): each poll
+  takes the bytes that are there. Waiting for it took a tenth of a field each time.
+- The table of contents, a sub-Q that the guest asks for and other commands with a reply still hold up the guest, for 10 to 20 fields.
 - `-DCD_BLOCKING=1`, the default with `DET=1`, waits as before.
 
 Fields without progress of the guest in the first 5000 of each game, up to the first stage, with the longest stretch:
@@ -256,7 +272,8 @@ During playback the V810 decodes high-nibble-first MSM5205 samples,
 interpolates to a supported SoundBox rate and encodes low-nibble-first
 KING words. Playback starts after the first slice, which lasts two frames, and the rest follows
 in slices while it plays. Converting a block of 1 KiB first took up to 0.8 frames, which delayed
-the sample and the game. All 16 divisors retain their relative speeds. The PC-FX
+the sample and the game. What was converted stays in KRAM for the next time the same sound plays (`struct sound` in `cdrom.c`), until the guest
+writes to that part of ADPCM RAM or there is no more room. Before, Sapphire spent up to a sixth of its time converting the same few sounds. All 16 divisors retain their relative speeds. The PC-FX
 base clock is about 2% slower and re-encoding is lossy. Channel 0 uses
 KRAM words 0x20000–0x3FFFF, separate from the SCSI scratch area.
 KING reports block boundaries and stops at the last uploaded word if
@@ -497,7 +514,8 @@ the reasoning behind the design. What was built differs in a few points:
   Transfers of up to 4 bytes within work RAM and TIA of 2 bytes to the VDC are
   translated.
 - An operand in CD RAM that the guest has changed twice is read when the block
-  runs. Otherwise each change would drop the translations of the bank.
+  runs (`live_operand`): a value, the address of a load or store, or where a JMP goes. Otherwise each change would drop
+  the translations of the bank. The interpreter still does the rest, like read-modify-write and JSR.
 - A bank of CD RAM with translated code is write protected. A store that
   hits translated bytes drops all code of that bank. `LOW_JCODE` has the map of
   translated bytes for each page, so other stores to the bank are quick.
@@ -567,6 +585,7 @@ instruction there also looks for translated code.
 | `tests/lockstep.py` | Both cores compute the same registers, RAM and VDC state on every card in `tests/roms` |
 | `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves and cross banks. Odd seeds use the memory layout of NES ports. Try `--defs=-DJIT_FLUSH_EVERY=37`, and `--memory 2 --defs=-DJIT_TABLES=5` for the Arcade build |
 | `tests/raster.py` | A split screen stays in place on both cores while the guest is busy, a picture that scrolls every line on its own is right, and interrupts do not change pad reads |
+| `tests/sprites.py` | No sprites drop out when the guest is too slow for the display |
 | `tests/border.py` | The border and the area behind a small picture have their own colors |
 | `tests/palette.py` | Block transfers of colors give the same palette as a model |
 | `tests/waitloop.py` | Skipping wait loops with subroutine calls leaves the same state as running them |

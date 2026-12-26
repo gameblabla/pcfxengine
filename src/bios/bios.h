@@ -19,6 +19,7 @@ void bios_trap(void);
  * handlers expect it. C code must not call the ones in mem.h for I/O. */
 u32 bios_r8(u32 physical);
 void bios_w8(u32 physical, u32 data);
+void bios_vdc_w(u32 reg, u32 value);	/* leaves the register selected */
 void bios_store(u32 adr, u32 data);
 void bios_setmpr(u32 page, u32 bank);
 

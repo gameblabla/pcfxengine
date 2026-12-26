@@ -260,8 +260,8 @@ static void vdc_select(u8 reg)
 
 static void vdc_reg(u8 reg, u32 v)
 {
-  vdc_select(reg);
-  vdc_word(v);
+  Z(VDC_SELECT) = reg;
+  bios_vdc_w(reg, v);
 }
 
 /* n words to VRAM, the step being that of the guest */
@@ -397,8 +397,6 @@ static void sprite_put(void)
  * read as the first. */
 static int read_pads(void)
 {
-  io_w(0x1000, 1);
-  io_w(0x1000, 3);
   io_w(0x1000, 1);
   u8 pad = io_r(0x1000) << 4;
   io_w(0x1000, 0);
@@ -1337,15 +1335,12 @@ static void irq1(int stage)
     Z(VDC_STATUS) = io_r(0);
     if (!(Z(VDC_STATUS) & 0x20))
       goto raster;
-    io_w(0, 5);
-    vdc_word(Z(CR_LOW) | Z(CR_HIGH) << 8);
+    bios_vdc_w(5, Z(CR_LOW) | Z(CR_HIGH) << 8);
     ++R(FRAMES);
     if (Z(IRQ_HOOKS) & 0x20)
       goto vsync;
-    io_w(0, 7);
-    vdc_word(W(BXR));
-    io_w(0, 8);
-    vdc_word(W(BYR));
+    bios_vdc_w(7, W(BXR));
+    bios_vdc_w(8, W(BYR));
     color_command();
     ++R(RANDOM);
     if (Z(PSG_MODE) == 1)
@@ -1363,10 +1358,8 @@ static void irq1(int stage)
   raster:
     if (Z(VDC_STATUS) & 4) {
       if (!(Z(IRQ_HOOKS) & 0x80)) {
-        io_w(0, 7);
-        vdc_word(W(BXR_RCR));
-        io_w(0, 8);
-        vdc_word(W(BYR_RCR));
+        bios_vdc_w(7, W(BXR_RCR));
+        bios_vdc_w(8, W(BYR_RCR));
         charge(60);
       }
       if (Z(IRQ_HOOKS) & 0x40)
@@ -1999,6 +1992,7 @@ static void math(int n)
  * the bytes from the name on zero, 12 bytes of name and the data. A length of 0
  * ends the list. The card's loops for this are copied, down to their quirks. */
 
+/* All that writes there opens it first or is in backup(). */
 #define BRAM(a) g_backup[(a) & 0x1FFF]
 static u16 bram_word(u16 at) { return BRAM(at) | BRAM(at + 1) << 8; }
 static void bram_set(u16 at, u16 v)
@@ -2072,6 +2066,7 @@ static u16 bm_sum(u16 at)
 
 static void backup(int n)
 {
+  g_backup_touched = 1;
   if (n == BM_FORMAT) {
     static const char key[11] = "!BM FORMAT!";
     for (int i = 10; i >= 0; --i) {

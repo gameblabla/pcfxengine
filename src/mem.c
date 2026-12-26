@@ -25,11 +25,13 @@ u8 g_io_buf;
  * closes it again, including any MPR already pointing at bank F7. */
 u8 g_backup[8192] __attribute__((aligned(4))) =
   {'H','U','B','M',0,0x88,0x10,0x80};
+u8 g_backup_touched;
 static u8 unmapped[8192] __attribute__((aligned(4)));
 
 void mem_backup_enable(int enabled)
 {
   u8 *ptr = enabled ? g_backup : unmapped;
+  g_backup_touched |= enabled;
   if(g_hwmap[0xf7] == ptr) return;
   g_hwmap[0xf7] = ptr;
   g_hw_write[0xf7] = enabled ? g_backup : g_rom_sink;

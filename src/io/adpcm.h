@@ -61,11 +61,12 @@ static inline int encode(struct converter *c, int target, int rate)
 #ifdef __v810__
 /* In the first 4 KiB of the RAM, which nothing else uses. The Arcade build is short of it. */
 #define FREE_LOW __attribute__((section(".zbss")))
+#define encode_table ((u32*)LOW_ENCODE)
 #else
 #define FREE_LOW
+static u32 encode_table[49 * 8];
 #endif
 static FREE_LOW u32 decode_table[49 * 16];
-static u32 encode_table[49 * 8];
 static int tables_built;
 
 static void build_tables(void)

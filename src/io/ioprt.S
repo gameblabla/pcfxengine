@@ -56,8 +56,7 @@ _ioprt_io_r:
 #if DET || PAD_SCRIPT
 	jal	_pad_script
 #else
-	mov	IOPRT_PAD, r6
-	jal	_contrlr_pad_read
+	jal	_pad_now
 #endif
 	not	r10, r12
 	mov	1, r10

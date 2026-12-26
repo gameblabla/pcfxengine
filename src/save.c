@@ -60,6 +60,7 @@ void save_load(void)
   u32 got = 0;
   /* If there is no file, what the last game left stays, to be written there. */
   last = 0;
+  g_backup_touched = 1;
   saved = g_backup[16] | g_backup[17] ? 0 : sum();
   if (place && start()) {
     u8 *room = cd_borrow() + 8192;
@@ -84,15 +85,22 @@ static void store(u32 now)
   irq_restore(irq);
 }
 
-/* Once the backup RAM is different and has stayed as it is for half a second */
+/* Once the backup RAM is different and has stayed as it is for half a second. The sum takes 5000 cycles, so there is none
+ * until something could write there. */
 void save_poll(void)
 {
   static u8 polls;
-  if (!LOW8(LOW_SAVE_TO) || ++polls & 63)
+  if (!g_backup_touched || !LOW8(LOW_SAVE_TO) || ++polls & 63)
     return;
   u32 now = sum();
-  if (now != saved && now == last && formatted(g_backup))
-    store(now);
+  if (now == last) {
+    int known = formatted(g_backup);
+    if (now != saved && known)
+      store(now);
+    /* Not if the file could not be written now, or while it is still open */
+    if ((now == saved || !known) && g_hwmap[0xf7] != g_backup)
+      g_backup_touched = 0;
+  }
   last = now;
 }
 

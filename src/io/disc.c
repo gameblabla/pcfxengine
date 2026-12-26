@@ -12,9 +12,13 @@
 #include <eris/scsi.h>
 
 enum { OVER, SENT, MOVING, PAUSED, FAILED };
+enum { READS = 1, REPLIES };
 static u8 state, attempt, reads, cdb[10];
 static u32 from, count, since;
 static u16 mark;
+static u8 *reply_to;	/* REPLIES: where, how much was asked for and has come, and what the drive said at the end */
+static u32 reply_size, reply_got;
+static int reply_status;
 
 #define ATTEMPTS 3
 #define PAUSE 20	/* fields between them */
@@ -108,7 +112,7 @@ void disc_start(u32 lba, u32 n)
   from = lba;
   count = n;
   attempt = 0;
-  reads = 1;
+  reads = READS;
   command();
 }
 
@@ -118,6 +122,19 @@ void disc_command(const u8 *c)
     cdb[i] = c[i];
   attempt = ATTEMPTS - 1;
   reads = 0;
+  command();
+}
+
+void disc_query(const u8 *c, u8 *to, u32 n)
+{
+  for (int i = 0; i < 10; ++i)
+    cdb[i] = c[i];
+  attempt = ATTEMPTS - 1;
+  reads = REPLIES;
+  reply_to = to;
+  reply_size = n;
+  reply_got = 0;
+  reply_status = -1;
   command();
 }
 
@@ -133,11 +150,51 @@ static void again(void)
 /* The first word of each sector, and the last of all */
 static u32 marked(u32 i) { return ARCADE_SCRATCH + (i < count ? i * 1024 : count * 1024 - 1); }
 
+/* Take what there is of a reply, the status and the message at the end. The drive needs a good part of
+ * a line of the display for each byte, up to a frame in all, so do not wait for them. */
+static void take_reply(void)
+{
+  for (;;) {
+    u32 l, n = 16;
+    while (((l = lines()) & (BSY | REQ)) == BSY && --n)
+      ;
+    if (!(l & BSY)) {
+      state = reply_status == 0 && reply_got == reply_size ? OVER : FAILED;
+      return;
+    }
+    if (!(l & REQ)) {
+      if (g_fields - since > TOO_LONG)
+        break;
+      return;
+    }
+    out16(0x600, 0);
+    u8 v = in16(0x604);
+    if ((l & PHASE) == IO) {
+      if (reply_got < reply_size)
+        reply_to[reply_got++] = v;
+    } else if ((l & PHASE) == (CD | IO))
+      reply_status = v;
+    else if ((l & PHASE) != PHASE)
+      break;
+    king(1, 0x10);	/* ACK */
+    int ok = wait_for(REQ, 0);
+    king(1, 0);
+    if (!ok)
+      break;
+  }
+  disc_free_bus();
+  state = FAILED;
+}
+
 int disc_poll(void)
 {
   u32 l;
   switch (state) {
   case SENT:
+    if (reads == REPLIES) {
+      take_reply();
+      break;
+    }
     l = lines();
     if ((l & (BSY | REQ)) == (BSY | REQ)) {
       if (!reads) {

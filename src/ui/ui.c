@@ -39,12 +39,42 @@ static volatile int booting = 1;
 static volatile u32 boot_pad;
 volatile u32 g_fields;	/* of the PC-FX, for time that goes on without the guest */
 
+/* The pad answers 1500 cycles after it is asked. contrlr_pad_read waits for that, and it was needed twice a frame.
+ * So each VBlank takes the answer to the last one and asks again, and a game that wants to know
+ * the buttons later in the frame mostly finds the answer there. */
+static volatile u8 pad_asked;
+static u32 pad_buttons;
+#define PAD_WAITS() (pad_asked && (in16(0) & 9) == 1)
+
+static u32 pad_take(void)
+{
+  if(pad_asked) {
+    while(PAD_WAITS()) {}
+    pad_buttons = in32(0x40);
+    pad_asked = 0;
+  }
+  return pad_buttons;
+}
+
+/* For the guest, see ioprt.S */
+u32 pad_now(void)
+{
+  while(PAD_WAITS()) {}
+  u32 psw = irq_disable();
+  u32 pad = pad_take();
+  irq_restore(psw);
+  return pad;
+}
+
 void ui_vdc_irq_handler(void)
 {
   in16(0x500);
   ++g_fields;
-  if(booting) boot_pad = contrlr_pad_read(0);
-  else ui_update();
+  u32 pad = pad_take();
+  out16(0, 7);
+  pad_asked = 1;
+  if(booting) boot_pad = pad;
+  else ui_update(pad);
 }
 
 void ui_7upb_setup(void)
@@ -274,9 +304,8 @@ void ui_dbg_update(void)
   }
 }
 
-void ui_update(void)
+void ui_update(u32 pad)
 {
-  u32 pad = contrlr_pad_read(0);
   u32 paddown = (ui_oldpad ^ pad) & pad;
   u32 padup = (ui_oldpad ^ pad) & ui_oldpad;
 
@@ -313,11 +342,11 @@ void ui_update(void)
 /* Moving one of the two MODE switches of the pad leads back to the menu. Where they are does not matter, and
  * a contact that bounces does not count. */
 #define MODE_SWITCHES (1 << 12 | 1 << 14)
-void ui_update(void)
+void ui_update(u32 pad)
 {
 #if CD_GAMES
   static u8 fields;
-  u32 now = contrlr_pad_read(0) & MODE_SWITCHES;
+  u32 now = pad & MODE_SWITCHES;
   if(!ui_oldpad) ui_oldpad = now | 1;
   if((ui_oldpad ^ 1) == now) fields = 0;
   else if(++fields == 4) {
