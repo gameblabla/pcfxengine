@@ -159,21 +159,35 @@ All 22 tests of `interrupts` and all 14 of `raster` pass now. What they needed:
 - A read of the status in the cycle in which a raster interrupt is due takes the flag, but at high speed the interrupt still comes (`vdc_status_late`).
 - The timer starts 2 cycles after the write (`TIMER_START`). After a stop that requests an interrupt one more instruction runs. On a PC Engine it is two at high
   speed, which is what is left of test 20 of `timer`.
-- In VRAM access mode 3 a second write waits for most of a line. Only ST1 and ST2 in the interpreter do this (`vdc_wait`), and only while a game uses that mode.
+- In VRAM access mode 3 a second write waits for most of a line (`vdc_wait`, see below).
 
 Speed, old and new: Fray loses 115.7 instead of 109.2 fields of 2900 (12 runs, two layouts), 0.2% of its speed. No single one of these rules costs that much. Asuka loses
 400 instead of 387 fields of 13600 (four runs that vary by more than that), Valis 62 in both, Dracula X 80 instead of 84. The cards in `tests/speed.py` are within 0.6% either way.
 
 All 15 tests of `vdc` pass too:
 
-- Bit 6 of the status says that a write still waits in VRAM access mode 3. ST1 and ST2 then set it in `LOW_VDC` (`_cpuop_st1_wait`), and a read that finds it
-  compares the clock with `vram_free` (`_vdc_busy`). Other modes never set it.
+- Bit 6 of the status says that an access to VRAM still waits (`vdc_busy`).
 - A write to the low byte of MARR alone changes the address of the next word, but not the word that the VDC has read already. The 7up cannot do that,
   so the write waits until the guest has taken that word (`_vdc_marr_low`). Bit 15 of the stored MARR says so, which costs a read of a word one branch. TAI from the
   port does not look at it (`tests/marr.py` checks the rest).
 
 The new code is in `late.S`, and what games run often stays where it was in the instruction cache. Lost fields, old and new, mean of two layouts: Valis 62.5 and 63.5, Asuka 248.5 and 246.5,
 Fray 128 and 125, Dracula X 24.5 and 25, all within what the layout changes.
+
+All 20 tests of `vram` pass, with both cores and from eight start times of the display. They measure how long an access to VRAM waits for the one before:
+
+- `vram_done` in `vdcline.c` finds the slot in which the VDC does an access. It counts dots without those that the VDC skips after the sync, so the slots are at the
+  same dots of every character. In access mode 3 it also needs the sprites of the next row, which `find_sprites` reads when the VDC copies them. Left out: the time
+  that sprites take in the modes 0 to 2, and in mode 0 the few cycles more right after the sync.
+- Only the interpreter waits (`_vdc_w_wait` and `_vdc_io_r_wait` in `late.S`). The countdown after the last access (`LOW_VRAM_REQ`) mostly rules a wait out, without a call.
+- Translated code does not wait. `before_close` in `jit.c` leaves an access that ends within 9 cycles of another to the interpreter, and in mode 3 all of them. Loops stay
+  translated, and so does what waited `CLOSE_RUNS` times. So in what runs often, unrolled writes are still a bit too fast.
+- MWR counts from the next VBlank on (`mwr_late`). Whether a frame has no background and sprites at all is decided in the line before VDS (`is_burst`).
+
+What cost speed at first: the BIOS and a loop of Dracula X that clears VRAM called `vdc_wait` for every byte, and Fray, which uses access mode 2 while it loads, lost all its
+translated code at each change of the mode. Now only mode 3 starts over. Lost fields of 3200, old and new, mean of three layouts: Valis 54 and 57, Asuka 115 and 109, Fray 107 and 110,
+Dracula X 9 and 9, Sapphire 379 and 389, all about what the layout changes. The cards take the same time over several layouts. The default one was a bad one for them now, so `JIT_PAD`
+is 128 without CD. All this is in the emulator, which may not wait for the VRAM of the 7up as a PC-FX does.
 
 With `CPU_CORE=asm`, test 14 of `raster` depends on where the display is when the guest starts: it failed for 5 of 12 start times before this and for 3 of 12 after it. The translator passes for all of them.
 

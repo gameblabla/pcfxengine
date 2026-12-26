@@ -81,7 +81,7 @@ extern int old_link_count;
 #endif
 static int cache_old;	/* the instruction cache may hold code from before a flush */
 #ifndef JIT_PAD
-#define JIT_PAD 0	/* bytes, a multiple of 8. Benchmarks vary it, since it decides what shares cache lines. */
+#define JIT_PAD (PCE_CD_MEMORY ? 0 : 128)	/* bytes, a multiple of 8. Benchmarks vary it, since it decides what shares cache lines. */
 #endif
 u32 jit_generation; /* counts flushes and invalidations */
 static s32 budget;
@@ -326,6 +326,15 @@ static void update_tables(void)
 }
 
 static void jit_flush(void);
+#if !DET
+u8 jit_retry;	/* VRAM access mode 3 was turned on or off */
+/* See before_close */
+static struct Close {
+  u16 pc, asked;	/* the access that waits, the one before it */
+  u8 bank;
+  u16 runs;
+} closes[128 + 4];
+#endif
 
 /* Calls that write to a VDC register that was not known when they were translated, and the cycles charged for what comes
  * after them, see vdc_late. vdc_line_write looks here. */
@@ -420,6 +429,13 @@ void jit_poll(void)
 {
   static int last;
   static int seen;
+#if !DET
+  if(jit_retry) {	/* see before_close */
+    jit_retry = 0;
+    fill32(closes, 0, sizeof(closes));
+    jit_flush();
+  }
+#endif
 #if JIT_SPARSE
   /* The ring drops what is stale on its own. Sapphire reads from the disc often, and goes on with much of the same code. */
   if(jit_loaded) {
@@ -2785,6 +2801,98 @@ static int hits_next(const Ins *i, int ofs)
   return 1;
 }
 
+#if !DET
+/* Accesses to VRAM in a row have to wait, which translated code does not do (_vdc_w_wait in late.S). So the interpreter gets those that come
+ * within CLOSE cycles of another, and in access mode 3 all of them, also reads of the status, which
+ * has a flag for it. That is only for code that runs through once. Loops that fill VRAM are translated and do not
+ * wait, and neither does what the interpreter did CLOSE_RUNS times. */
+#define CLOSE_RUNS 500
+#define CLOSE 9
+extern int vram_mode;	/* vdcline.c */
+
+/* The place of the access at pc, a free one, or 0 */
+static struct Close *close_at(u16 pc)
+{
+  struct Close *c = &closes[(pc ^ pc >> 7) & 127];
+  int bank = g_mprmap_val[pc >> 13];
+  for(int i = 0; i < 4; ++i, ++c) if(!c->pc || (c->pc == pc && c->bank == bank)) return c;
+  return 0;
+}
+
+/* The interpreter had an access to VRAM wait or looked whether it has to. pc is that of the next instruction. */
+void jit_close(u16 pc)
+{
+  struct Close *c = 0;
+  for(int len = 2; len < 4; ++len) {
+    struct Close *k = close_at(pc - len);
+    if(k && k->pc && k->runs < CLOSE_RUNS) c = k;
+  }
+  if(!c || ++c->runs < CLOSE_RUNS) return;
+  for(int i = 0; i < 2; ++i) {
+    u16 at = i ? c->asked : c->pc;
+    u32 tab = JTAB[at >> 13];
+    if(tab <= 2) continue;
+    s16 *e = entry_at(tab, at);
+    if(!NO_CHUNK(e) && *e == -9) *e = -8;
+  }
+}
+
+/* Bits: 1 = an access to VRAM or MAWR and MARR, 2 = the VDC is busy after it, 4 = a read of the status */
+static int vram_access(const Ins *i, int reg)
+{
+  int port, write = 1;
+  if(i->kind == ST1) port = 2;
+  else if(i->kind == ST2) port = 3;
+  else if(i->mode == AB && is_io(i->arg) && (i->arg & 0x1FFF) < 0x400 && i->kind != JSR && i->kind != JMP && i->kind != JMI) {
+    port = i->arg & 3;
+    write = i->kind == STA || i->kind == STX || i->kind == STY || i->kind == STZ;
+  } else return 0;
+  if(port < 2) return !port && !write ? 4 : 0;
+  if(reg > 2 || (!write && reg >= 0 && reg != 2)) return 0;
+  return port == 3 && reg != 0 ? 3 : 1;
+}
+
+/* Leave the access i to the interpreter, which comes soon after the one at asked. */
+static void leave_close(struct Close *c, const Ins *i, u16 asked)
+{
+  if(!c->pc) *c = (struct Close){i->pc, asked, block_bank, 0};
+  s16 *e = entry_at(JTAB[block_page], i->pc);
+  if(!NO_CHUNK(e) && *e <= 0) *e = -9;
+}
+
+/* Where the block has to end for that, or stop */
+static Ins *before_close(Ins *stop)
+{
+  int reg = -1;
+  Ins *asked = 0, *cut = 0, *call = 0, *asked_call = 0;
+  for(Ins *i = ins; i < stop; ++i) {
+    if(i->kind == CALL) call = i;
+    else if(i->kind == RET) call = 0;
+    else if(i->kind == ST0) reg = i->arg & 31;
+    else if(i->mode == AB && is_io(i->arg) && (i->arg & 0x1C03) == 0
+            && (i->kind == STA || i->kind == STX || i->kind == STY || i->kind == STZ)) reg = -1;
+    int is = vram_access(i, reg);
+    if(!is) continue;
+    struct Close *c = close_at(i->pc);
+    if(c && c->runs < CLOSE_RUNS) {
+      if(vram_mode != 3 && asked && i->before + i->cyc - asked->before - asked->cyc <= CLOSE) {
+        Ins *from = asked_call ? asked_call : asked;
+        if(!cut || from < cut) cut = from;
+        leave_close(c, i, asked->pc);
+      } else if(vram_mode == 3 || c->pc) {
+        if(!cut) cut = call ? call : i;
+        leave_close(c, i, i->pc);
+      }
+    }
+    if(is & 2) {
+      asked = i;
+      asked_call = call;
+    }
+  }
+  return cut ? cut : stop;
+}
+#endif
+
 static int loop_calls(const Ins *i);
 static int calls;	/* the last instruction repeats a loop with calls, see jit_idle_call */
 
@@ -2904,6 +3012,19 @@ undo:   /* Not this subroutine, then. Start over at the call. */
       cyc = i->before;
     }
   }
+#if !DET
+  if(!block_work) {
+    Ins *stop = i;
+    if(*end == END_LOOP) while(stop > ins && (u16)(stop[-1].pc - i[-1].target) < 0x8000) --stop;
+    Ins *cut = before_close(stop);
+    if(cut != stop) {
+      i = cut;
+      pc = i->pc;
+      cyc = i->before;
+      *end = END_INTERP;
+    }
+  }
+#endif
   i->pc = pc;
   i->before = cyc;
   i->kind = BAD;

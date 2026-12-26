@@ -5,6 +5,7 @@ void vdc_init(void);
 void vdc_reset(void);
 
 u8 vdc_io_r(u16 adr);
+u8 vdc_io_r_wait(u16 adr);	/* for the interpreter, see late.S */
 void vdc_io_w(u16 adr, u8 dat);
 
 /* vdcline.c */

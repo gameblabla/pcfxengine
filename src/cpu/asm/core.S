@@ -475,6 +475,10 @@ event_go:
 	ldsr	r12, psw
 	st.b	r0, LOW_KICK[r0]
 	st.h	r0, LOW_IDLE_LAST[r0]
+#if !DET
+	movhi	0x8000, r0, r12
+	st.w	r12, LOW_VRAM_REQ[r0]
+#endif
 	ld.w	CPU_SPAN[ERG_CPU], r10
 	sub	ERG_LEFT, r10
 	mov	0, ERG_LEFT
