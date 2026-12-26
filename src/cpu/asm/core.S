@@ -342,7 +342,7 @@ event_frame:	/* r10 = elapsed cycles */
 	bge	2f
 	ld.b	LOW_RP_STARTED[r0], r11
 	cmp	0, r11
-	bne	2f
+	bne	1f			/* the display has passed it: too late to be of use */
 	addi	263, r12, r12		/* TETSU still counts the last frame */
 2:	addi	-RASTER_LEAD, r12, r12
 	cmp	15, r12			/* the timer is up to 8 lines early */
@@ -369,6 +369,13 @@ event_frame:	/* r10 = elapsed cycles */
 	mov	3, r12
 	out.h	r12, TIMER_CONTROL[r0]
 	br	1f
+2:	ld.b	LOW_VDC[r0], r12
+	andi	0x20, r12, r0
+	be	2f
+	/* The guest has yet to see its VBlank. It would get both with one interrupt, and
+	 * record the split for the top of the picture. Fray also counts its splits. */
+	mov	2, r12
+	br	4b
 2:	mov	2, r12
 	st.b	r12, LOW_RP_LATE[r0]
 	ld.b	LOW_VDC[r0], r12

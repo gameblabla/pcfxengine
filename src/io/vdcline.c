@@ -59,6 +59,9 @@ static int count;	/* entries in it, 0 once it was handed over */
 /* How far it was compared with each of the splits[]: entries of it and of the other.
  * Some effects have a split on every line, so do not start over each time. */
 static struct Match { int rec, l; } match[3];
+/* RCR of the first raster interrupt that was due when the guest started the frame in each of the
+ * splits[], or END. Many games set it for the next frame along with their last split. */
+static u16 due[3];
 /* BYR less the line for the last entry and the one before. A write that only
  * goes on counting from there needs no replay. */
 static int byr_base, byr_prev;
@@ -116,6 +119,7 @@ void vdc_line_reset(void)
     splits[i][0] = (Split){FIRST, 0, 0, 0};
     splits[i][1].rcr = END;
   }
+  due[0] = due[1] = due[2] = END;
   RP_LIVE = RP_NEXT = splits[0];
   RP_SPARE = splits[1];
   LOW8(LOW_RP_READY) = 0;
@@ -182,6 +186,28 @@ static inline int half(int a, int b)
   return a != b && !((a ^ b) & 0xFF);
 }
 
+/* The VBlank handler writes the scroll for the top of the picture. Are the splits of frame l, which it is meant
+ * for, where those of the new frame will be? Fray moves its first split along with the scroll, to skip the status bar
+ * in the tile map, and has none for some positions. The new scroll with the old splits shows neither
+ * of the frames, but the status bar in the middle of the picture. So if the split has moved a bit, move it
+ * here as well, and otherwise leave the old frame alone until the new one is complete. */
+#define MOVED 16
+static int in_step(Split *l, int reg)
+{
+  u16 *was = &due[match_of(l) - match], now = due[match_of(rec) - match];
+  int late = l[1].rcr - *was;	/* the guest may have had its interrupts off for some lines */
+  if(*was == now || late < 0 || late > 3) return 1;	/* or it was not known in time last time either */
+  if(reg != 8 || now == END || *was == END || now >= l[2].rcr || now - *was > MOVED || *was - now > MOVED) return 0;
+  u32 psw = irq_off();
+  int ok = l != RP_LIVE || !LOW8(LOW_RP_STARTED);	/* else the 7up waits for the old one */
+  if(ok) {
+    l[1].rcr = *was = now;
+    l[0].bxr = rec[0].bxr;	/* BXR came first, and was left out */
+  }
+  irq_back(psw);
+  return ok;
+}
+
 /* Copy the last entry to frame l, which is on display or comes next, after a write to
  * register reg. The guest takes some lines to write BXR and BYR byte by byte, and the display
  * may get to the split meanwhile. So keep the old values until the new ones are complete. The
@@ -190,7 +216,7 @@ static inline int half(int a, int b)
 static void update(Split *l, int reg)
 {
   Split *to = find(l);
-  if(!to) return;
+  if(!to || (count == 1 && reg != 5 && !in_step(l, reg))) return;
   Split new = rec[count-1];
   /* The entry starts out with what the end of the last frame or the split before had. Sapphire
    * turns the sprites off for its status bar, and its VBlank handler sets the scroll first and turns
@@ -315,8 +341,15 @@ void vdc_frame_end(void)
   u32 psw = irq_off();
   s32 ahead = done[1].rcr + *(volatile s16*)LOW_RP_BASE - ((in16(0x300) >> 5) & 511);
   if(LOW8(LOW_RP_STARTED) && !LOW8(LOW_RP_READY) && RP_NEXT == RP_LIVE + 1 && ahead >= 4) {
-    /* The display has not got to a split yet, so it can still take the new ones. */
+    /* The display has not got to a split yet, so it can still take the new ones. But its picture began with
+     * the old scroll. If the first split follows a row of the tile map, as in Fray, it has to stay with that. */
     rec = RP_LIVE;
+    int moved = done[1].rcr - rec[1].rcr;
+    if(moved && moved < MOVED && moved > -MOVED && ((done[0].byr + moved - rec[0].byr) & 0x1FF) == 0) {
+      done[0] = rec[0];
+      done[1].rcr = rec[1].rcr;
+      due[match_of(done) - match] = due[match_of(rec) - match];
+    }
     RP_LIVE = done;
     RP_NEXT = done + 1;
     out16(VDC_PORT, 6);
@@ -360,6 +393,8 @@ void vdc_frame_start(void)
   SKEW = 0;
   if(LOW8(LOW_RP_LATE) == 2) LOW8(LOW_RP_LATE) = 0;
   schedule(POS);
+  s32 line = (vdc_regbuf[6] & 0x3FF) - 0x40;
+  due[match_of(rec) - match] = (CR & 4) && line >= 0 && line < LINES - top() ? line + 0x40 : END;
 }
 
 /* The guest wrote register reg (5 to 8) with left cycles on its countdown,

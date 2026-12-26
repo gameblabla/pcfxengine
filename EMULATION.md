@@ -100,6 +100,22 @@ The title and intro of Fray lost their background or jumped for one to three fie
 - If interrupts are off for long, the first entry of the replay came in the middle of the picture, and its BYR started the background
   over there. The handler now adds the lines it missed, up to 240 instead of 15, and catches up with all splits that have passed.
 
+In the stages of Fray the status bar of the tile map showed in the middle of the picture for a field, about 10 times in 1500 fields. The game has a split
+that skips these rows of the map. It moves along with the scroll and is not there at some positions, and its line is set at the end of the frame
+before. Four things went wrong:
+
+- If the warning for the first split came between the VBlank and the guest's look at its flags, the BIOS handled both with one interrupt. The split was
+  recorded at the top of the picture, and as Fray counts its splits, the next one was missing. The warning now waits for the guest to read the flag.
+- The warning also came if the display had passed the guest's split already, where it is of no use.
+- The new scroll went to the frame on display, which still had the old splits. As RCR is known by then, `in_step` moves the first
+  split along (`MOVED`), or leaves the old frame alone if the splits are others.
+- A frame that is done before the display gets to its first split is shown at once, but the top of the picture has the old scroll by
+  then. If the split belongs to a row of the map, it now stays where the old scroll needs it.
+
+In 8 runs through the first stage (1500 fields each, two layouts) this was in 97 places, and is in none now. Fields without progress went from 1465 to 1292 there. If
+the guest has its interrupts off when the split is due, that is a line late, and one line of the bar shows, as the same delay would do on a PC Engine.
+Asuka loses 261 instead of 254 fields of 7000 on average over 9 layouts. That is due to where the code ends up: the old one with 12 unused bytes in the same place loses 262.
+
 ## Sprites
 
 The VDC copies its table of sprites from VRAM at the VBlank, if the guest wrote to DVSSR or, with bit 4 of DCR, every time. The
