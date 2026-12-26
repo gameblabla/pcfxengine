@@ -3899,6 +3899,8 @@ void jit_ahead(void) {}
  * event. Stores go to a log, as the stack may change on the way. */
 #define TRY_INS 80
 #define TRY_LOG 24
+/* See the end of try_loop. Only the Super CD build has it, as no game for the Arcade Card needs it. */
+#define TRY_TWICE (PCE_CD_MEMORY == 1 && !DET)
 #ifndef IDLE_BACKOFF
 #define IDLE_BACKOFF 16	/* a power of 2 */
 #endif
@@ -3964,6 +3966,10 @@ static int try_loop(u16 start)
   int cost = 0;
   u16 pc = start;
   nlog = logged_code = try_bad = stack_differs = 0;
+#if TRY_TWICE
+  u8 a0 = a, x0 = x, y0 = y, p0 = g_cpu.p;
+  int again = try_lines != 0;
+#endif
 #define NZ8(r) (z = n = (r))
 #define PUSH(b) (try_write(0x2100 | s, (b)), --s)
 #define PULL() (++s, try_read(0x2100 | s))
@@ -4100,15 +4106,34 @@ static int try_loop(u16 start)
     }
     pc = next;
     if(pc == start) {
+#if TRY_TWICE
+      if(try_bad || s != g_cpu.s) return 0;
+      int same = a == a0 && x == x0 && y == y0 && c == (p0 & 1) && !z == !!(p0 & PFLG_Z)
+        && !(n & 0x80) == !(p0 & PFLG_N) && !v == !(p0 & PFLG_V);
+      if(!same && !again) return 0;
+#else
       if(try_bad || a != g_cpu.a || x != g_cpu.x || y != g_cpu.y || s != g_cpu.s
          || c != (g_cpu.p & 1) || !z != !!(g_cpu.p & PFLG_Z)
          || !(n & 0x80) != !(g_cpu.p & PFLG_N) || !v != !(g_cpu.p & PFLG_V)) return 0;
+#endif
       for(int i = 0; i < nlog; ++i)
         if(g_mprmap[wlog[i].adr >> 13][wlog[i].adr & 0x1FFF] != wlog[i].val) {
           if(!DEAD_STACK(wlog[i].adr)) return 0;
           stack_differs = 1;
         }
+#if TRY_TWICE
+      if(same) return cost;
+      /* Registers that the loop sets before it reads them can hold anything on the way in, and
+       * translated code may never store them (see needed_at). For jit_lines it is enough that
+       * nothing changes from the second iteration on. */
+      again = 0;
+      a0 = a;
+      x0 = x;
+      y0 = y;
+      p0 = c | (z ? 0 : PFLG_Z) | (n & PFLG_N) | (v ? PFLG_V : 0);
+#else
       return cost;
+#endif
     }
   }
   return 0;
