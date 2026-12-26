@@ -83,6 +83,9 @@ jit_event:
 	blt	jit_event_slow
 	cmp	0, r15
 	be	jit_event_slow
+#if WORK_CHAIN
+	st.h	r0, LOW_CHAINED[r0]
+#endif
 	mov	ERG_P, r17
 	mov	r29, r6
 	JIT_FOLD_TO r17
@@ -109,6 +112,9 @@ jit_event:
 	ldsr	r14, psw
 	jr	_rt_jmpw
 jit_event_slow:
+#if WORK_CHAIN
+	st.h	r0, LOW_CHAINED[r0]
+#endif
 	ldsr	r14, psw
 	jr	jit_leave_slow
 #if QUIET_TIMER
@@ -160,10 +166,55 @@ _rt_rts_work:
 	bge	1f
 	ld.b	2[ERG_S], r11
 	addi	-0x22, r11, r11
-	addi	-0x1D, r11, r0		/* $3FFF + 1 is not */
-	bc	1f
-	st.h	ERG_S, LOW_CHAINED[r0]	/* never 0 */
+	addi	-0x1D, r11, r0
+	bnc	2f
+	bne	1f
+	ld.b	1[ERG_S], r11
+	cmp	-1, r11			/* $3FFF + 1 is not */
+	be	1f
+2:	st.h	ERG_S, LOW_CHAINED[r0]	/* never 0 */
 1:	jr	_rt_rts
+
+#if WORK_BAIL
+/* _rt_bail for a block in work RAM. If the event is not an interrupt, the block goes on right after it with nothing
+ * done in between, so that is no new chain. jit_event clears LOW_CHAINED otherwise. */
+	.global	_rt_bail_work
+	.balign	4
+_rt_bail_work:
+	ld.h	2[lp], r10
+	add	r10, ERG_LEFT
+	ble	1f
+	sub	r10, ERG_LEFT
+	jr	_rt_bail
+1:	mov	1, r10
+	st.h	r10, LOW_CHAINED[r0]
+	jr	_rt_interp
+#endif
+
+/* _rt_sty and _rt_st for a block of such a chain, where nobody knows the address before. */
+	.global	_rt_work_st, _rt_work_sty
+	.balign	4
+_rt_work_sty:
+	add	ERG_Y, r10
+_rt_work_st:
+	mov	r10, r6
+	sar	11, r6
+	ld.w	LOW_JWR[r6], r11
+	mov	r10, r12
+	add	r11, r10
+	cmp	1, r11
+	be	1f
+	st.b	r7, 0[r10]
+	shr	13, r10
+	cmp	LOW_CPURAM >> 13, r10
+	be	2f
+	jmp	[lp]
+1:	mov	r12, r10		/* I/O or translated code, not work RAM */
+	jr	_rt_st
+2:	ld.w	LOW_CHAIN[r0], r10
+	add	1, r10
+	st.w	r10, LOW_CHAIN[r0]
+	jmp	[lp]
 #endif
 
 /* A difference of two 16-bit table entries with split bytes, as in a multiply
