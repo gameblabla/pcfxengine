@@ -93,7 +93,7 @@ static u32 budget_frame;
 /* One bit per byte of CD RAM that was translated. mem_w8 reads it too. */
 #define RAM_FIRST 0x68
 #define RAM_BANKS 32
-u8 code_map[RAM_BANKS][0x400];
+u8 code_map[RAM_BANKS][0x400] __attribute__((aligned(4)));	/* rt.S loads words */
 /* Bytes that the guest changed once and more often after they had been
  * translated. The latter are operands of self-modifying code: blocks read
  * them when they run, or leave the instruction to the interpreter. Otherwise
