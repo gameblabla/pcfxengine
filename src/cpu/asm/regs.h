@@ -82,5 +82,11 @@
 #define ERG_SHIFT	r21
 #define ERG_LEFT	r20
 #define ERG_CPU		r5
+/* Without the translator, for the fetch: start of the page of the last instruction, and what to add to a guest address
+ * there to get the one in host memory. _mem_setmpr sets the first to NO_PAGE << 16. C code uses neither: r4 is the global
+ * pointer, which only the BIOS of the PC-FX needs (bios/fsys.S). */
+#define ERG_BASE	r2
+#define ERG_DELTA	r4
+#define NO_PAGE		0xFFFF
 
 #endif

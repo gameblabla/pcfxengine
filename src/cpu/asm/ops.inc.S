@@ -8,77 +8,82 @@ cpuops:
 /**** adc ****/
 cpuop_adc_abx: /* 0x7D */
 	ARD_ABX(OP_ADC)
-	jr	opcode_end
+	jr	op_adc
 cpuop_adc_zpind: /* 0x72 */
 	ARD_ZPIND(OP_ADC)
-	jr	opcode_end
+	jr	op_adc
 cpuop_adc_im: /* 0x69 */
 	ARD_IM(OP_ADC)
-	jr	opcode_end
+	jr	op_adc
 cpuop_adc_zp: /* 0x65 */
 	ARD_ZP(OP_ADC)
-	jr	opcode_end
+	jr	op_adc
 cpuop_adc_iy: /* 0x71 */
 	ARD_IY(OP_ADC)
-	jr	opcode_end
+	jr	op_adc
 cpuop_adc_ix: /* 0x61 */
 	ARD_IX(OP_ADC)
-	jr	opcode_end
+	jr	op_adc
 cpuop_adc_aby: /* 0x79 */
 	ARD_ABY(OP_ADC)
-	jr	opcode_end
+	jr	op_adc
 cpuop_adc_zpx: /* 0x75 */
 	ARD_ZPX(OP_ADC)
-	jr	opcode_end
+	jr	op_adc
 cpuop_adc_ab: /* 0x6D */
 	ARD_AB(OP_ADC)
-	jr	opcode_end
+	jr	op_adc
 
 /**** and ****/
 cpuop_and_zpind: /* 0x32 */
 	ARD_ZPIND(OP_AND)
-	jr	opcode_end
+	jr	end_znt
 cpuop_and_aby: /* 0x39 */
 	ARD_ABY(OP_AND)
-	jr	opcode_end
+	jr	end_znt
 cpuop_and_ix: /* 0x21 */
 	ARD_IX(OP_AND)
-	jr	opcode_end
+	jr	end_znt
 cpuop_and_ab: /* 0x2D */
 	ARD_AB(OP_AND)
-	jr	opcode_end
+	jr	end_znt
 cpuop_and_abx: /* 0x3D */
 	ARD_ABX(OP_AND)
-	jr	opcode_end
+	jr	end_znt
 cpuop_and_im: /* 0x29 */
 	ARD_IM(OP_AND)
-	jr	opcode_end
+	jr	end_znt
 cpuop_and_zpx: /* 0x35 */
 	ARD_ZPX(OP_AND)
-	jr	opcode_end
+	jr	end_znt
 cpuop_and_iy: /* 0x31 */
 	ARD_IY(OP_AND)
-	jr	opcode_end
+	jr	end_znt
 cpuop_and_zp: /* 0x25 */
 	ARD_ZP(OP_AND)
-	jr	opcode_end
+	jr	end_znt
 
 /**** asl ****/
 cpuop_asl_a: /* 0x0A */
 	ARW_A(OP_ASL)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_asl_zp: /* 0x06 */
 	ARW_ZP(OP_ASL)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_asl_abx: /* 0x1E */
 	ARW_ABX(OP_ASL)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_asl_ab: /* 0x0E */
 	ARW_AB(OP_ASL)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_asl_zpx: /* 0x16 */
 	ARW_ZPX(OP_ASL)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 
 /**** bbr0 ****/
 cpuop_bbr0_zp: /* 0x0F */
@@ -271,53 +276,53 @@ cpuop_cly: /* 0xC2 */
 /**** cmp ****/
 cpuop_cmp_ix: /* 0xC1 */
 	ARD_IX(OP_CMP)
-	jr	opcode_end
+	jr	op_cmp
 cpuop_cmp_zpind: /* 0xD2 */
 	ARD_ZPIND(OP_CMP)
-	jr	opcode_end
+	jr	op_cmp
 cpuop_cmp_abx: /* 0xDD */
 	ARD_ABX(OP_CMP)
-	jr	opcode_end
+	jr	op_cmp
 cpuop_cmp_iy: /* 0xD1 */
 	ARD_IY(OP_CMP)
-	jr	opcode_end
+	jr	op_cmp
 cpuop_cmp_im: /* 0xC9 */
 	ARD_IM(OP_CMP)
-	jr	opcode_end
+	jr	op_cmp
 cpuop_cmp_zpx: /* 0xD5 */
 	ARD_ZPX(OP_CMP)
-	jr	opcode_end
+	jr	op_cmp
 cpuop_cmp_ab: /* 0xCD */
 	ARD_AB(OP_CMP)
-	jr	opcode_end
+	jr	op_cmp
 cpuop_cmp_aby: /* 0xD9 */
 	ARD_ABY(OP_CMP)
-	jr	opcode_end
+	jr	op_cmp
 cpuop_cmp_zp: /* 0xC5 */
 	ARD_ZP(OP_CMP)
-	jr	opcode_end
+	jr	op_cmp
 
 /**** cpx ****/
 cpuop_cpx_im: /* 0xE0 */
 	ARD_IM(OP_CPX)
-	jr	opcode_end
+	jr	op_cmp
 cpuop_cpx_zp: /* 0xE4 */
 	ARD_ZP(OP_CPX)
-	jr	opcode_end
+	jr	op_cmp
 cpuop_cpx_ab: /* 0xEC */
 	ARD_AB(OP_CPX)
-	jr	opcode_end
+	jr	op_cmp
 
 /**** cpy ****/
 cpuop_cpy_ab: /* 0xCC */
 	ARD_AB(OP_CPY)
-	jr	opcode_end
+	jr	op_cmp
 cpuop_cpy_zp: /* 0xC4 */
 	ARD_ZP(OP_CPY)
-	jr	opcode_end
+	jr	op_cmp
 cpuop_cpy_im: /* 0xC0 */
 	ARD_IM(OP_CPY)
-	jr	opcode_end
+	jr	op_cmp
 
 /**** csh ****/
 cpuop_csh: /* 0xD4 */
@@ -332,19 +337,24 @@ cpuop_csl: /* 0x54 */
 /**** dec ****/
 cpuop_dec_zp: /* 0xC6 */
 	ARW_ZP(OP_DEC)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_dec_zpx: /* 0xD6 */
 	ARW_ZPX(OP_DEC)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_dec_a: /* 0x3A */
 	ARW_A(OP_DEC)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_dec_abx: /* 0xDE */
 	ARW_ABX(OP_DEC)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_dec_ab: /* 0xCE */
 	ARW_AB(OP_DEC)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 
 /**** dex ****/
 cpuop_dex: /* 0xCA */
@@ -359,48 +369,53 @@ cpuop_dey: /* 0x88 */
 /**** eor ****/
 cpuop_eor_abx: /* 0x5D */
 	ARD_ABX(OP_EOR)
-	jr	opcode_end
+	jr	end_znt
 cpuop_eor_iy: /* 0x51 */
 	ARD_IY(OP_EOR)
-	jr	opcode_end
+	jr	end_znt
 cpuop_eor_ab: /* 0x4D */
 	ARD_AB(OP_EOR)
-	jr	opcode_end
+	jr	end_znt
 cpuop_eor_zpind: /* 0x52 */
 	ARD_ZPIND(OP_EOR)
-	jr	opcode_end
+	jr	end_znt
 cpuop_eor_zpx: /* 0x55 */
 	ARD_ZPX(OP_EOR)
-	jr	opcode_end
+	jr	end_znt
 cpuop_eor_aby: /* 0x59 */
 	ARD_ABY(OP_EOR)
-	jr	opcode_end
+	jr	end_znt
 cpuop_eor_im: /* 0x49 */
 	ARD_IM(OP_EOR)
-	jr	opcode_end
+	jr	end_znt
 cpuop_eor_zp: /* 0x45 */
 	ARD_ZP(OP_EOR)
-	jr	opcode_end
+	jr	end_znt
 cpuop_eor_ix: /* 0x41 */
 	ARD_IX(OP_EOR)
-	jr	opcode_end
+	jr	end_znt
 
 /**** inc ****/
 cpuop_inc_zpx: /* 0xF6 */
 	ARW_ZPX(OP_INC)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_inc_abx: /* 0xFE */
 	ARW_ABX(OP_INC)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_inc_zp: /* 0xE6 */
 	ARW_ZP(OP_INC)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_inc_a: /* 0x1A */
 	ARW_A(OP_INC)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_inc_ab: /* 0xEE */
 	ARW_AB(OP_INC)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 
 /**** inx ****/
 cpuop_inx: /* 0xE8 */
@@ -436,82 +451,87 @@ cpuop_jsr_abadr: /* 0x20 */
 /**** lda ****/
 cpuop_lda_iy: /* 0xB1 */
 	ARD_IY(OP_LDA)
-	jr	opcode_end
+	jr	end_zn
 cpuop_lda_ab: /* 0xAD */
 	ARD_AB(OP_LDA)
-	jr	opcode_end
+	jr	end_zn
 cpuop_lda_zpx: /* 0xB5 */
 	ARD_ZPX(OP_LDA)
-	jr	opcode_end
+	jr	end_zn
 cpuop_lda_im: /* 0xA9 */
 	ARD_IM(OP_LDA)
-	jr	opcode_end
+	jr	end_zn
 cpuop_lda_aby: /* 0xB9 */
 	ARD_ABY(OP_LDA)
-	jr	opcode_end
+	jr	end_zn
 cpuop_lda_ix: /* 0xA1 */
 	ARD_IX(OP_LDA)
-	jr	opcode_end
+	jr	end_zn
 cpuop_lda_abx: /* 0xBD */
 	ARD_ABX(OP_LDA)
-	jr	opcode_end
+	jr	end_zn
 cpuop_lda_zpind: /* 0xB2 */
 	ARD_ZPIND(OP_LDA)
-	jr	opcode_end
+	jr	end_zn
 cpuop_lda_zp: /* 0xA5 */
 	ARD_ZP(OP_LDA)
-	jr	opcode_end
+	jr	end_zn
 
 /**** ldx ****/
 cpuop_ldx_im: /* 0xA2 */
 	ARD_IM(OP_LDX)
-	jr	opcode_end
+	jr	end_zn
 cpuop_ldx_zpy: /* 0xB6 */
 	ARD_ZPY(OP_LDX)
-	jr	opcode_end
+	jr	end_zn
 cpuop_ldx_zp: /* 0xA6 */
 	ARD_ZP(OP_LDX)
-	jr	opcode_end
+	jr	end_zn
 cpuop_ldx_aby: /* 0xBE */
 	ARD_ABY(OP_LDX)
-	jr	opcode_end
+	jr	end_zn
 cpuop_ldx_ab: /* 0xAE */
 	ARD_AB(OP_LDX)
-	jr	opcode_end
+	jr	end_zn
 
 /**** ldy ****/
 cpuop_ldy_ab: /* 0xAC */
 	ARD_AB(OP_LDY)
-	jr	opcode_end
+	jr	end_zn
 cpuop_ldy_zpx: /* 0xB4 */
 	ARD_ZPX(OP_LDY)
-	jr	opcode_end
+	jr	end_zn
 cpuop_ldy_zp: /* 0xA4 */
 	ARD_ZP(OP_LDY)
-	jr	opcode_end
+	jr	end_zn
 cpuop_ldy_im: /* 0xA0 */
 	ARD_IM(OP_LDY)
-	jr	opcode_end
+	jr	end_zn
 cpuop_ldy_abx: /* 0xBC */
 	ARD_ABX(OP_LDY)
-	jr	opcode_end
+	jr	end_zn
 
 /**** lsr ****/
 cpuop_lsr_a: /* 0x4A */
 	ARW_A(OP_LSR)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_lsr_ab: /* 0x4E */
 	ARW_AB(OP_LSR)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_lsr_abx: /* 0x5E */
 	ARW_ABX(OP_LSR)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_lsr_zp: /* 0x46 */
 	ARW_ZP(OP_LSR)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_lsr_zpx: /* 0x56 */
 	ARW_ZPX(OP_LSR)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 
 /**** nop ****/
 cpuop_nop: /* 0xEA */
@@ -521,31 +541,31 @@ cpuop_nop: /* 0xEA */
 /**** ora ****/
 cpuop_ora_im: /* 0x09 */
 	ARD_IM(OP_ORA)
-	jr	opcode_end
+	jr	end_znt
 cpuop_ora_ix: /* 0x01 */
 	ARD_IX(OP_ORA)
-	jr	opcode_end
+	jr	end_znt
 cpuop_ora_zpx: /* 0x15 */
 	ARD_ZPX(OP_ORA)
-	jr	opcode_end
+	jr	end_znt
 cpuop_ora_iy: /* 0x11 */
 	ARD_IY(OP_ORA)
-	jr	opcode_end
+	jr	end_znt
 cpuop_ora_zp: /* 0x05 */
 	ARD_ZP(OP_ORA)
-	jr	opcode_end
+	jr	end_znt
 cpuop_ora_abx: /* 0x1D */
 	ARD_ABX(OP_ORA)
-	jr	opcode_end
+	jr	end_znt
 cpuop_ora_ab: /* 0x0D */
 	ARD_AB(OP_ORA)
-	jr	opcode_end
+	jr	end_znt
 cpuop_ora_aby: /* 0x19 */
 	ARD_ABY(OP_ORA)
-	jr	opcode_end
+	jr	end_znt
 cpuop_ora_zpind: /* 0x12 */
 	ARD_ZPIND(OP_ORA)
-	jr	opcode_end
+	jr	end_znt
 
 /**** pha ****/
 cpuop_pha: /* 0x48 */
@@ -570,7 +590,7 @@ cpuop_phy: /* 0x5A */
 /**** pla ****/
 cpuop_pla: /* 0x68 */
 	OP_PLA
-	jr	opcode_end
+	jr	end_zn
 
 /**** plp ****/
 cpuop_plp: /* 0x28 */
@@ -581,12 +601,12 @@ cpuop_plp: /* 0x28 */
 /**** plx ****/
 cpuop_plx: /* 0xFA */
 	OP_PLX
-	jr	opcode_end
+	jr	end_zn
 
 /**** ply ****/
 cpuop_ply: /* 0x7A */
 	OP_PLY
-	jr	opcode_end
+	jr	end_zn
 
 /**** rmb0 ****/
 cpuop_rmb0_zp: /* 0x07 */
@@ -631,36 +651,46 @@ cpuop_rmb7_zp: /* 0x77 */
 /**** rol ****/
 cpuop_rol_ab: /* 0x2E */
 	ARW_AB(OP_ROL)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_rol_a: /* 0x2A */
 	ARW_A(OP_ROL)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_rol_zpx: /* 0x36 */
 	ARW_ZPX(OP_ROL)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_rol_abx: /* 0x3E */
 	ARW_ABX(OP_ROL)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_rol_zp: /* 0x26 */
 	ARW_ZP(OP_ROL)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 
 /**** ror ****/
 cpuop_ror_zp: /* 0x66 */
 	ARW_ZP(OP_ROR)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_ror_abx: /* 0x7E */
 	ARW_ABX(OP_ROR)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_ror_ab: /* 0x6E */
 	ARW_AB(OP_ROR)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_ror_a: /* 0x6A */
 	ARW_A(OP_ROR)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 cpuop_ror_zpx: /* 0x76 */
 	ARW_ZPX(OP_ROR)
-	jr	opcode_end
+	mov	ERG_PARAM, r10
+	jr	end_zn
 
 /**** rti ****/
 cpuop_rti: /* 0x40 */
@@ -686,31 +716,31 @@ cpuop_say: /* 0x42 */
 /**** sbc ****/
 cpuop_sbc_abx: /* 0xFD */
 	ARD_ABX(OP_SBC)
-	jr	opcode_end
+	jr	op_sbc
 cpuop_sbc_zp: /* 0xE5 */
 	ARD_ZP(OP_SBC)
-	jr	opcode_end
+	jr	op_sbc
 cpuop_sbc_ix: /* 0xE1 */
 	ARD_IX(OP_SBC)
-	jr	opcode_end
+	jr	op_sbc
 cpuop_sbc_im: /* 0xE9 */
 	ARD_IM(OP_SBC)
-	jr	opcode_end
+	jr	op_sbc
 cpuop_sbc_aby: /* 0xF9 */
 	ARD_ABY(OP_SBC)
-	jr	opcode_end
+	jr	op_sbc
 cpuop_sbc_zpx: /* 0xF5 */
 	ARD_ZPX(OP_SBC)
-	jr	opcode_end
+	jr	op_sbc
 cpuop_sbc_zpind: /* 0xF2 */
 	ARD_ZPIND(OP_SBC)
-	jr	opcode_end
+	jr	op_sbc
 cpuop_sbc_iy: /* 0xF1 */
 	ARD_IY(OP_SBC)
-	jr	opcode_end
+	jr	op_sbc
 cpuop_sbc_ab: /* 0xED */
 	ARD_AB(OP_SBC)
-	jr	opcode_end
+	jr	op_sbc
 
 /**** sec ****/
 cpuop_sec: /* 0x38 */
@@ -867,12 +897,12 @@ cpuop_tam_im: /* 0x53 */
 /**** tax ****/
 cpuop_tax: /* 0xAA */
 	OP_TAX
-	jr	opcode_end
+	jr	end_zn
 
 /**** tay ****/
 cpuop_tay: /* 0xA8 */
 	OP_TAY
-	jr	opcode_end
+	jr	end_zn
 
 /**** tdd ****/
 cpuop_tdd_blk: /* 0xC3 */
@@ -932,12 +962,12 @@ cpuop_tst_imzpx: /* 0xA3 */
 /**** tsx ****/
 cpuop_tsx: /* 0xBA */
 	OP_TSX
-	jr	opcode_end
+	jr	end_zn
 
 /**** txa ****/
 cpuop_txa: /* 0x8A */
 	OP_TXA
-	jr	opcode_end
+	jr	end_zn
 
 /**** txs ****/
 cpuop_txs: /* 0x9A */
@@ -947,7 +977,7 @@ cpuop_txs: /* 0x9A */
 /**** tya ****/
 cpuop_tya: /* 0x98 */
 	OP_TYA
-	jr	opcode_end
+	jr	end_zn
 
 cpuops_end:
 /* Conditional branches cost two more cycles when taken. */

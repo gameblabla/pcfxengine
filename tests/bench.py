@@ -22,7 +22,7 @@ def measure(name, body, setup=""):
     print(f"{name}: {count:,} loops")
 
 
-def run(rom, checks=None):
+def run(rom, checks=None, frames=240):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
         shutil.copytree(ROOT / "src", path / "src", ignore=shutil.ignore_patterns("*.o", "*.pce"))
@@ -32,7 +32,7 @@ def run(rom, checks=None):
             main = path / "src/main.c"
             main.write_text(main.read_text().replace("emu_run();", checks))
         subprocess.run(["make", "-s", "-j4", "CD_MEMORY=0"], cwd=tmp, check=True)
-        subprocess.run([EMU, "--pcfxboot", "fxeng.bin", "--frames", "240",
+        subprocess.run([EMU, "--pcfxboot", "fxeng.bin", "--frames", str(frames),
                         "--dump", "ram", "ram"], cwd=tmp, check=True)
         return (path / "ram").read_bytes()
 

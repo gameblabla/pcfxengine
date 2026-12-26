@@ -611,6 +611,29 @@ Before and after (728fc4d and 2495872), fields without progress of the guest, me
 The loops of `tests/bench.py` with the interpreter alone went from 9,826 to 16,721 (registers), 2,576 to 4,228 (indexed RAM), 2,820 to 3,128 (timer) and
 24,963 to 34,836 (IRQ).
 
+The interpreter then got shorter, which saves instruction cache misses more than anything else:
+
+- N and Z are set in one place (`end_zn` in `core.S`), right before the fetch of the next instruction, and ADC, SBC and the comparisons are there once
+  instead of once per way of addressing. The routines of the instructions went from 16.1 to 9.2 KB.
+- Without the translator, the fetch remembers where the page of the last instruction is in host memory (`ERG_BASE`, `ERG_DELTA`) instead of
+  looking it up each time, and the sign of `ERG_SHIFT` says if page 1 is not work RAM.
+- `_cpu_run` and what follows have their place in the instruction cache (`CORE_PAD`). Eight places made between 123 and 216 lost fields in four games.
+
+| `tests/bench.py`, interpreter alone | Before (6509214) | After |
+| --- | ---: | ---: |
+| Registers | 21,401 | 25,317 |
+| Indexed RAM | 4,409 | 5,980 |
+| Timer | 4,062 | 5,895 |
+| IRQ | 55,363 | 68,177 |
+
+With the translator, games hardly run the interpreter, so little changes there: 293 instead of 307 lost fields in Fray, Asuka 120%, Dracula X and Valis
+(3800 fields, two pads each), where one or two fields are chance.
+
+The translator may only make so many blocks per frame of the guest (`JIT_BLOCKS_PER_FRAME`). A guest without VBlank interrupt has no
+frames, so it got no new blocks before its first one, and was interpreted. It has no time to keep either, so there is no limit
+then. The loops of `tests/bench.py` are such a guest: 196,576 (registers), 120,791 (indexed RAM), 74,938 (timer) and 908,281 (IRQ), from
+16,421, 4,046, 3,380 and 31,632.
+
 ### Valis opening benchmark
 
 Run `python3 tests/valis.py "/path/to/Mugen Senshi Valis - The Legend of a Fantasm Soldier (Japan).cue"`
@@ -810,6 +833,7 @@ instruction there also looks for translated code.
 | --- | --- |
 | `tests/turbo.py` | Results of the turbo-tests in `rom_tests`, which compare with a real console, against the list of known failures. The known ones do not depend on where the code is (four `JIT_PAD`) |
 | `tests/lockstep.py` | Both cores compute the same registers, RAM and VDC state on every card in `tests/roms` |
+| `tests/opcodes.py OLDTREE` | Each instruction of the interpreter does the same as in another version of the source, from random states, also with decimal mode and T, which the translator leaves to the interpreter |
 | `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves and cross banks. Odd seeds use the memory layout of NES ports. Try `--defs=-DJIT_FLUSH_EVERY=37`, and `--memory 2 --defs=-DJIT_TABLES=5` for the Arcade build |
 | `tests/raster.py` | A split screen stays in place on both cores while the guest is busy, a picture that scrolls every line on its own is right, and interrupts do not change pad reads |
 | `tests/sprites.py` | No sprites drop out when the guest is too slow for the display |

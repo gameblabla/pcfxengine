@@ -46,6 +46,13 @@ _cpucore_init:
 	st.w	r0, LOW_CPU+CPU_FRAMES[r0]
 	jmp	[lp]
 
+#if JIT
+	.balign	1024	/* its place in the instruction cache, see RT_PAD */
+#ifndef CORE_PAD
+#define CORE_PAD 272
+#endif
+	.space	CORE_PAD
+#endif
 /* s32 cpu_run(s32 cycles) */
 _cpu_run:
 	addi	-84, sp, sp
@@ -70,9 +77,7 @@ _cpu_run:
 	ld.b	0x0A[ERG_CPU], ERG_A
 	ld.b	0x0C[ERG_CPU], ERG_X
 	ld.b	0x0D[ERG_CPU], ERG_Y
-	ld.b	14[ERG_CPU], ERG_SHIFT
-	xori	1, ERG_SHIFT, ERG_SHIFT
-	shl	1, ERG_SHIFT
+	jal	get_shift
 
 	andi	0xFF, ERG_P, ERG_P
 	andi	0xFF, ERG_A, ERG_A
@@ -80,6 +85,9 @@ _cpu_run:
 	andi	0xFF, ERG_Y, ERG_Y
 
 	st.w	r0, ESTK_TSAVE_A[sp]
+#if !JIT
+	movhi	NO_PAGE, r0, ERG_BASE
+#endif
 
 	/* r6 is the cycles to add to the slice budget. Enter through
 	 * the event path with nothing elapsed to schedule the first span. */
@@ -95,12 +103,174 @@ _cpu_run:
 	.global	event_go, event_mask, event_take, event_step, event_grant, cpu_event, opcode_end
 	.global	_cpu_live, _cpu_live_end, _cpu_live2, _cpu_live2_end
 _cpu_live:
+/* What instructions share is here, next to the fetch of the next one, so that it stays in the instruction cache. */
+/* T: the operand A comes from the zero page. The real A waits on the stack. */
+pfx_t:
+	add	-4, sp
+	st.w	lp, 0[sp]
+	mov	-3, r11
+	shl	ERG_SHIFT, r11
+	add	r11, ERG_LEFT
+	st.b	ERG_A, ESTK_TSAVE_A+4[sp]
+	ori	ZP_BASE, ERG_X, r6
+	jal	_mem_r8
+	andi	0xFF, r10, ERG_A
+	ld.w	0[sp], lp
+	add	4, sp
+	jmp	[lp]
+
+/* ERG_A + ERG_PARAM */
+op_adc:
+	andi	PFLG_D|PFLG_T, ERG_P, r0
+	mov	ERG_PARAM, r11
+	bne	3f
+1:	andi	PFLG_C, ERG_P, r10
+	add	ERG_A, r10
+	xori	0x80, r11, r11
+	add	ERG_PARAM, r10
+	xor	ERG_A, r11
+	mov	r10, r12
+	andi	~(PFLG_V|PFLG_C), ERG_P, ERG_P
+	xor	ERG_A, r12
+	and	r12, r11
+	shr	1, r11
+	andi	PFLG_V, r11, r11
+	or	r11, ERG_P
+	andi	0xFF, r10, ERG_A
+	shr	8, r10
+	or	r10, ERG_P
+	br	end_znt
+3:	andi	PFLG_T, ERG_P, r0
+	be	4f
+	jal	pfx_t
+	mov	ERG_PARAM, r11
+4:	andi	PFLG_D, ERG_P, r0
+	be	1b
+	mov	-1, r11
+	shl	ERG_SHIFT, r11
+	add	r11, ERG_LEFT
+	andi	PFLG_C, ERG_P, r10
+	andi	0xF, ERG_A, r11
+	andi	0xF, ERG_PARAM, r12
+	andi	0xF0, ERG_A, r13
+	andi	0xF0, ERG_PARAM, r14
+	add	r11, r10
+	add	r14, r13
+	add	r12, r10
+	andi	~PFLG_C, ERG_P, ERG_P
+	cmp	10, r10
+	blt	1f
+	add	6, r10
+	addi	0x10, r13, r13
+1:	addi	-0xA0, r13, r0
+	blt	1f
+	addi	0x60, r13, r13
+1:	andi	0xF0, r13, r11
+	andi	0xF, r10, ERG_A
+	or	r11, ERG_A
+	shr	8, r13
+	andi	PFLG_C, r13, r13
+	or	r13, ERG_P
+	br	end_znt
+
+/* ERG_A - ERG_PARAM */
+op_sbc:
+	andi	PFLG_D, ERG_P, r0
+	mov	ERG_PARAM, r11
+	bne	3f
+	andi	PFLG_C, ERG_P, r12
+	xori	PFLG_C, r12, r12
+	mov	ERG_A, r10
+	sub	r12, r10
+	sub	ERG_PARAM, r10
+	andi	~(PFLG_V|PFLG_C), ERG_P, ERG_P
+	xor	ERG_A, r11
+	mov	r10, r12
+	xor	ERG_A, r12
+	and	r12, r11
+	shr	1, r11
+	andi	PFLG_V, r11, r11
+	or	r11, ERG_P
+	andi	0xFF, r10, ERG_A
+	br	op_borrow
+3:	mov	-1, r11
+	shl	ERG_SHIFT, r11
+	add	r11, ERG_LEFT
+	andi	PFLG_C, ERG_P, r11
+	xori	PFLG_C, r11, r11
+	mov	ERG_A, r10
+	sub	r11, r10
+	sub	ERG_PARAM, r10
+	/* r10 = result, only for the carry */
+	andi	0xF, ERG_A, r12
+	andi	0xF, ERG_PARAM, r13
+	sub	r13, r12
+	sub	r11, r12		/* low digit */
+	andi	0xF0, ERG_A, r13
+	andi	0xF0, ERG_PARAM, r14
+	sub	r14, r13		/* high digit */
+	andi	0xF0, r12, r0
+	be	1f
+	add	-6, r12
+1:	andi	0x80, r12, r0
+	be	1f
+	addi	-0x10, r13, r13
+1:	andi	0xF00, r13, r0
+	be	1f
+	addi	-0x60, r13, r13
+1:	andi	~PFLG_C, ERG_P, ERG_P
+	andi	0xF0, r13, ERG_A
+	andi	0xF, r12, r12
+	or	r12, ERG_A
+	shr	8, r10
+	andi	PFLG_C, r10, r10
+	xori	PFLG_C, r10, r10
+	or	r10, ERG_P
+	mov	ERG_A, r10
+	br	end_zn
+
+/* The result is A, or with T a byte of the zero page. */
+end_znt:
+	andi	PFLG_T, ERG_P, r0
+	mov	ERG_A, r10
+	be	end_zn
+	ori	ZP_BASE, ERG_X, r6
+	mov	ERG_A, r7
+	jal	_mem_w8
+	mov	ERG_A, r10
+	ld.h	ESTK_TSAVE_A[sp], ERG_A
+	br	end_zn
+
+/* r10 - ERG_PARAM, only for the flags */
+op_cmp:
+	sub	ERG_PARAM, r10
+	andi	~PFLG_C, ERG_P, ERG_P
+op_borrow:			/* r10 = difference, C is clear */
+	mov	r10, r11
+	shr	8, r11
+	andi	PFLG_C, r11, r11
+	xori	PFLG_C, r11, r11
+	or	r11, ERG_P
+/* The result of an instruction in the low byte of r10: set N and Z. */
+end_zn:
+	andi	~(PFLG_N|PFLG_Z|PFLG_T), ERG_P, ERG_P
+	andi	PFLG_N, r10, r11
+	or	r11, ERG_P
+	andi	0xFF, r10, r0
+	setf	z, r10
+	shl	1, r10
+	or	r10, ERG_P
+	br	opcode_end_skip_T
 opcode_end:
 	andi	~PFLG_T, ERG_P, ERG_P
 opcode_end_skip_T:
 	cmp	0, ERG_LEFT
 	mov	ERG_PC, r6
+#if JIT
 	mov	ERG_PC, r12
+#else
+	mov	ERG_PC, r8
+#endif
 	ble	cpu_event
 #if REG_BOUNDS_CHECKING
 	movea	0xFF00, r0, r10
@@ -141,9 +311,9 @@ opcode_end_skip_T:
 /* Conditional branches wait until 2 clocks after the instruction that sets the flags, and loads until 3 clocks after the
  * one that computes their address (4 after a load). So there is something else in between, mostly loads and moves,
  * which leave the flags alone. */
+#if JIT
 	shr	11, r6			/* loads ignore the low address bits */
 	andi	0x1FFF, ERG_PC, r8
-#if JIT
 /* Is there translated code? */
 	shl	1, r12
 	ld.w	LOW_JTAB[r6], r11
@@ -160,8 +330,13 @@ opcode_end_skip_T:
 	ld.b	0[r6], r10
 	bne	fetch_entry
 #else
-	ld.w	LOW_MPRMAP[r6], r6
-	br	fetch_page
+/* Still in the same page? Then its place in host memory is known. The comparison is unsigned, so it also finds the end of
+ * the bank, where the longest instruction (7 bytes) could reach the next one. */
+	add	ERG_DELTA, r6
+	sub	ERG_BASE, r8
+	addi	-8185, r8, r0
+	ld.b	0[r6], r10
+	bc	cpu_fetch
 #endif
 /* r6 is the operand cursor, and all of the instruction is there. */
 fetch_go:
@@ -190,8 +365,17 @@ fetch_page:
 	/* Could the longest instruction (7 bytes) reach the next bank? */
 	addi	-8185, r8, r0
 	ld.b	0[r6], r10
+#if JIT
 	blt	fetch_go
 	br	fetch_slow
+#else
+	bge	fetch_slow
+	mov	ERG_PC, ERG_BASE
+	mov	r6, ERG_DELTA
+	sub	r8, ERG_BASE
+	sub	ERG_PC, ERG_DELTA
+	br	fetch_go
+#endif
 #if JIT
 fetch_edge:
 	cmp	0, r13
@@ -244,6 +428,23 @@ fetch_slow:
 3:	movea	LOW_FETCH, r0, r6
 	ld.b	0[r6], r10
 	jr	fetch_go
+
+/* Clock shift from g_cpu.speed. Without the translator, the sign (shifts ignore it) says that page 1 is not work RAM. */
+get_shift:
+	ld.b	LOW_CPU+14[r0], ERG_SHIFT
+	xori	1, ERG_SHIFT, ERG_SHIFT
+	shl	1, ERG_SHIFT
+#if !JIT
+	ld.w	LOW_MPRMAP+4[r0], r10
+	ld.w	LOW_MPRWRITE+4[r0], r11
+	addi	-LOW_CPURAM, r10, r0
+	bne	1f
+	cmp	r10, r11
+	be	2f
+1:	movhi	0x8000, ERG_SHIFT, ERG_SHIFT
+2:
+#endif
+	jmp	[lp]
 
 /* r11 = negative cost in instruction cycles. Only the countdown
  * register changes, so operand cursors and temporaries survive. */
@@ -794,8 +995,15 @@ _cpu_run_once:
 	jmp	[lp]
 
 /* Index updates leave the opcode cursor in r6 intact. Handle a following BNE/BEQ without another dispatch, but
- * only when no event is due before it. Read it live (including code executing from RAM). */
+ * only when no event is due before it. Read it live (including code executing from RAM). r10 is the new index. */
 index_end:
+	andi	~(PFLG_N|PFLG_Z), ERG_P, ERG_P
+	andi	PFLG_N, r10, r11
+	or	r11, ERG_P
+	andi	0xFF, r10, r0
+	setf	z, r10
+	shl	1, r10
+	or	r10, ERG_P
 	cmp	0, ERG_LEFT
 	ld.b	1[r6], r10
 	ble	1f
@@ -820,30 +1028,40 @@ index_end:
 
 /* Zero page and stack. Nearly always, page 1 is work RAM, and then the guest address is also the host address.
  * zp_r8 and zp_w8 are mem_r8 and mem_w8 for that page. They keep r6 then. */
+	.macro	PAGE1 reg, map		/* the condition is NOT_RAM if it is not */
+#if JIT
+	ld.w	\map+4[r0], \reg
+	addi	-LOW_CPURAM, \reg, r0
+#else
+	cmp	0, ERG_SHIFT
+#endif
+	.endm
+#if JIT
+#define NOT_RAM bne
+#else
+#define NOT_RAM blt
+#endif
 zp_r8:
-	ld.w	LOW_MPRMAP+4[r0], r10
-	addi	-LOW_CPURAM, r10, r0
+	PAGE1	r10, LOW_MPRMAP
 	ld.b	0[r6], r10
-	bne	1f
+	NOT_RAM	1f
 	jmp	[lp]
 1:	jr	_mem_r8
 zp_w8:
-	ld.w	LOW_MPRWRITE+4[r0], r10
-	addi	-LOW_CPURAM, r10, r0
-	bne	1f			/* the stall is no worse than another store */
+	PAGE1	r10, LOW_MPRWRITE
+	NOT_RAM	1f			/* the stall is no worse than another store */
 	st.b	r7, 0[r6]
 	jmp	[lp]
 1:	jr	_mem_w8
 /* Pointer at r10 in the zero page -> ERG_ADR */
 zp_pointer:
 	andi	0xFF, r10, r6
-	ld.w	LOW_MPRMAP+4[r0], r11
 	addi	1, r10, r10
 	andi	0xFF, r10, r10
-	addi	-LOW_CPURAM, r11, r0
+	PAGE1	r11, LOW_MPRMAP
 	ld.b	LOW_CPURAM[r6], ERG_ADR
 	ld.b	LOW_CPURAM[r10], r11
-	bne	1f
+	NOT_RAM	1f
 	andi	0xFF, ERG_ADR, ERG_ADR
 	shl	8, r11
 	or	r11, ERG_ADR
@@ -866,11 +1084,10 @@ zp_pointer:
 	jmp	[lp]
 
 _cpu_push_int:
-	ld.w	LOW_MPRWRITE+4[r0], r10
 	mov	r6, r7
-	addi	-LOW_CPURAM, r10, r0
+	PAGE1	r10, LOW_MPRWRITE
 	mov	ERG_S, r6
-	bne	1f
+	NOT_RAM	1f
 	st.b	r7, 0[ERG_S]
 	add	-1, ERG_S
 	ori	0x100, ERG_S, ERG_S	/* $20FF wraps to $21FF */
@@ -884,11 +1101,10 @@ _cpu_pop_int:
 	add	1, ERG_S
 	andi	0x21FF, ERG_S, ERG_S
 	ori	0x100, ERG_S, ERG_S	/* $2200 wraps to $2100 */
-	ld.w	LOW_MPRMAP+4[r0], r11
+	PAGE1	r11, LOW_MPRMAP
 	mov	ERG_S, r6
-	addi	-LOW_CPURAM, r11, r0
 	ld.b	0[ERG_S], r10
-	bne	1f
+	NOT_RAM	1f
 	andi	0xFF, r10, r10
 	jmp	[lp]
 1:	add	-4, sp
@@ -1039,6 +1255,9 @@ cpuop_bios:
 	andi	0xFF, ERG_X, ERG_X
 	andi	0xFF, ERG_Y, ERG_Y
 	ld.w	LOW_BIOS_LEFT[r0], ERG_LEFT
+#if !JIT
+	jal	get_shift		/* it may map something else in page 1 */
+#endif
 	mov	1, r10
 	st.b	r10, LOW_RUN[r0]
 	andi	PFLG_I, ERG_P, r0
