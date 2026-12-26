@@ -638,8 +638,8 @@ idle_try:
 	jal	_cpu_kick_check
 	jr	jump_end_T
 
-/* Sleep until an unmasked guest interrupt is pending. The 7up handler
- * moves an interrupt that hits just before the halt past it. */
+/* Sleep until an unmasked guest interrupt is pending, or the display got to its VBlank, which the guest may not
+ * want to know of. The 7up handler moves an interrupt that hits just before the halt past it. */
 	.global	_cpu_wait_irq, _cpu_wait_test, _cpu_wait_end
 _cpu_wait_irq:
 _cpu_wait_test:
@@ -649,6 +649,9 @@ _cpu_wait_test:
 	andi	7, r11, r11
 	and	r11, r10
 	bne	1f
+	ld.b	LOW_CPU+CPU_FRAME_READY[r0], r10
+	cmp	0, r10
+	be	1f
 	halt
 _cpu_wait_end:
 	br	_cpu_wait_test
@@ -713,7 +716,11 @@ block_kick:
 	st.w	lp, 0[sp]
 	jal	_mem_block
 	st.w	r10, 4[sp]
-	jal	_cpu_kick_check
+	add	-1, r10			/* accesses to the VDC and the VCE */
+	ble	1f
+	shl	ERG_SHIFT, r10
+	sub	r10, ERG_LEFT
+1:	jal	_cpu_kick_check
 	ld.w	4[sp], r10
 	ld.w	0[sp], lp
 	add	8, sp

@@ -20,6 +20,19 @@ _mem_text:
 /* If set, makes sure outputs aren't out of bounds. */
 #define MEM_RET_MASKING 0
 
+/* Each access to the VDC or the VCE takes one cycle more. r10 = offset / 256. Translated code goes straight to their
+ * handlers if it knows the address, and has this in the cost of the instruction (video_cycles in jit.c). */
+	.macro	VIDEO_CYCLE
+	cmp	8, r10
+	bnl	1f
+	ld.b	LOW_CPU+14[r0], r1	/* speed */
+	add	-1, r20
+	cmp	0, r1
+	bne	1f
+	add	-3, r20
+1:
+	.endm
+
 	.global	_mem_fetch8
 	.global	_mem_r8
 	.global	_mem_r8_hw
@@ -112,6 +125,7 @@ mem_w8_null_io:
 _mem_r8_io:
 	andi	0x3FF, r10, r6
 	shr	8, r10
+	VIDEO_CYCLE
 	/* r10 is automatically aligned by the CPU */
 	/* r6 is the address, r10 is the I/O device */
 	movhi	hi(_g_iormap), r10, r10
@@ -252,6 +266,7 @@ _mem_w8_hw:
 _mem_w8_io:
 	andi	0x3FF, r10, r6
 	shr	8, r10
+	VIDEO_CYCLE
 	/* r10 is automatically aligned by the CPU */
 	/* r6 is the address, r10 is the I/O device */
 	movhi	hi(_g_iowmap), r10, r10

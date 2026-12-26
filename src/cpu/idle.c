@@ -166,7 +166,9 @@ s32 idle_count(s32 left, s32 cost, u32 counter, int finish)
 void cpu_frame_end(void)
 {
   vdc_frame_end();
-  if(*(volatile u16*)LOW_IDLED || (g_cpu.irq_mask & 2) || !vdc_vblank_enabled()) return;
+  if(!(vdc_regbuf[5] & 0x0C)) return;
+  /* idle_spend holds wait loops, but only if the guest will get this interrupt. */
+  if(*(volatile u16*)LOW_IDLED && vdc_vblank_enabled() && !(g_cpu.irq_mask & 2)) return;
 #if JIT
   jit_ahead();
 #endif

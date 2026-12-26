@@ -899,7 +899,12 @@
 	ld.w	ESTK_BLKLEN[sp], r8 ;\
 	jal	_vdc_try_tia ;\
 	cmp	0, r10 ;\
-	bne	9f ;\
+	be	3f ;\
+	ld.w	ESTK_BLKLEN[sp], r10	/* one more cycle for each access */ ;\
+	shl	ERG_SHIFT, r10 ;\
+	sub	r10, ERG_LEFT ;\
+	br	9f ;\
+3: ;\
 	WHOLE_BLOCK(0) \
 	mov	r0, ERG_PARAM ;\
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\

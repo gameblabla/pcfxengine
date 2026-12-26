@@ -24,7 +24,7 @@ __asm__(".section .text\n\t.space 32\n");
 #define LINES 263
 /* From the start of the VBlank interrupt's line to a raster interrupt, less
  * a line, and from there until BYR is latched for the next line. */
-#define RASTER_PHASE 341
+#define RASTER_PHASE 355	/* the VBlank comes 99 or 100 cycles after the interrupt of the line before it */
 #define LATCH 92
 #define NEVER 0x40000000
 /* Lines that the VBlank handler of a guest may take to set the scroll */

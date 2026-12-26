@@ -180,7 +180,7 @@ static u32 unpack(u16 start, int copying)
       break;
     done = 1;
     if (mode & 1) {
-      left -= 6 + 21 + (mode & 0x80 ? 13 : 15);
+      left -= 6 + 22 + (mode & 0x80 ? 13 : 15);
       if (mode & 0x80)
         vdc_w_hi(0, v);
       else

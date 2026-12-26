@@ -801,6 +801,13 @@ static int vram_word(const Ins *i)
          (i->arg & 0x1C03) == 2 && (i->target & 0x1C03) == 2;
 }
 
+/* Each access to the VDC or the VCE takes the CPU one more cycle than the table says, which has it only for ST0 to ST2.
+ * Accesses through a pointer or an index get there by memintf.S, which adds it. */
+static int video_cycles(int mode, int arg)
+{
+  return mode == AB && is_io(arg) && (arg & 0x1FFF) < 0x800;
+}
+
 /* A few bytes within work RAM, or a pair for the data port of the VDC. Raster
  * interrupts of many games pass their values on like this. */
 static int short_block(const Ins *i)
@@ -2692,6 +2699,7 @@ static int leaf(u16 pc, int *count)
     const u8 *b = block_code + ofs;
     int cls = op_class[*b], kind = optab[*b][0], len = cls & OP_LEN;
     cyc += ((Ins*)op_info[*b])->cyc;
+    if(cls & OP_CHECK) cyc += video_cycles(optab[*b][1], b[1] | b[2] << 8);
     if(cyc > MAXCYC) return 0;
     if(kind == RTS) {
       *count = n;
@@ -2783,10 +2791,11 @@ static int decode(u16 pc, int *end)
       i->arg = b[1] | (b[2] << 8);
       i->target = b[3] | (b[4] << 8);
       i->imm = b[6] ? 0 : b[5];
-      i->cyc += 6 * i->imm;
+      i->cyc += (6 + video_cycles(AB, i->arg) + video_cycles(AB, i->target)) * i->imm;
       break;
     default: i->target = arg;	/* JMP */
     }
+    if(cls & OP_CHECK) i->cyc += video_cycles(i->mode, i->arg);
     /* A branch to the next instruction takes longer when taken and skips
      * nothing to make up for it: the block would not have paid for it. */
     if((may_be_patched(ofs, len) && !live_operand(i, ofs, len)) || ((cls & OP_CHECK) && !translatable(i))
@@ -3033,7 +3042,7 @@ static int words_at(u16 pc)
     0x78, 0x03, 0x00, 0xA5, 0, 0x8D, 0x02, 0x00, 0xA5, 0, 0x8D, 0x03, 0x00, 0x03, 0x02, 0xB1,
     0, 0x8D, 0x02, 0x00, 0xC8, 0xB1, 0, 0x8D, 0x03, 0x00, 0xC8, 0x58, 0xE6, 0, 0xD0, 0x02,
     0xE6, 0, 0xC0, 0x00, 0xD0, 0xDA};
-  int ofs = pc & 0x1FFF, cost = 2;	/* the branch back is taken */
+  int ofs = pc & 0x1FFF, cost = 2 + 4;	/* the branch back is taken, and four stores go to the VDC */
   const u8 *b = block_code + ofs;
   if(*b != 0x78 || io_pages != 1 || ofs + sizeof(code) > 0x2000) return 0;
   int d = b[W_D], p = b[W_P];
@@ -3124,10 +3133,13 @@ static int cost_of(int a, int b)
   while(a < b) {
     int op = block_code[a];
     cost -= cpu_tbl_base[op] >> 24;
-    if(op == 0x73 || op == 0xE3) {
-      cost += 6 * block_code[a + 5];
+    if(op == 0x73 || op == 0xE3) {	/* the latter goes to the VDC */
+      cost += (op == 0xE3 ? 7 : 6) * block_code[a + 5];
       a += 7;
-    } else a += modelen[optab[op][1]];
+    } else {
+      cost += video_cycles(optab[op][1], block_code[a + 1] | block_code[a + 2] << 8);
+      a += modelen[optab[op][1]];
+    }
   }
   return cost;
 }

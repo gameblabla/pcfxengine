@@ -133,6 +133,18 @@ and the next started with the scroll of the status bar. Commands for audio run i
 neither do the few that still wait. Only `CD_BLOCKING` needs it. A replay of a boss scene with its dialogue had this 6 times in 3500 fields, and has it no more.
 `tests/adpcm.c` checks that starting audio takes no time.
 
+The turbo-tests (`tests/turbo.py`) showed three more errors in the timing of raster interrupts:
+
+- Each access to the VDC or the VCE takes one cycle more than the table of the interpreter says. `VIDEO_CYCLE` in `memintf.S` adds it, block transfers add
+  one for each byte, and translated code has it in the cost of the instruction (`video_cycles` in `jit.c`). Before, no test that waits for a certain cycle of a
+  line could get in step.
+- A guest with the VBlank interrupt turned off or masked ran on after the end of its frame, up to the VBlank of the display, without raster interrupts. Now
+  `cpu_frame_end` holds it if CR has the VBlank or the raster interrupt on. `cpu_wait_irq` also returns at the VBlank, as such a guest gets no interrupt then.
+- The VBlank comes 99 or 100 cycles after the raster interrupt of the line before (`RASTER_PHASE`), not 114.
+
+The games lose as many fields as before. When Fray closes a dialogue, its status bar is 16 lines too high for one frame. That is the game: its raster interrupt
+routine ($4111) writes the new scroll first, and only then works out the new line of the split for the next frame.
+
 ## Sprites
 
 The VDC copies its table of sprites from VRAM at the VBlank, if the guest wrote to DVSSR or, with bit 4 of DCR, every time. The
@@ -777,7 +789,7 @@ instruction there also looks for translated code.
 
 | Command | Checks |
 | --- | --- |
-| `tests/turbo.py` | Results of the turbo-tests in `rom_tests`, which compare with a real console, against the list of known failures. `interrupts` 5 and 6 and `bus` 12 also fail at some start times of the ROM |
+| `tests/turbo.py` | Results of the turbo-tests in `rom_tests`, which compare with a real console, against the list of known failures. The known ones do not depend on where the code is (four `JIT_PAD`) |
 | `tests/lockstep.py` | Both cores compute the same registers, RAM and VDC state on every card in `tests/roms` |
 | `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves and cross banks. Odd seeds use the memory layout of NES ports. Try `--defs=-DJIT_FLUSH_EVERY=37`, and `--memory 2 --defs=-DJIT_TABLES=5` for the Arcade build |
 | `tests/raster.py` | A split screen stays in place on both cores while the guest is busy, a picture that scrolls every line on its own is right, and interrupts do not change pad reads |
