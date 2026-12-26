@@ -78,9 +78,17 @@ split. Such loops of BBR and BBS now also count as wait loops (`idle.c`).
 A guest also takes some lines to write BXR and BYR byte by byte. The frame on display keeps its old values
 until the new ones are complete, see `update`.
 
-Random fights of 1500 frames in Valis have about 0.05 broken frames each. The rest comes from new
-code behind jump tables, which `jit_ahead` does not see. This depends on the code layout, so compare several (`.space` in the text section) and many fights. Making late frames
-wait for the next VBlank, or not interrupting the guest early in its frame, did not help.
+When the picture of Valis has scrolled by 16 dots or lines, the game draws its status bar at another place in VRAM and moves the split along. If
+only one of the two is on display, the bar is 16 lines too low or too far to the side for a frame. That was in 10 of 56 random fights of 1500 frames, for
+three reasons, and is in none of 168 now (12 layouts of the code with 14 fights each; it depends on the layout, `.space` in the text section):
+
+- The warning came in time, but the V810 was translating a block, which takes up to 40 lines. `split_soon` in `jit.c` leaves new
+  code to the interpreter from `SPLIT_SOON` lines before the split on, until the guest had its raster interrupt.
+- `vdc_w_line` in `vdc.S` passes the countdown on to C. If the warning came right after it was copied, the handler ended the span, and the write was
+  recorded 30 lines too early, as a split of its own. The next frame then did not match the one on display. These lines are no longer in `_kick_ranges`, nor is `lines_c` in `rt.S`.
+- A guest that is a whole field behind drew the bar in its VBlank handler while the display got there. Its frame now
+  starts after the split if it would start in the last `LATE_START` lines before, 96 instead of 48. Only the Super CD build does this. It costs Asuka 18 more
+  lost fields of 7000 and Dracula X 4 of 11000. Valis loses 105 instead of 114 with all three.
 
 ## Sprites
 
@@ -384,6 +392,17 @@ loads, and to about 215 (mean of six `JIT_PAD`) with 256 KiB, more room for tabl
 The first version of this build took 1.5 times as long, and 7% of the fields had a wrong split. Now that is 0 to 5 of 5000. The stages after that were not
 tried, nor other Arcade Card games.
 
+In the fight with a boss in stage 1 the game ran at less than half its speed, for two reasons:
+
+- The background is bent with a raster interrupt on each line, up to 180 in a row, which take BYR from a table. Each went through two traps of the BIOS, code in work RAM
+  and the interpreter. `rows` in `bios.c` knows this routine (by a checksum) and does all lines up to the next event at once, with `vdc_line_rows` for the
+  splits. `tests/rows.py` checks it.
+- Products come from a table of 128 KiB on the card, some 260 times per frame. That takes three writes to registers and two reads of the port each. The table
+  is in the VRAM of 7up-B, so `rt_card_mul` reads one word instead (`mul_at` in `jit.c`).
+
+From a state at the start of that fight, 90 of 1200 fields are lost instead of 235, and 126 instead of 253 with the player firing. About 47 of
+these are the load of the next section.
+
 ### Block transfers
 
 Those within one bank have been fast for long. `mem_block` in `mem.c` does the ones through several banks and fills with `TAI`, in all builds. Sapphire sets up a
@@ -654,11 +673,12 @@ instruction there also looks for translated code.
 | `tests/unpack.py` | The native decompressor for Valis leaves the same state as the guest code, on random data with interrupts in between |
 | `tests/kernels.py` | The same for the loops in `kernel_at` |
 | `tests/lines.py` | The native raster interrupt handler leaves the same state as the guest code, and the lines it does together show the same picture |
+| `tests/rows.py` | The native version of Sapphire's raster interrupt routine shows the same picture and leaves the same variables as the guest code, and is faster |
 | `tests/cdcopy.py` | The BIOS calls that copy move the right data between the disc, RAM, VRAM and ADPCM RAM |
 | `tests/bios.py` | About 200 calls leave the same registers, variables, VRAM, colors and ADPCM RAM with the native BIOS as the System Card did, of which `tests/bios.json.gz` is a recording. What the card's loops leave behind by chance is listed there and skipped |
 | `tests/onedisc.py` | The disc with two programs starts the right one, also if a game looks for the Arcade Card late, with sound and interrupts running |
 | `tests/saves.py` | Saves get to the chosen place and back after the power was off, also with a full memory or no card. MODE switches lead back to the menu from both programs |
-| `tests/arcade.py` | Random use of the ports, registers and shifter of the Arcade Card gives the same as a model, with addresses around the borders between its kinds of memory |
+| `tests/arcade.py` | Random use of the ports, registers and shifter of the Arcade Card gives the same as a model, with addresses around the borders between its kinds of memory, and so does Sapphire's multiplication |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump, with `v810-objdump` |
 

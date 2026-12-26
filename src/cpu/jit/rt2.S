@@ -303,4 +303,64 @@ _rt_diff:
 	ld.w	0[sp], lp
 	addi	24, sp, sp
 	jmp	[lp]
+
+#if PCE_CD_MEMORY == 2
+/* All of a subroutine that looks up a product in a table on the Arcade Card, if that is in 7up-B. See mul_at.
+ * Data: upper byte of the address, cycles. The block does it if anything is unusual. */
+	.global	_rt_card_mul
+	.balign	4
+_rt_card_mul:
+	ld.w	LOW_AC_HALF[r0], r10
+	movhi	hi(_arcade_ports), r0, r11
+	movea	lo(_arcade_ports), r11, r11
+	cmp	-1, r10
+	bne	9f			/* half a word waits to be written */
+	ld.h	36+8[r11], r10		/* control of port 3: count up the base, by the step */
+	ld.h	36+6[r11], r12
+	andi	0x7F, r10, r10
+	addi	-0x11, r10, r0
+	bne	9f
+	cmp	1, r12
+	bne	9f
+	ld.h	2[lp], r9
+	cmp	r9, ERG_LEFT
+	ble	9f
+	ld.h	0x2000[r0], r12
+	ld.h	0[lp], r13
+	andi	0xFFFF, r12, r12
+	shl	16, r13
+	shl	1, r12
+	add	r13, r12
+	mov	r12, r14
+	shl	11, r14
+	shr	24, r14
+	shl	2, r14
+	ld.w	LOW_AC_PAGES[r14], r14
+	mov	r14, r10
+	shr	29, r10
+	cmp	1, r10
+	bne	9f
+	mov	r12, r10
+	shl	19, r10
+	shr	20, r10
+	add	r10, r14
+	mov	1, r10
+	out.h	r10, 0x500[r0]
+	out.h	r14, 0x504[r0]
+	mov	2, r10
+	out.h	r10, 0x500[r0]
+	sub	r9, ERG_LEFT
+	add	2, r12
+	in.h	0x504[r0], r13
+	st.w	r12, 36[r11]
+	st.h	r13, 0x2002[r0]
+	shr	8, r13
+	andi	0xFF, r13, ERG_A
+	mov	ERG_A, r23
+	mov	0, r22
+	mov	0, r21
+	jr	_rt_rts
+9:	add	12, lp
+	jmp	[lp]
+#endif
 _jit_live2_end:

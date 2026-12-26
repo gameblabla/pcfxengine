@@ -466,4 +466,51 @@ int vdc_line_run(s32 elapsed, int rcr, int want, const u8 *table, volatile u8 *i
   *index = y;
   return want;
 }
+
+#if PCE_CD_MEMORY == 2
+/* n raster interrupts on consecutive lines from guest line (RCR) on, which each set BYR to the next byte of table, with
+ * high in the upper bits. The same as calling vdc_line_write each time. The interrupt on the line
+ * before was the last to write. Returns 0 if that came too late. */
+int vdc_line_rows(int line, int n, const u8 *table, int high)
+{
+  typedef u32 __attribute__((may_alias)) Word;
+  Split *s = &rec[count-1], *l[2];
+  int row = line - 0x40 + 1;	/* where the first takes effect */
+  if(!count || g_cpu.frame_left <= 0 || row < 2 || row + n > LINES - top()
+     || (count > 1 && s->rcr >= RCR_OF(row))) return 0;
+  /* The same place in the frame on display and in one that waits, see vdc_line_write */
+  u32 psw = irq_off();
+  l[0] = RP_LIVE;
+  l[1] = LOW8(LOW_RP_READY) ? RP_SPARE : 0;
+  irq_back(psw);
+  struct Match *m[2];
+  for(int i = 0; i < 2; ++i) if(l[i]) {
+    m[i] = match_of(l[i]);
+    l[i] = find(l[i]);
+  }
+  u32 head = RCR_OF(row) | s->disp << 16, bxr = s->bxr;
+  int base = byr_base, prev = byr_prev;
+  for(; n; --n, ++row, ++head) {
+    u32 y = (high | *table++) & 0x1FF;
+    prev = base;
+    base = (y - row) & 0x1FF;
+    if(base == prev) continue;	/* goes on counting */
+    y = bxr | y << 16;
+    ++s;
+    ((Word*)s)[0] = head;
+    ((Word*)s)[1] = y;
+    for(int i = 0; i < 2; ++i) if(l[i]) {
+      if((++l[i])->rcr == (head & 0xFFFF)) {
+        ((Word*)l[i])[1] = y;
+        ++m[i]->rec;
+        ++m[i]->l;
+      } else l[i] = 0;
+    }
+  }
+  byr_base = base;
+  byr_prev = prev;
+  count = s - rec + 1;
+  return 1;
+}
+#endif
 #endif

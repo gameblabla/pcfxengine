@@ -51,6 +51,20 @@ _jit_cache_end:
 
 /* ---- not live: C may be running ---- */
 
+/* For _rt_lines: a copy of the countdown is only good where interrupts leave it alone. */
+lines_c:
+	add	-4, sp
+	st.w	lp, 0[sp]
+	mov	ERG_LEFT, r6
+	jal	_jit_lines
+	ld.w	0[sp], lp
+	add	4, sp
+	movhi	0x8000, r0, r11
+	cmp	r11, r10
+	be	1f
+	mov	r10, ERG_LEFT
+1:	jmp	[lp]
+
 /* Wait loop taken in translated code: branch PC, loop PC. */
 	.global	_rt_idle
 _rt_idle:
@@ -1238,14 +1252,12 @@ _rt_lines:
 	st.b	ERG_A, 0x0A[ERG_CPU]
 	st.b	ERG_X, 0x0C[ERG_CPU]
 	st.b	ERG_Y, 0x0D[ERG_CPU]
-	mov	ERG_LEFT, r6
 	ld.h	0[lp], r7
-	jal	_jit_lines
+	jal	lines_c
 	movhi	0x8000, r0, r11
 	cmp	r11, r10
 	be	1f
 	add	4, sp
-	mov	r10, ERG_LEFT
 	jr	_rt_rti			/* the handler restores all registers */
 1:	jal	_cpu_kick_check
 	ld.w	0[sp], lp
