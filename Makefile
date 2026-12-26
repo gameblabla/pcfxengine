@@ -75,7 +75,7 @@ else ifeq ($(CPU_CORE),jit)
 # The assembly interpreter plus a translator
 CFLAGS        += -DCPUCORE_ASM=1 -DJIT=1
 ASFLAGS       += -DJIT=1
-OBJECTS       += src/cpu/asm/core.o src/cpu/jit/jit.o src/cpu/jit/rt2.o
+OBJECTS       += src/cpu/asm/core.o src/cpu/jit/jit.o src/cpu/jit/rt2.o src/cpu/jit/loops.o
 endif
 
 ifeq ($(DEBUG),1)
@@ -167,7 +167,8 @@ $(O)src/cpu/asm/core.o: src/cpu/asm/ops.inc.S src/cpu/asm/prims.inc.S src/cpu/as
 $(O)src/cpu/jit/rt2.o: src/cpu/asm/regs.h src/cpu/jit/jit.h
 # Speed comes from a small footprint in the instruction cache here.
 $(O)src/cpu/jit/jit.o: CFLAGS += -O2
-$(O)src/cpu/jit/jit.o: src/cpu/jit/jit.h
+$(O)src/cpu/jit/loops.o: CFLAGS += -O2
+$(O)src/cpu/jit/jit.o $(O)src/cpu/jit/loops.o: src/cpu/jit/jit.h
 $(O)src/rom/tmprom.o: .FORCE
 $(O)src/mem.o $(O)src/io/arcade.o: src/cdmem.h .FORCE
 $(O)src/save.o: src/save.h src/low.h

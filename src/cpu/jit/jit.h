@@ -66,6 +66,10 @@
 /* Blocks in work RAM compare their code only once in a row, see _rt_work. The Arcade build stays
  * as it is: Sapphire hardly has such loops. */
 #define WORK_CHAIN (PCE_CD_MEMORY == 1)
+/* Loops of Fray in C, see loops.c */
+#ifndef FRAY_LOOPS
+#define FRAY_LOOPS (PCE_CD_MEMORY == 1)
+#endif
 #define WORK_BAIL (WORK_CHAIN && !DET && !NO_FAST_EVENT)
 /* A block is translated when it is reached this many times. */
 #ifndef JIT_VISITS

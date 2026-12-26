@@ -964,7 +964,7 @@ extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt
   rt_ldind(void), rt_stiy(void), rt_stind(void), rt_tam1(void),
   rt_pull(void), rt_ld_io(void), rt_ldy(void), rt_ldwy(void), rt_sty(void), rt_jmpw(void),
   rt_diff(void), rt_diffx(void), rt_lz(void), rt_lz_copy(void),
-  rt_mask(void), rt_words(void), rt_lines(void), rt_card_mul(void);
+  rt_mask(void), rt_words(void), rt_lines(void), rt_card_mul(void), rt_loop(void);
 extern void vdc_w_sel(void), vdc_w_lo(void), vdc_w_hi(void), vdc_w_pair(void), vdc_w_both(void), vdc_copy(void);
 extern void vce_w_ctrl(void), vce_w_alo(void), vce_w_ahi(void), vce_w_dlo(void), vce_w_dhi(void);
 
@@ -3000,6 +3000,23 @@ static int lz;	/* what lz_at says about the block */
 
 /* ---- other loops done by hand ---- */
 
+#if FRAY_LOOPS
+/* Does one of the loops in loops.c start here? Returns its number + 1. */
+static int c_loop_at(u16 pc, u16 *start)
+{
+  int loop_at(const u8 *code, u16 pc, u16 *start, u32 *len);
+  u32 len;
+  int n = block_ram && io_pages == 1 ? loop_at(block_code, pc, start, &len) : 0;
+  if(!n) return 0;
+  int from = *start & 0x1FFF, to = from + len;
+  for(int i = from; i < to; ++i) if(patched(i)) return 0;
+  /* A change to any of it has to drop the block. */
+  depends_far(block_bank, from, to - 1);
+  for(int i = from; i < to; ++i) code_map[block_bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
+  return n;
+}
+#endif
+
 static void (*kernel)(void);	/* the routine that runs before the block, or NULL */
 static u16 kernel_data[2];
 
@@ -3188,6 +3205,14 @@ static void kernel_at(int n)
 #if PCE_CD_MEMORY == 2
   if(mul_at(block_pc)) {
     kernel = rt_card_mul;
+    return;
+  }
+#endif
+#if FRAY_LOOPS
+  int loop = c_loop_at(block_pc, &kernel_data[0]);
+  if(loop) {
+    kernel = rt_loop;
+    kernel_data[1] = loop - 1;
     return;
   }
 #endif
