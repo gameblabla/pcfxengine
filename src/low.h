@@ -58,7 +58,8 @@
 #define LOW_JIT_INS	0x5100	/* (MAXINS + 1) * 16 bytes */
 #define LOW_JIT_FAR	0x5400	/* 32 * 32 bytes, see depends_far */
 #define LOW_JIT_FAR_SIZE 0x400
-#define LOW_JIT_SPARSE	0x5800	/* Arcade build: JIT_TABLES * 8 pointers, see new_chunk */
+#define LOW_JIT_CHUNKS	0x5800	/* Arcade build: 3 bytes for each chunk, see jit.c */
+#define LOW_JIT_CHUNKS_SIZE 0x300
 #define LOW_JIT_MARKS	0x5B00	/* CD builds: 4 KiB, see mark_of */
 
 #define LOW_ENCODE	0x6B00	/* CD builds: 49 * 32 bytes, see io/adpcm.h */
