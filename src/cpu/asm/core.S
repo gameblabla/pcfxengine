@@ -313,7 +313,7 @@ cpu_event:
 	ld.b	17[ERG_CPU], r12
 	ori	2, r12, r12
 	st.b	r12, 17[ERG_CPU]
-	movhi	0x4000, r0, r13		/* once per frame */
+	movhi	0x4000, r13, r13	/* once per frame, and it goes on counting for RP_LAG */
 1:	st.w	r13, CPU_RASTER[ERG_CPU]
 event_frame:	/* r10 = elapsed cycles */
 	/* The display gets to the next split before the guest does. Interrupt the guest
@@ -518,13 +518,20 @@ event_irq:
 	be	2f
 	ori	CPUV_IRQ1, r0, r6
 #if !DET
+	/* How long has the guest kept a raster interrupt waiting? */
+	ld.w	CPU_RASTER[ERG_CPU], r13
+	movhi	0x4000, r0, r12
+	sub	r13, r12
+	addi	-RASTER_LAG*455, r12, r0
+	ble	3f
+	mov	0, r12			/* it was something else */
+3:	st.h	r12, LOW_RP_LAG[r0]
 	/* If this one came early for the display, set the raster clock ahead. The guest may
 	 * have kept it waiting, so not before. */
 	ld.b	LOW_RP_LATE[r0], r12
 	cmp	2, r12
 	bne	2f
 	st.b	r0, LOW_RP_LATE[r0]
-	ld.w	CPU_RASTER[ERG_CPU], r13
 	movhi	2, r0, r12
 	cmp	r12, r13
 	bge	2f		/* it was due meanwhile */
@@ -995,8 +1002,8 @@ cpuop_bios:
 	st.b	ERG_A, 0x0A[ERG_CPU]
 	st.b	ERG_X, 0x0C[ERG_CPU]
 	st.b	ERG_Y, 0x0D[ERG_CPU]
+	st.b	r0, LOW_RUN[r0]		/* first: the 7up handler must not end the span after the copy */
 	st.w	ERG_LEFT, LOW_BIOS_LEFT[r0]
-	st.b	r0, LOW_RUN[r0]
 	jal	_bios_trap
 	movea	LOW_CPU, r0, ERG_CPU
 	ld.h	0x04[ERG_CPU], ERG_PC

@@ -27,6 +27,7 @@
 #define LOW_IRQ_STEP	0x113C	/* 2: one more instruction before an interrupt, 1: it ran */
 #define LOW_IDLED	0x113E	/* not 0 if the guest was in a wait loop in this frame, see cpu_frame_end */
 #define LOW_VDC		0x1140	/* flags, register, increment, then 32 registers */
+#define LOW_RP_LAG	0x118C	/* cycles that the guest took to accept the last raster interrupt */
 #define LOW_VCE_ADR	0x1190
 #define LOW_IDLE_NEG	0x1200	/* 64 branches known not to be wait loops */
 /* Replay of raster effects, see io/vdcline.c */
@@ -111,6 +112,9 @@
 #define LATE_START (RASTER_LEAD + 16)
 #endif
 #endif
+/* Lines that a raster interrupt may be kept waiting and still counts as on time */
+#define RASTER_LAG 8
+
 /* As RASTER_LEAD if the split is near the top of the picture */
 #ifndef RASTER_LEAD_TOP
 #define RASTER_LEAD_TOP 16

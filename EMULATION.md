@@ -112,9 +112,20 @@ before. Four things went wrong:
 - A frame that is done before the display gets to its first split is shown at once, but the top of the picture has the old scroll by
   then. If the split belongs to a row of the map, it now stays where the old scroll needs it.
 
-In 8 runs through the first stage (1500 fields each, two layouts) this was in 97 places, and is in none now. Fields without progress went from 1465 to 1292 there. If
-the guest has its interrupts off when the split is due, that is a line late, and one line of the bar shows, as the same delay would do on a PC Engine.
-Asuka loses 261 instead of 254 fields of 7000 on average over 9 layouts. That is due to where the code ends up: the old one with 12 unused bytes in the same place loses 262.
+After that, single lines of the status bar still flashed up at the split, and rarely the bar on screen was 10 to 34 lines too high for a field:
+
+- The guest took its raster interrupt one to four lines late, as a call of the BIOS runs in one go here and Fray turns interrupts off. The split was
+  recorded that much further down. `LOW_RP_LAG` is how long the interrupt had to wait, up to `RASTER_LAG` lines, and is taken off
+  the line of what the handler writes. `CPU_RASTER` goes on counting from 0x40000000 for this.
+- `in_step` moved the split of the frame on display, and `update` wrote the new scroll shortly after. If the picture started in between, it had the old
+  scroll with the new split. Both now happen with interrupts off.
+- `in_step` and `vdc_frame_end` took the last split, that of the status bar on screen, for the one that moves. They now leave it alone.
+- `cpuop_bios` copied the countdown before it cleared `LOW_RUN`. If the warning came between the two, the handler ended the span, but the copy had the old
+  value, and all writes of the BIOS call were recorded too early.
+
+24 runs of 1500 fields (four layouts) show none of either. Asuka loses 1073 instead of 1066 fields of 28000 (four layouts), Fray 462 instead of 470 of 20000, Valis 241
+instead of 260 and Dracula X 148 instead of 147. In the stage of Fray, where the code ends up matters more: 16 runs of 600 fields lost 450 fields before, 539 with
+this and 449 with 32 unused bytes in `vdcline.c`, while such bytes made the old code up to 20% worse.
 
 ## Sprites
 
