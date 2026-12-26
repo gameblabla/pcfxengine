@@ -72,6 +72,11 @@ jit_event:
 	/* The timer goes first. The stack must not wrap. */
 	andi	4, r8, r0
 	be	jit_event_slow
+#if QUIET_TIMER
+	cmp	4, r8
+	be	jit_event_quiet
+5:
+#endif
 	andi	0xFF, ERG_S, r6
 	ld.w	LOW_MPRMAP+28[r0], r15
 	cmp	3, r6
@@ -106,6 +111,13 @@ jit_event:
 jit_event_slow:
 	ldsr	r14, psw
 	jr	jit_leave_slow
+#if QUIET_TIMER
+jit_event_quiet:
+	QUIET	5b, r15, r6
+	andi	~4 & 0xFF, r7, r7
+	movea	-QUIET_CYCLES, r0, ERG_LEFT
+	br	4b
+#endif
 #endif
 
 

@@ -418,6 +418,22 @@ event_irq:
 	be	1f
 	cmp	2, r12
 	be	event_step
+#if QUIET_TIMER
+	cmp	4, r10
+	bne	4f
+	ld.b	LOW_MPRVAL+1[r0], r11
+	cmp	-8, r11
+	bne	4f
+	QUIET	4f, r11, r13
+	ld.b	17[ERG_CPU], r11
+	andi	~4 & 0xFF, r11, r11
+	st.b	r11, 17[ERG_CPU]
+	movea	-QUIET_CYCLES, r0, r11
+	shl	ERG_SHIFT, r11
+	add	r11, ERG_LEFT
+	br	1f
+4:
+#endif
 	ori	CPUV_TIQ, r0, r6
 	andi	0x4, r10, r0
 	bne	2f

@@ -139,7 +139,7 @@ game, `g_cd_mode`, is then a constant.
 
 ### One disc, two programs
 
-The 2 MiB of the Arcade Card take most of the RAM, which leaves the translator a cache of 228 KiB and small tables.
+The 2 MiB of the Arcade Card take most of the RAM, which leaves the translator a cache of 256 KiB and small tables.
 Games without it get 512 KiB and full tables. Code that decides this at run time would be slower for both, so
 the disc has both programs, each with its own constants (`src/disc.S`, `DISC_PART`):
 
@@ -224,6 +224,22 @@ Fields without progress of the guest in the first 5000 of each game, up to the f
 
 The rest is mostly the time before the game itself runs.
 
+Later changes to the translator and the timer, over longer runs with other input (so not comparable with the table above).
+Fields without progress of the guest for two `JIT_PAD` (0 and 264):
+
+| Game | Fields | Before | Now |
+| --- | ---: | ---: | ---: |
+| Valis | 7000 | 146, 115 | 121, 118 |
+| Asuka 120% | 7000 | 461, 444 | 417, 388 |
+| Fray | 5000 | 280, 286 | 228, 237 |
+| Akumajou Dracula X | 11000 | 94, 94 | 95, 94 |
+
+- Fray leaves the timer on at 7 kHz while it loads a stage. The handler of the BIOS does nothing as long as the sound driver is
+  off, but took a third of the time. `QUIET_TIMER` (`regs.h`) ends such interrupts at once. `DET=1` does not have it, so `tests/lockstep.py` and
+  `tests/jitfuzz.py` do not test it.
+- Asuka has so many blocks that depend on code in other banks that the list of them (`far_notes`) was full. Then any change dropped a whole bank.
+- A faster division for `MA_DIV16U` did not help Asuka, and moved the code behind it so that Sapphire lost 12% more fields.
+
 ### The native CD BIOS
 
 `src/bios/bios.c` does the calls of the System Card 3 in C, as well as its interrupt
@@ -303,14 +319,15 @@ same ports in banks $40-$43, and the shifter. The memory is in pages of 8 KiB at
 
 | Place | KiB |
 | --- | ---: |
-| Main RAM, including the space of a HuCard if there is one, which nobody needs once a CD was chosen | 1088 |
+| Main RAM, including the space of a HuCard if there is one, which nobody needs once a CD was chosen | 1040 |
 | KRAM page 1 | 512 |
-| KRAM page 0, between the menu, the disc buffer and ADPCM | 320 |
+| KRAM page 0, between the menu, the disc buffer and ADPCM, and over the text of the menu | 368 |
 | VRAM of 7up-B, which shows nothing | 128 |
 
-To make room, the disc buffer has 16 sectors, not 64, the translator has a cache of 228 KiB and does without `jit_ahead`, and the bytes that a guest changes in its own
+To make room, the disc buffer has 16 sectors, not 64, the translator has a cache of 256 KiB and does without `jit_ahead`, and the bytes that a guest changes in its own
 code are in a hash table. The block tables are sparse: 512 bytes for each 256 of the guest with code in them, instead of 16 KiB for
-a bank. With pieces for 1 KiB the cache had only 168 KiB.
+a bank. With pieces for 1 KiB the cache had only 168 KiB. Converted ADPCM sounds have 48K words of KRAM, and the stack
+has a reserve of 8 KiB, of which Sapphire used about 1.
 
 KRAM and 7up-B only take words, but games write and read bytes in a row. So a byte for an even address waits for the next one
 (`arcade_far_write`), and the last word read is kept. Everything else that uses this memory calls `settle` first.
@@ -344,8 +361,8 @@ its code is translated. About 1 to 2% of the frames with a bomb still show wrong
 Mednafen does not show these. The two-player demo of stage 2, which starts some time after a game over, runs at 95.8%
 including its loads, over three `JIT_PAD`. It was 85.7% before converted ADPCM sounds were kept, sub-Q was asked in the background, addresses that the
 guest rewrites were translated and tables stayed on with a port mapped. The fields without progress of the guest fell from 373 to 150 of about 1450.
-Over the whole demo (4300 fields) they fell from 565 to 330 with the larger cache, the list of far blocks and no flush after
-loads, and the first stage starts 9 to 13 seconds sooner after power-on.
+Over the whole demo (4300 fields) they fell from 565 to 330 with a cache of 228 KiB, the list of far blocks and no flush after
+loads, and to about 215 (mean of six `JIT_PAD`) with 256 KiB, more room for tables and that list, and `QUIET_TIMER`, and the first stage starts 9 to 13 seconds sooner after power-on.
 The first version of this build took 1.5 times as long, and 7% of the fields had a wrong split. Now that is 0 to 5 of 5000. The stages after that were not
 tried, nor other Arcade Card games.
 
@@ -493,7 +510,8 @@ the reasoning behind the design. What was built differs in a few points:
 - A block starts at an address reached twice and runs to the next
   jump, backward branch or unsupported instruction, at most 32
   instructions or 120 cycles. Links between blocks of a page, and to page 7 as long as
-  its bank has never changed, are patched in place. Up to 60 blocks are translated per guest frame.
+  its bank has never changed, are patched in place. Up to 60 blocks are translated per guest frame, or 250 in the Super CD
+  build, where a frame with so much new code is lost anyway and interpreting the rest takes longer. That did not help the Arcade Card build.
 - A block subtracts its cycles first. If a raster interrupt falls inside, it
   leaves to the interpreter, which takes it at the exact instruction. A block
   or wait loop finishes before any other event, so a timer interrupt can come
@@ -559,7 +577,8 @@ frames. `jit_ahead` translates where existing blocks lead while the guest waits 
 VBlank, which cuts the time lost by far. Each address is queued with the banks that the code there
 will see (`comes`), as most calls go to pages whose bank changes all the time. A queue of 256 lost a
 thousand of them at the start of a stage. Following jump tables as well made Valis worse, since many
-entries belong to code that is not loaded, and a store to data that was taken for code drops the bank. A
+entries belong to code that is not loaded, and a store to data that was taken for code drops the bank. Three equal bytes
+of an instruction with operands are taken for free memory (`FF FF FF`) and not followed: that was most of what Valis had in the cache. A
 cache that is half full is emptied after a read from the disc, so that it does not fill up in the middle of a
 stage. Translating fewer blocks per frame instead makes it worse, since
 the interpreter then runs the loops among them. The tables and state of the translator are in low RAM (see `low.h`), and
