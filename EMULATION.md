@@ -139,7 +139,7 @@ game, `g_cd_mode`, is then a constant.
 
 ### One disc, two programs
 
-The 2 MiB of the Arcade Card take most of the RAM, which leaves the translator a cache of 168 KiB and small tables.
+The 2 MiB of the Arcade Card take most of the RAM, which leaves the translator a cache of 228 KiB and small tables.
 Games without it get 512 KiB and full tables. Code that decides this at run time would be slower for both, so
 the disc has both programs, each with its own constants (`src/disc.S`, `DISC_PART`):
 
@@ -308,9 +308,13 @@ same ports in banks $40-$43, and the shifter. The memory is in pages of 8 KiB at
 | KRAM page 0, between the menu, the disc buffer and ADPCM | 320 |
 | VRAM of 7up-B, which shows nothing | 128 |
 
-To make room, the disc buffer has 16 sectors, not 64, the translator has a cache of 168 KiB and does without `jit_ahead`, and the bytes that a guest changes in its own
-code are in a hash table. The block tables are sparse: 2 KiB for each KiB of the guest with code in it, instead of 16 KiB for
-a bank.
+To make room, the disc buffer has 16 sectors, not 64, the translator has a cache of 228 KiB and does without `jit_ahead`, and the bytes that a guest changes in its own
+code are in a hash table. The block tables are sparse: 512 bytes for each 256 of the guest with code in them, instead of 16 KiB for
+a bank. With pieces for 1 KiB the cache had only 168 KiB.
+
+KRAM and 7up-B only take words, but games write and read bytes in a row. So a byte for an even address waits for the next one
+(`arcade_far_write`), and the last word read is kept. Everything else that uses this memory calls `settle` first.
+Sapphire tests the whole card before its first load, which took 8.6 seconds and takes 3.9 now.
 
 Block transfers between the card and RAM or VRAM are done at once, also through two pages, and so are the
 registers that games use most, in assembly. Runs of `LDA $1A00 / STA $0002 / LDA $1A00 / STA $0003`, which copy the
@@ -320,7 +324,8 @@ Sapphire has more code than fits, spread over a dozen banks, and changes some of
 translating the same code again, so:
 
 - A store to translated code that does not change the byte is ignored, and one that does only drops the blocks that
-  depend on it (`drop_blocks`). It used to be the bank. This also applies to the Super CD build.
+  depend on it (`drop_blocks`). It used to be the bank. This also applies to the Super CD build. Blocks that depend on code elsewhere
+  in CD RAM are in a list (`far_notes`), and the bank is only dropped if there are too many changes or notes.
 - The cache is a ring. When it is full, only the oldest 16 KiB are dropped (`make_room`). A word before each block tells where its entry and the
   next block are. Looking through all tables for them took 1.5 fields each time. As the ring drops what is stale anyway, nothing is
   flushed after a read from the disc: Sapphire goes on with much of the same code, and translated it all again for seconds. Jumps from a
@@ -339,6 +344,8 @@ its code is translated. About 1 to 2% of the frames with a bomb still show wrong
 Mednafen does not show these. The two-player demo of stage 2, which starts some time after a game over, runs at 95.8%
 including its loads, over three `JIT_PAD`. It was 85.7% before converted ADPCM sounds were kept, sub-Q was asked in the background, addresses that the
 guest rewrites were translated and tables stayed on with a port mapped. The fields without progress of the guest fell from 373 to 150 of about 1450.
+Over the whole demo (4300 fields) they fell from 565 to 330 with the larger cache, the list of far blocks and no flush after
+loads, and the first stage starts 9 to 13 seconds sooner after power-on.
 The first version of this build took 1.5 times as long, and 7% of the fields had a wrong split. Now that is 0 to 5 of 5000. The stages after that were not
 tried, nor other Arcade Card games.
 
