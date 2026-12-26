@@ -437,7 +437,8 @@ these are the load of the next section.
 
 ### Block transfers
 
-Those within one bank have been fast for long. `mem_block` in `mem.c` does the ones through several banks and fills with `TAI`, in all builds. Sapphire sets up a
+Those within one bank have been fast for long. `mem_block` in `mem.c` does the ones through several banks, fills with `TAI` or with `TII` to the next address, `TDD`, and `TAI` from the
+data ports of the VDC and VCE, in all builds. In a bank that also has translated code, `cd_writable` tells how much can be stored without the translator, and `jit_store` does the rest. Sapphire sets up a
 stage with transfers of 30 KB to VRAM, which took 200 cycles for each byte, half a second in all. C code must not call the
 routines in `vdc.S` and `memintf.S` for this: if an interrupt comes there, `irq_kick` takes R20 for the guest's cycles and changes it.
 `copy_up` is outside of the range that `irq_kick` looks at, so C code may use it. Assembly with a live countdown has to call `_cpu_kick_check` after it.
@@ -496,6 +497,32 @@ instructions reuse the opcode pointer for operands, with bus reads near
 bank boundaries and for I/O. When no event is due, index increments and decrements can execute a following
 BEQ or BNE directly. The branch bytes are read live and its cycles
 are charged separately.
+
+`fetch_slow` collects an instruction that is in I/O or could reach the next bank in a buffer (`LOW_FETCH`), with zeros behind it. So the handlers take their
+operands from the cursor without looking at that.
+
+### Stalls
+
+What helps all games is code without waits, in the interpreter and in the routines that translated code calls (`rt.S`, `vdc.S`):
+
+- A conditional branch waits until 2 clocks after the instruction that sets its flags, 3 after a shift. MOV, MOVEA, MOVHI, loads and stores leave the flags alone and fit in between.
+- A load or store waits until 3 clocks after the instruction that computes its address, a load 4 after one that loads it.
+- A load waits until all writes before it are done. A port takes long, so `_vdc_w_pair` loads first and writes then, which saves about 13 clocks each time.
+- Another 2 KiB page of the DRAM takes 3 clocks. The opcode table (`LOW_OPS`) is in the same one as the pointers of the banks.
+- `_vdc_hot` and `_jit_live` have their place in the instruction cache. 12 bytes more in `_vdc_hot` made a line of the picture late now and then (`tests/rows.py`, seed 14), so keep their size.
+
+Before and after (728fc4d and 2495872), fields without progress of the guest, mean of four `JIT_PAD`. Nothing of this knows a game:
+
+| Game | Fields | Before | After |
+| --- | ---: | ---: | ---: |
+| Valis | 7000 | 92 | 81 |
+| Asuka 120% | 7000 | 283 | 249 |
+| Fray | 5000 | 136 | 127 |
+| Akumajou Dracula X | 8000 | 50 | 43 |
+| Sapphire (demo) | | 214 | 164 |
+
+The loops of `tests/bench.py` with the interpreter alone went from 9,826 to 16,721 (registers), 2,576 to 4,228 (indexed RAM), 2,820 to 3,128 (timer) and
+24,963 to 34,836 (IRQ).
 
 ### Valis opening benchmark
 
@@ -694,7 +721,7 @@ instruction there also looks for translated code.
 
 | Command | Checks |
 | --- | --- |
-| `tests/turbo.py` | Results of the turbo-tests in `rom_tests`, which compare with a real console, against the list of known failures. `interrupts` 5 and 6 also fail at some start times of the ROM |
+| `tests/turbo.py` | Results of the turbo-tests in `rom_tests`, which compare with a real console, against the list of known failures. `interrupts` 5 and 6 and `bus` 12 also fail at some start times of the ROM |
 | `tests/lockstep.py` | Both cores compute the same registers, RAM and VDC state on every card in `tests/roms` |
 | `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves and cross banks. Odd seeds use the memory layout of NES ports. Try `--defs=-DJIT_FLUSH_EVERY=37`, and `--memory 2 --defs=-DJIT_TABLES=5` for the Arcade build |
 | `tests/raster.py` | A split screen stays in place on both cores while the guest is busy, a picture that scrolls every line on its own is right, and interrupts do not change pad reads |
