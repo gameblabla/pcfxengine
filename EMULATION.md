@@ -238,6 +238,15 @@ Fields without progress of the guest for two `JIT_PAD` (0 and 264):
   off, but took a third of the time. `QUIET_TIMER` (`regs.h`) ends such interrupts at once. `DET=1` does not have it, so `tests/lockstep.py` and
   `tests/jitfuzz.py` do not test it.
 - Asuka has so many blocks that depend on code in other banks that the list of them (`far_notes`) was full. Then any change dropped a whole bank.
+- Valis loads its game over program over three banks of the stage, and "continue" loads the same bytes there again. That translated
+  129 KiB once more, as each load dropped the blocks of these banks and the second one also flushed the cache, which was just over half full. Now a bank
+  whose code is replaced within 60 frames of a read from the disc keeps its tables with a copy of the code (`parks` in `jit.c`, 8 banks). When a bank without
+  tables is about to run and all bytes are back that its blocks depend on, they are used again. The flush after a load waits
+  to see if that happens, unless the cache is three quarters full. The same bytes over translated code are also copied at once (`cd_writable`). From
+  "continue" to the stage, 12 or 13 fields are lost instead of 43 to 45, with four `JIT_PAD`. Only the Super CD build has this.
+  To test it, build `tests/jitfuzz.py` with `--defs="-DPARKS=8 -DDROPS_PER_FRAME=0 -DPARK_FRAMES=0x7fffffff -DPARK_AGAIN=0"`.
+- Open: the title of Valis has a raster interrupt in each line, and may run at a quarter of its speed for up to 200 fields before the
+  logo appears. That depends on the field in which START skips the opening: more than 40 fields were lost for 19 of 32 such fields before the change above, and for 22 after it.
 - A faster division for `MA_DIV16U` did not help Asuka, and moved the code behind it so that Sapphire lost 12% more fields.
 
 ### The native CD BIOS

@@ -869,9 +869,9 @@ void ext1_reset(void)
 extern u8 code_map[][0x400], bank_protected[];	/* see jit.c */
 #endif
 
-/* How many of the n bytes from guest address to on can be stored without the
+/* How many of the n bytes at from can be stored at guest address to and after it without the
  * translator or a device noticing? At most up to the end of the bank. */
-u32 cd_writable(u32 to, u32 n, u8 **host)
+u32 cd_writable(u32 to, const u8 *from, u32 n, u8 **host)
 {
   u32 page = to >> 13, ofs = to & 0x1fff;
   u8 *p = g_mpr_write[page];
@@ -879,10 +879,17 @@ u32 cd_writable(u32 to, u32 n, u8 **host)
     n = 0x2000 - ofs;
 #if JIT && PCE_CD_MEMORY
   if (!p && g_mprmap[page] && bank_protected[g_mprmap_val[page]]) {
-    /* Only CD RAM is ever protected. Stop at a byte that was translated. */
+    /* Only CD RAM is ever protected. Stop at a byte that was translated and changes. Games load the same code again. */
     const u8 *map = code_map[g_mprmap_val[page] - 0x68];
     u32 i = ofs, end = ofs + n;
-    while (i < end && !(map[i >> 3] >> (i & 7) & 1))
+#if PCE_CD_MEMORY == 2
+#define SAME(i) 0
+#else
+    from -= ofs;
+    const u8 *old = g_mprmap[page];
+#define SAME(i) (old[i] == from[i])
+#endif
+    while (i < end && (!(map[i >> 3] >> (i & 7) & 1) || SAME(i)))
       i += map[i >> 3] ? 1 : 8 - (i & 7);
     n = (i < end ? i : end) - ofs;
     p = g_mprmap[page];
@@ -922,7 +929,7 @@ static u32 store_reply(u32 to, u32 n)
   typedef u32 alias_word __attribute__((may_alias));
   u8 *host;
   const u8 *from = source + pos;
-  n = cd_writable(to, n, &host);
+  n = cd_writable(to, from, n, &host);
   u32 i = 0;
   if (!(((u32)host ^ (u32)from) & 3)) {
     for (; i < n && ((u32)from + i & 3); ++i)

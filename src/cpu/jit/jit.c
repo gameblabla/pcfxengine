@@ -187,6 +187,33 @@ static void depends_far(int bank, int from, int to)
 }
 #endif
 
+/* Banks whose code was replaced as a whole, with their tables and what the code was. Valis loads its game over program
+ * over a stage, and then the same stage again. As soon as a bank runs with the same code as before, its blocks are used again. */
+#ifndef PARKS
+#define PARKS (PCE_CD_MEMORY == 1 && !CD_OR_HUCARD ? 8 : 0)
+#endif
+#if PARKS
+static struct {
+  u8 code[0x2000], map[0x400], far[32];
+  u8 table[8];	/* as in JIDX */
+  int bank;	/* or 0 */
+  u32 age;
+} parks[PARKS];
+static u32 park_age;
+static int stale;	/* A load found the cache half full: start over with the first new code, unless it was parked */
+static u32 load_frame;	/* of the last read from the disc */
+static u32 unpark_frame[RAM_BANKS];
+#ifndef PARK_FRAMES
+#define PARK_FRAMES 60	/* after a read from the disc */
+#endif
+#ifndef PARK_AGAIN
+#define PARK_AGAIN 60	/* after the bank came back */
+#endif
+static void park(int bank);
+static int unpark(int bank);
+static int new_table(void);
+#endif
+
 static void clear_icache(void)
 {
   __asm__ volatile("ldsr %0, chcw" : : "r"(0x8003));
@@ -338,6 +365,10 @@ static void jit_flush(void)
   old_link_count = 0;
 #endif
   cache_old = 1;
+#if PARKS
+  for(int i = 0; i < PARKS; ++i) parks[i].bank = 0;
+  stale = 0;
+#endif
   ++jit_generation;
   for(int b = 0; b < 256; ++b) if(bank_protected[b]) {
     bank_protected[b] = 0;
@@ -384,9 +415,18 @@ void jit_poll(void)
    * it does not happen later in the game. */
   if(jit_loaded) {
     jit_loaded = 0;
-    if(cache_wrapped || (u32)cache_pos - (u32)jit_cache > JIT_CACHE_SIZE / 2) {
+#if PARKS
+    load_frame = g_cpu.frames;
+#endif
+    u32 used = (u32)cache_pos - (u32)jit_cache;
+    if(used > JIT_CACHE_SIZE / 2) {
 #if PCE_CD_MEMORY
       clear_marks();
+#endif
+#if PARKS
+      /* It may be the same code as before, see parks. */
+      stale = 1;
+      if(used > JIT_CACHE_SIZE / 4 * 3)
 #endif
       jit_flush();
     }
@@ -429,6 +469,101 @@ void jit_reset(void)
 static int drop_blocks(int bank, int ofs);
 #endif
 
+#if PARKS
+static int parked(int t)
+{
+  for(int i = 0; i < PARKS; ++i) if(parks[i].bank)
+    for(int k = 0; k < 8; ++k) if(parks[i].table[k] == t + 1) return 1;
+  return 0;
+}
+
+static int oldest_park(void)
+{
+  int o = 0;
+  for(int i = 1; i < PARKS; ++i) if(!parks[i].bank || (parks[o].bank && (s32)(parks[i].age - parks[o].age) < 0)) o = i;
+  return o;
+}
+
+static int new_table(void)
+{
+  if(tables_used < JIT_TABLES) return tables_used++;
+  for(;;) {
+    for(int t = 0; t < JIT_TABLES; ++t) if(JIDX[table_key[t]] != t + 1 && !parked(t)) return t;
+    int o = 0;
+    for(int i = 0; i < PARKS; ++i) if(parks[i].bank && (!parks[o].bank || (s32)(parks[i].age - parks[o].age) < 0)) o = i;
+    if(!parks[o].bank) break;
+    parks[o].bank = 0;
+  }
+  jit_flush();
+  return tables_used++;
+}
+
+static void protect(int bank, int on)
+{
+  bank_protected[bank] = on;
+  for(int i = 0; i < 8; ++i) if(g_mprmap_val[i] == bank) {
+    if(!on) g_mpr_write[i] = g_hw_write[bank];
+    update_page(i);
+  }
+}
+
+/* Take the blocks of a bank out of use, before its code changes. No lookup or link outside the bank leads there. */
+static void park(int bank)
+{
+  int b = bank - RAM_FIRST, o = oldest_park();
+  u32 *map = (u32*)code_map[b], *far = (u32*)(FAR_MAP + b * 32);
+  const u32 *code = (u32*)g_hwmap[bank];
+  for(int i = 0; i < 0x800; ++i) ((u32*)parks[o].code)[i] = code[i];
+  for(int i = 0; i < 0x100; ++i) ((u32*)parks[o].map)[i] = map[i];
+  for(int i = 0; i < 8; ++i) ((u32*)parks[o].far)[i] = far[i];
+  /* The notes may be gone when it comes back, so the bits have to do. */
+  for(int i = 0; i < far_count; ++i) if((far_notes[i] >> 16 & 31) == (u32)b) {
+    u32 unit = far_notes[i] >> 21;
+    parks[o].far[unit >> 3] |= 1 << (unit & 7);
+  }
+  for(int i = 0; i < 8; ++i) {
+    parks[o].table[i] = JIDX[bank * 8 + i];
+    JIDX[bank * 8 + i] = 0;
+  }
+  parks[o].bank = bank;
+  parks[o].age = ++park_age;
+  memset32(map, 0, 0x400);
+  memset32(far, 0, 32);
+  protect(bank, 0);
+  update_tables();
+}
+
+/* Code in a bank without tables is about to run. If all bytes that the blocks of a parked one depend on
+ * are there again, take that back. */
+static int unpark(int bank)
+{
+  static const u32 bytes[16] = {
+    0, 0xFF, 0xFF00, 0xFFFF, 0xFF0000, 0xFF00FF, 0xFFFF00, 0xFFFFFF,
+    0xFF000000, 0xFF0000FF, 0xFF00FF00, 0xFF00FFFF, 0xFFFF0000, 0xFFFF00FF, 0xFFFFFF00, 0xFFFFFFFF };
+  const u32 *code = (u32*)g_hwmap[bank];
+  for(int i = 0; i < 8; ++i) if(JIDX[bank * 8 + i]) return 0;
+  for(int p = 0; p < PARKS; ++p) if(parks[p].bank == bank) {
+    const u32 *old = (u32*)parks[p].code;
+    int i = 0;
+    for(; i < 0x800; ++i) {
+      u32 differ = code[i] ^ old[i];
+      if(differ && differ & bytes[parks[p].map[i >> 1] >> (i & 1) * 4 & 15]) break;
+    }
+    if(i < 0x800) continue;
+    u32 *map = (u32*)code_map[bank - RAM_FIRST], *far = (u32*)(FAR_MAP + (bank - RAM_FIRST) * 32);
+    for(i = 0; i < 0x100; ++i) map[i] = ((u32*)parks[p].map)[i];
+    for(i = 0; i < 8; ++i) far[i] = ((u32*)parks[p].far)[i];
+    for(i = 0; i < 8; ++i) JIDX[bank * 8 + i] = parks[p].table[i];
+    parks[p].bank = 0;
+    unpark_frame[bank - RAM_FIRST] = g_cpu.frames;
+    protect(bank, 1);
+    update_tables();
+    return 1;
+  }
+  return 0;
+}
+#endif
+
 /* Store to a bank with translated code in it. */
 void jit_store(u16 adr, u8 val)
 {
@@ -445,6 +580,14 @@ void jit_store(u16 adr, u8 val)
   set_mark(bank, ofs);
   ++jit_generation;
   int few = drop_blocks(bank, ofs);	/* looks at the old code */
+#if PARKS
+  /* Not if the guest patches its own code: that only settles with a new translation, see marks. */
+  if(!few && g_cpu.frames - load_frame < PARK_FRAMES && g_cpu.frames - unpark_frame[bank - RAM_FIRST] >= PARK_AGAIN) {
+    park(bank);	/* with the old code */
+    g_hwmap[bank][ofs] = val;
+    return;
+  }
+#endif
   g_hwmap[bank][ofs] = val;
   if(few) {
     map[ofs >> 3] &= ~(1 << (ofs & 7));
@@ -3537,7 +3680,21 @@ static u32 translate(u16 pc, u32 tab)
   if(!tab) return 0;
   if(tab == 2) {
     /* First visit to this bank: only count. */
-#if PCE_CD_MEMORY == 2
+#if PARKS
+    if(IS_RAM(bank)) {
+      if(unpark(bank)) {
+        stale = 0;
+        if(JIDX[bank * 8 + page]) return 0;	/* found there from now on */
+      } else if(stale) {
+        stale = 0;
+        if(g_cpu.frames - load_frame < PARK_FRAMES) {
+          jit_flush();
+          return 0;
+        }
+      }
+    }
+    int t = new_table();
+#elif PCE_CD_MEMORY == 2
     int t = new_table();
 #else
     if(tables_used == JIT_TABLES) jit_flush();
@@ -3713,7 +3870,7 @@ void jit_ahead(void)
     int page = pc >> 13, bank = c.bank[page - 2], n = JIDX[bank * 8 + page];
     if(page == 7 && g_mprmap_val[7] != bank) continue;
     if(n ? jit_tables[n - 1][pc & 0x1FFF] > 0 || jit_tables[n - 1][pc & 0x1FFF] == -9
-         : tables_used > JIT_TABLES - 4) continue;
+         : tables_used > JIT_TABLES - 4 && !PARKS) continue;
     /* Free memory is no code: $FF is a branch, and following it to the next ones filled half of the cache in Valis. */
     const u8 *code = g_hwmap[bank] + (pc & 0x1FFF);
     if((op_class[*code] & OP_LEN) > 1 && (pc & 0x1FFF) < 0x1FFE && code[1] == *code && code[2] == *code) continue;

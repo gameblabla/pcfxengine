@@ -221,7 +221,7 @@ static void store(u16 to, const u8 *from, u32 n)
 {
   while (n) {
     u8 *host;
-    u32 k = cd_writable(to, n, &host);
+    u32 k = cd_writable(to, from, n, &host);
     if (k)
       copy(host, from, k);
     else {	/* over code that was translated, or into the zero page or stack */
