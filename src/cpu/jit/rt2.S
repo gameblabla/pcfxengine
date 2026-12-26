@@ -121,6 +121,51 @@ jit_event_quiet:
 #endif
 
 
+#if WORK_CHAIN
+/* A block of code in work RAM starts here, see emit_same. Stores there are not checked, so it
+ * has to compare its code. But if the last block was one of these as well, came straight here and stored nothing
+ * where such code is (LOW_CHAINED), this one can only have changed if it did before that one compared
+ * its own, and so on. So each block remembers the chain in which it compared its code last. Everything else
+ * that runs in between, like an interrupt, the interpreter or code elsewhere, starts a new chain,
+ * as it does not set LOW_CHAINED.
+ * Data: PC, 0, that chain, distance to the block, then as for rt_same. _rt_work_new always compares. */
+	.global	_rt_work, _rt_work_new, _rt_rts_work
+	.balign	4
+_rt_work:
+	ld.h	LOW_CHAINED[r0], r11
+	ld.w	LOW_CHAIN[r0], r10
+	ld.w	4[lp], r12
+	cmp	0, r11
+	be	1f
+	st.h	r0, LOW_CHAINED[r0]
+	cmp	r10, r12
+	bne	2f
+	ld.w	8[lp], r11
+	add	r11, lp
+	jmp	[lp]
+_rt_work_new:
+	ld.w	LOW_CHAIN[r0], r10
+	st.h	r0, LOW_CHAINED[r0]
+1:	add	1, r10
+	st.w	r10, LOW_CHAIN[r0]
+2:	st.w	r10, 4[lp]
+	addi	-4, lp, r7
+	addi	12, lp, lp
+	jr	rt_same_runs
+
+/* RTS of a block that may go on with the chain, if it returns to work RAM */
+	.balign	4
+_rt_rts_work:
+	addi	-0x21FE, ERG_S, r0
+	bge	1f
+	ld.b	2[ERG_S], r11
+	addi	-0x22, r11, r11
+	addi	-0x1D, r11, r0		/* $3FFF + 1 is not */
+	bc	1f
+	st.h	ERG_S, LOW_CHAINED[r0]	/* never 0 */
+1:	jr	_rt_rts
+#endif
+
 /* A difference of two 16-bit table entries with split bytes, as in a multiply
  * with tables of squares: SEC / LDA (p),Y / SBC (p+4),Y / STA d / LDA (p+2),Y /
  * SBC (p+6),Y. r12 = host address of p, which is 3 past a multiple of 4, and

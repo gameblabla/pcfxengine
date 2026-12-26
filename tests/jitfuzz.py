@@ -409,6 +409,36 @@ def routines(r, base, ram, start, limit, nes):
         out += g.code
 
 
+def chains(seed):
+    """Loops for $3D00 that stay in work RAM and change the subroutine they call. Its blocks compare their code
+    only once in a row unless a store may have hit it. Five bytes change each time, as the translator
+    reads up to four when they are needed."""
+    r = random.Random(~seed)
+    out, entries = bytearray(), []
+    kinds = list(range(5))
+    r.shuffle(kinds)
+    for kind in kinds:
+        # LDX #n / JSR sub / TXA / AND #7, or NOP / CPX #m / BNE over / store / over: DEX / BNE to the JSR / RTS / sub
+        at, n, zp = 0x3D00 + len(out), r.randrange(24, 64), r.randrange(0x70)
+        m, size = n // 2, (15, 15, 35, 50, 43)[kind]
+        sub, count = at + 14 + size, 0x2300 + r.randrange(0x80)
+        store = [0xA9, sub & 255, 0x85, 0x9E, 0xA9, sub >> 8, 0x85, 0x9F] if kind == 4 else []
+        for k in range(1, 10, 2):
+            v = W16(sub + k)
+            store += [[0xEE, *v], [0xFE, *W16(sub + k - m)], [0xAD, *v, 0x1A, 0x8D, *v],
+                      [0xEE, *W16(count), 0x73, *W16(count), *v, 1, 0], [0xA0, k, 0xB1, 0x9E, 0x1A, 0x91, 0x9E]][kind]
+        assert len(store) == size
+        code = bytes([0xA2, n, 0x20, *W16(sub), *((0xEA, 0xE0, m) if kind == 1 else (0x8A, 0x29, 7)), 0xD0, size, *store, 0xCA, 0xD0, 0x100 - 11 - size, 0x60])
+        assert sub == at + len(code)
+        for op in (0xA9, 0x49, 0x69, 0x49, 0x69):
+            code += bytes([op, r.randrange(256)])
+        code += bytes([0x45, zp, 0x85, zp, 0x60])
+        if len(out) + len(code) <= 0x100:
+            entries.append(at)
+            out += code
+    return out, entries
+
+
 def card(seed, work=False):
     r = random.Random(seed)
     nes = seed & 1
@@ -445,6 +475,9 @@ def card(seed, work=False):
             stub = 0x1400 + 16 * i
             banks[5][stub:stub+10] = bytes([0x73, *W16(0xA000 + at), 0x00, 0x3E, len(g.code), 0, 0x4C, 0x00, 0x3E])
             calls += [0xA000 + stub] * 4
+        code, entries = chains(seed)
+        banks[7][0xD00:0xD00+len(code)] = code
+        calls += entries * 3
     r.shuffle(calls)
     b = bytearray()
     b += bytes([0x78, 0xD4, 0xD8, 0xA9, 0xFF, 0x53, 0x10 if nes else 0x01,

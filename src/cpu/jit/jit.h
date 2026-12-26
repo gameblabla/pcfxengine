@@ -63,6 +63,9 @@
 #ifndef RT2_PAD
 #define RT2_PAD 256
 #endif
+/* Blocks in work RAM compare their code only once in a row, see _rt_work. The Arcade build stays
+ * as it is: Sapphire hardly has such loops. */
+#define WORK_CHAIN (PCE_CD_MEMORY == 1)
 /* A block is translated when it is reached this many times. */
 #ifndef JIT_VISITS
 #define JIT_VISITS 2

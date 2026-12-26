@@ -168,6 +168,9 @@ idle_call_try:
  * r13 = entry. Returns its host address in r13, or 0. Preserves the guest
  * registers. */
 jit_miss:
+#if WORK_CHAIN
+	st.h	r0, LOW_CHAINED[r0]
+#endif
 	cmp	2, r11
 	bnh	1f
 	cmp	-9, r13
@@ -1256,6 +1259,8 @@ _rt_lines:
 _rt_same:
 	addi	-4, lp, r7
 	add	4, lp
+	.global	rt_same_runs
+rt_same_runs:
 1:	ld.h	0[lp], r9
 	ld.h	2[lp], r12
 	add	4, lp

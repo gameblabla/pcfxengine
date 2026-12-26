@@ -250,6 +250,12 @@ Fields without progress of the guest for two `JIT_PAD` (0 and 264):
   an iteration of its loop changes nothing. This one starts with `TXA / CMP $03`, so nobody reads the A and flags from before it, and translated code
   never stores the right ones. If they differed on the way in, the loop did not count as waiting for the whole second. Now it is enough that
   the second iteration changes nothing (`TRY_TWICE`). Only the Super CD build has this.
+- Asuka unpacks its first pictures with a loop in work RAM. Each of its blocks compared its code on every entry, five times for each pass, which took
+  a third of the time. Now a block compares once per chain (`_rt_work` in `rt2.S`, `chain` in `jit.c`): as long as blocks in work RAM go straight from one to the next, and
+  store only to known addresses without such code, nothing can have changed it. Anything else in between starts a new chain. Asuka loses 355 fields of 7000
+  instead of 398 (mean of 11 `JIT_PAD`), Dracula X 92 instead of 94 (4 `JIT_PAD`), and Valis and Fray as many as before. Only the Super CD build has this. `chains` in `tests/jitfuzz.py` tests it.
+- Means over fewer than about 8 `JIT_PAD` do not show differences below 5 fields for Asuka: one run varies by 15. Moving the translator in the instruction cache by steps of 128 bytes
+  changed Valis and Fray by 3 fields at most.
 - A faster division for `MA_DIV16U` did not help Asuka, and moved the code behind it so that Sapphire lost 12% more fields.
 
 ### The native CD BIOS
