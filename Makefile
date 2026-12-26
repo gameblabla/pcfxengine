@@ -88,6 +88,8 @@ endif
 
 CFLAGS        += -std=gnu99 -ffreestanding
 
+# At the end, see there
+OBJECTS       += src/copy.o
 OBJECTS       := $(addprefix $(O),$(OBJECTS))
 
 ELF_TARGET     = $(O)fxeng.elf

@@ -59,7 +59,11 @@ enum {
 #define SET(a, v) do { u32 v_ = (v); V(a) = v_; V((a) + 6) = v_ >> 8; } while (0)
 #define ONE(a) R((a) + (sub ? SUB2 : 0))	/* not for each channel */
 
+#ifdef PSG_TEST
 static void psg(int reg, u8 v) { bios_w8(0x1FE800 | reg, v); }
+#else
+static void psg(int reg, u8 v) { psg_io_w(reg, v); }	/* It leaves r20 alone, so there is no need for trap.S. */
+#endif
 
 static void pick(int channel)
 {

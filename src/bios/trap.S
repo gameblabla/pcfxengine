@@ -23,6 +23,15 @@
 	.endm
 
 	GUEST	_bios_r8, _mem_r8_hw
+/* The same for an address in the I/O bank, without looking that up, and what each interrupt needs */
+	GUEST	_bios_io_r, io_r
+	GUEST	_bios_io_w, io_w
+	GUEST	_bios_status, _vdc_io_r
+	GUEST	_bios_pads, _ioprt_pads
+io_r:	mov	r6, r10
+	jr	_mem_r8_io
+io_w:	mov	r6, r10
+	jr	_mem_w8_io
 	GUEST	_bios_w8, _mem_w8_hw
 	GUEST	_bios_store, _mem_w8
 	GUEST	_bios_setmpr, _mem_setmpr

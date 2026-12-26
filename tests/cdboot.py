@@ -96,8 +96,10 @@ def check():
             hz = audio.getframerate()
             # Ignore boot audio. KING runs at about 31.47 kHz before
             # division, so expect ~164 Hz for just over 1.5 seconds.
+            # From its start on, which has a short gap while the first slices are converted
+            start = next(i for i in range(len(pcm)//2, len(pcm)) if abs(pcm[i]) > 250)
             windows = []
-            for i in range(len(pcm)//2, len(pcm)-hz//10, hz//10):
+            for i in range(start, len(pcm)-hz//10, hz//10):
                 part = pcm[i:i+hz//10]
                 if max(part) - min(part) > 500:
                     windows.append(sum(a < 0 <= b for a, b in zip(part, part[1:])))

@@ -202,20 +202,6 @@ static void set_word(u16 at, u32 v)
   R(at + 1) = v >> 8;
 }
 
-static void copy(u8 *to, const u8 *from, u32 n)
-{
-  typedef u32 __attribute__((may_alias)) Word;
-  if (!(((u32)to | (u32)from) & 3))
-    for (; n >= 16; n -= 16, to += 16, from += 16) {
-      ((Word*)to)[0] = ((const Word*)from)[0];
-      ((Word*)to)[1] = ((const Word*)from)[1];
-      ((Word*)to)[2] = ((const Word*)from)[2];
-      ((Word*)to)[3] = ((const Word*)from)[3];
-    }
-  while (n--)
-    *to++ = *from++;
-}
-
 /* Copy n bytes to the guest */
 static void store(u16 to, const u8 *from, u32 n)
 {
@@ -223,7 +209,7 @@ static void store(u16 to, const u8 *from, u32 n)
     u8 *host;
     u32 k = cd_writable(to, from, n, &host);
     if (k)
-      copy(host, from, k);
+      copy_up(host, from, k);
     else {	/* over code that was translated, or into the zero page or stack */
       bios_store(to, *from);
       k = 1;
@@ -242,8 +228,8 @@ static u8 fetch(u16 at)
 
 /* ---- video ---- */
 
-static void io_w(u32 reg, u8 v) { bios_w8(0x1FE000 | reg, v); }
-static u8 io_r(u32 reg) { return bios_r8(0x1FE000 | reg); }
+static void io_w(u32 reg, u8 v) { bios_io_w(reg, v); }
+static u8 io_r(u32 reg) { return bios_io_r(reg); }
 
 static void vdc_word(u32 v)
 {
@@ -270,6 +256,10 @@ static void vram_words(const u8 *from, u32 n)
   u16 *vdc = (u16*)LOW_VDC, word = 0;
   if (!n)
     return;
+  if (!((u32)from & 1)) {
+    to_vram(from, n * 2);
+    return;
+  }
   vdc[2] += vdc[1] * n;
   for (; n; --n, from += 2)
     out16(0x404, word = from[0] | from[1] << 8);
@@ -367,12 +357,23 @@ static void color_command(void)
       continue;
     io_w(0x402, 0);
     io_w(0x403, sprites);
-    for (u32 i = 0; i < n; ++i)
+    for (u32 i = 0; i < n;) {
+      u16 from = at + i;
+      const u8 *page = g_mprmap[from >> 13];
+      u32 k = least(n - i, 0x2000 - (from & 0x1FFF)) & ~1;
+      if (!read && page && !(i & 1) && k) {
+        /* Fray sends all 512 colors in every frame of a scene, and few of them change. */
+        vce_tia(page + (from & 0x1FFF), 0, k);
+        i += k;
+        continue;
+      }
       if (read) {
         u8 v = io_r(0x404 | (i & 1));
-        store(at + i, &v, 1);
+        store(from, &v, 1);
       } else
-        io_w(0x404 | (i & 1), fetch(at + i));
+        io_w(0x404 | (i & 1), fetch(from));
+      ++i;
+    }
     charge(n * 6);
   }
   R(COLOR_CMD) = 0;
@@ -397,10 +398,7 @@ static void sprite_put(void)
  * read as the first. */
 static int read_pads(void)
 {
-  io_w(0x1000, 1);
-  u8 pad = io_r(0x1000) << 4;
-  io_w(0x1000, 0);
-  pad = ~(pad | (io_r(0x1000) & 15));
+  u8 pad = ~bios_pads();
   for (int i = 0; i < 5; ++i) {
     u8 old = R(PAD + i);
     R(PAD_OLD + i) = old;
@@ -1384,7 +1382,7 @@ static void irq1(int stage)
   switch (stage) {
   case IRQ1:
     charge(120);
-    Z(VDC_STATUS) = io_r(0);
+    Z(VDC_STATUS) = bios_status(0);
     if (!(Z(VDC_STATUS) & 0x20))
       goto raster;
     bios_vdc_w(5, Z(CR_LOW) | Z(CR_HIGH) << 8);
@@ -1739,7 +1737,6 @@ static void boot_load(void)
 
 /* ---- calls ---- */
 
-/* Calls that return at once. Returns 0 for the others. */
 /* ---- arithmetic ----
  *
  * As the card does it, step by step, since games may look at what is left in the
@@ -1767,72 +1764,114 @@ static void bit80(void) { P = (P & ~(PFLG_Z | PFLG_V)) | PFLG_N | (A & 0x80 ? 0 
 /* 0 less the word at zero page z */
 static void negate(u8 z, int bytes)
 {
-  set_c(1);
-  for (int i = 0; i < bytes; ++i)
-    A = Z(z + i) = op_sbc(0, Z(z + i));
+  u32 v = Z(z) | Z(z + 1) << 8, m;
+  if (bytes == 4)
+    v |= Z(z + 2) << 16 | Z(z + 3) << 24;
+  else
+    v <<= 16;	/* so the sign is in the same place */
+  m = v;
+  v = -v;
+  u32 r = v;
+  if (bytes == 2)
+    r >>= 16;
+  for (int i = 0; i < bytes; ++i, r >>= 8)
+    Z(z + i) = r;
+  A = v >> 24;
+  P = (P & ~(PFLG_N | PFLG_V | PFLG_Z | PFLG_C)) | (A & PFLG_N) | (A ? 0 : PFLG_Z) | (m ? 0 : PFLG_C) | ((m & v) >> 31 ? PFLG_V : 0);
 }
 
+/* The rest is done at once, but leaves what the loops of the card do: A and V are from the last addition
+ * or subtraction, and the counter in X or Y is 0. */
+static void over(u32 a, u32 m, u32 r)	/* V of a + m = r, in bit 7 */
+{
+  P &= ~PFLG_V;
+  if (~(a ^ m) & (a ^ r) & 0x80)
+    P |= PFLG_V;
+}
+
+/* A times X, to CX */
 static void mul8(void)
 {
-  Z(CL) = A;
-  A = 0;
-  Y = 8;
-  do {
-    A = op_asl(A);
-    SWAP();
-    A = op_rol(A);
-    SWAP();
-    if (P & PFLG_C) {
-      set_c(0);
-      A = op_adc(A, Z(CL));
-      if (P & PFLG_C)
-        set_nz(++X);
-    }
-    set_nz(--Y);
-  } while (Y);
-  Z(CH) = X;
-  Z(CL) = A;
+  u32 m = A, x = X, p = m * x, k = x;
+  int c = 0;
+  if (x) {
+    u32 q = p;	/* when the lowest bit of X that is set was added, the last to do so */
+    for (; !(k & 1); k >>= 1)
+      q >>= 1;
+    over(q - m, m, q);
+    if (x & 1)
+      c = ((p - m) & 0xFF) + m > 0xFF;
+  }
+  Y = 0;
+  P = (P & ~(PFLG_N | PFLG_C)) | PFLG_Z | c;
+  Z(CL) = A = p;
+  Z(CH) = X = p >> 8;
 }
 
+/* AX times BX, to CX and DX */
 static void mul16(void)
 {
-  Z(CL) = Z(CH) = Z(DL) = Z(DH) = 0;
-  Z(0xEC) = LD(A, Z(AL));
-  Z(0xED) = LD(A, Z(AH));
-  LD(X, 16);
-  do {
-    Z(0xED) = op_ror(Z(0xED));
-    Z(0xEC) = op_ror(Z(0xEC));
-    if (P & PFLG_C) {
-      set_c(0);
-      A = Z(DL) = op_adc(LD(A, Z(DL)), Z(BL));
-      A = Z(DH) = op_adc(LD(A, Z(DH)), Z(BH));
+  u32 a = Z(AL) | Z(AH) << 8, b = Z(BL) | Z(BH) << 8, p = a * b;
+  Z(0xEC) = P & PFLG_C;
+  Z(0xED) = 0;
+  A = 0;
+  if (a) {
+    u32 before = p, after = p;	/* the upper half when the highest bit of AX was added */
+    u32 top = b;
+    for (u32 k = a; k >>= 1;) {
+      after >>= 1;
+      top <<= 1;
     }
-    for (int z = DH; z >= CL; --z)
-      Z(z) = op_ror(Z(z));
-    set_nz(--X);
-  } while (X);
+    before = (p - top);
+    for (u32 k = a; k >>= 1;)
+      before >>= 1;
+    A = after >> 8;
+    over(before >> 8, b >> 8, after >> 8);
+  }
+  X = 0;
+  P = (P & ~(PFLG_N | PFLG_C)) | PFLG_Z;
+  Z(CL) = p;
+  Z(CH) = p >> 8;
+  Z(DL) = p >> 16;
+  Z(DH) = p >> 24;
 }
 
-/* CX by $EC, the quotient in CX and the rest in DX */
+/* CX by $EC, the quotient in CX and the rest in DX. CX and the carry are twice the number. */
 static void div16(void)
 {
-  Z(DL) = Z(DH) = 0;
-  LD(X, 16);
-  do {
-    Z(DL) = op_rol(Z(DL));
-    Z(DH) = op_rol(Z(DH));
-    op_cmp(LD(A, Z(DH)), Z(0xED));
-    if (P & PFLG_Z)
-      op_cmp(LD(A, Z(DL)), Z(0xEC));
-    if (P & PFLG_C) {
-      A = Z(DL) = op_sbc(LD(A, Z(DL)), Z(0xEC));
-      A = Z(DH) = op_sbc(LD(A, Z(DH)), Z(0xED));
+  u32 n = (P & PFLG_C) << 15 | Z(CH) << 7 | Z(CL) >> 1, d = Z(0xEC) | Z(0xED) << 8, q, r;
+  if (d - 1 < 0x8000) {
+    q = n / d;
+    r = n - q * d;
+    if (q) {	/* the last subtraction */
+      u32 k = q, m = n;
+      for (; !(k & 1); k >>= 1)
+        m >>= 1;
+      m -= k * d;
+      over((m + d) >> 8, ~d >> 8, m >> 8);
     }
-    Z(CL) = op_rol(Z(CL));
-    Z(CH) = op_rol(Z(CH));
-    set_nz(--X);
-  } while (X);
+    A = !(q & 1) && r >> 8 == d >> 8 ? r : r >> 8;
+  } else {	/* The rest has no room for bit 16, which the card loses. */
+    r = q = 0;
+    for (int i = 0; i < 16; ++i) {
+      r = (r << 1 | (n >> 15 & 1)) & 0xFFFF;
+      n <<= 1;
+      q <<= 1;
+      if (r >= d) {
+        over(r >> 8, ~d >> 8, (r - d) >> 8);
+        r -= d;
+        ++q;
+        A = r >> 8;
+      } else
+        A = r >> 8 == d >> 8 ? r : r >> 8;
+    }
+  }
+  X = 0;
+  P = (P & ~(PFLG_N | PFLG_C)) | PFLG_Z;
+  Z(CL) = q;
+  Z(CH) = q >> 8;
+  Z(DL) = r;
+  Z(DH) = r >> 8;
 }
 
 static void sqrt_digits(void)
@@ -1881,7 +1920,7 @@ static const u8 arctangents[65] = {
   45
 };
 
-static void math(int n)
+static void __attribute__((noinline)) math(int n)
 {
   R(0x22BB) = g_mprmap_val[6];
   set_nz(A);
@@ -2131,7 +2170,7 @@ static void backup(int n)
     }
     /* The card writes zeros until one does not stay. */
     memset32(g_backup, 0, BACKUP_SIZE);
-    copy(g_backup, (const u8*)"HUBM", 4);
+    copy_up(g_backup, (const u8*)"HUBM", 4);
     bram_set(0x8004, 0x8000 + BACKUP_SIZE);
     bram_set(0x8006, 0x8010);
     bram_set(0x8010, 0);
@@ -2243,6 +2282,7 @@ static void backup(int n)
 }
 #undef P
 
+/* Calls that return at once. Returns 0 for the others. */
 static int simple(int n)
 {
   u8 a = A;
@@ -2405,15 +2445,10 @@ static int simple(int n)
   return 1;
 }
 
-void bios_trap(void)
+static void __attribute__((noinline)) call(int n)
 {
-  const u8 *code = g_mprmap[g_cpu.pc >> 13];
-  int n = code ? code[g_cpu.pc & 0x1FFF] : 0;
-  if (!g_cd_mode || !code || g_mprmap_val[g_cpu.pc >> 13] != (n == PRINT))
-    return;	/* anywhere else it does nothing */
-  charge(BIOS_STAT_CYCLES);
   if (simple(n))
-    goto done;
+    return;
   switch (n) {
   case RESET: boot(); break;
   case CD_BASE: {
@@ -2499,7 +2534,6 @@ void bios_trap(void)
     print_list();
     rts();
     break;
-  case IRQ1: case IRQ1_VSYNC: case IRQ1_RCR: irq1(n); break;
   case IRQ2: irq2(); break;
   case TIMER:
     io_w(0x1403, 0);
@@ -2522,7 +2556,21 @@ void bios_trap(void)
     result(0);	/* as if it had nothing to do */
     rts();
   }
-done:
+}
+
+/* Interrupts come here up to hundreds of times per frame, so they do not go through the code for all calls,
+ * which is many times the size of the instruction cache. */
+void bios_trap(void)
+{
+  const u8 *code = g_mprmap[g_cpu.pc >> 13];
+  int n = code ? code[g_cpu.pc & 0x1FFF] : 0;
+  if (!g_cd_mode || !code || g_mprmap_val[g_cpu.pc >> 13] != (n == PRINT))
+    return;	/* anywhere else it does nothing */
+  charge(BIOS_STAT_CYCLES);
+  if (n >= IRQ1 && n <= IRQ1_RCR)
+    irq1(n);
+  else
+    call(n);
   drive_time();
   /* As cd_io_r does after an access that raised the interrupt of the CD */
   if (g_cpu.irq_pend & 1)

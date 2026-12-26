@@ -39,4 +39,9 @@ extern u8 g_mprmap_val[0x8]; /* Every 0x2000 */
 extern MmioR8 g_iormap[0x8]; /* Every 0x400 */
 extern MmioW8 g_iowmap[0x8]; /* Every 0x400 */
 
+/* Ascending, see copy.S */
+void copy_up(u8 *to, const u8 *from, u32 n);
+/* n bytes to the data port of the VDC. Both are even, and n is not 0. */
+void to_vram(const u8 *from, u32 n);
+
 #endif

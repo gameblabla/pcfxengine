@@ -60,6 +60,12 @@ static u8 *g_mpr_write[8], *g_mprmap[8], g_mprmap_val[8];
 #define g_cpuram (guest + 0x2000)
 static u8 mem_r8(u16 a) { return guest[a]; }
 static void save_poll(void) {}
+/* copy.S */
+static void copy_up(u8 *to, const u8 *from, u32 n)
+{
+  while (n--)
+    *to++ = *from++;
+}
 #define FXENG_SAVE_H
 #include "io/cdrom.c"
 #define write_port(a, v) ext1_io_w(a, v)

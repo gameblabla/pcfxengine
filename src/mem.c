@@ -141,17 +141,7 @@ static inline u8 *host(u8 *const *map, u32 a) { return map[a >> 13] + a % 0x2000
 /* Up to n bytes that are left in the bank */
 static inline u32 piece(u32 a, u32 n) { return n < 0x2000 - a % 0x2000 ? n : 0x2000 - a % 0x2000; }
 
-/* Ascending, as the guest may repeat a pattern with it */
-static void copy(u8 *to, const u8 *from, u32 n)
-{
-  if(!(((u32)to ^ (u32)from) & 3) && (u32)(to - from) >= 4) {
-    for(; n && ((u32)to & 3); --n) *to++ = *from++;
-    for(; n >= 4; n -= 4, to += 4, from += 4) *(Word*)to = *(const Word*)from;
-  }
-  for(; n; --n) *to++ = *from++;
-}
-
-static void to_vram(const u8 *from, u32 n)
+void to_vram(const u8 *from, u32 n)
 {
   u16 *vdc = (u16*)LOW_VDC;	/* see vdc.S */
   u32 word = 0;
@@ -199,7 +189,7 @@ int mem_block(u32 from, u32 to, u32 n, int kind)
     if(!all_mapped(g_mprmap, from, n) || !all_mapped(g_mpr_write, to, n)) break;
     for(done = 0; done < n; done += k) {
       k = piece(to + done, piece(from + done, n - done));
-      copy(host(g_mpr_write, to + done), host(g_mprmap, from + done), k);
+      copy_up(host(g_mpr_write, to + done), host(g_mprmap, from + done), k);
     }
     return 1;
   case TAI:
