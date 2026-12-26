@@ -13,6 +13,12 @@
 #include "low.h"
 
 #if !DET
+/* Unused. It only moves the code after it to other places in the instruction cache: without it, the stage of Fray
+ * lost 539 instead of 449 fields in 16 runs of 600. */
+__asm__(".section .text\n\t.space 32\n");
+#endif
+
+#if !DET
 #define FRAME 119665
 #define LINE 455
 #define LINES 263
@@ -26,6 +32,8 @@
 
 /* The guest frame counts cycles, but its raster clock may be ahead: see LOW_RP_LATE */
 #define SKEW (*(volatile s32*)LOW_RP_SKEW)
+/* Cycles from when the last interrupt was due until the guest took it, if it was a raster interrupt */
+#define LAG (*(volatile s16*)LOW_RP_LAG)
 #define POS (FRAME - g_cpu.frame_left + SKEW)
 
 #define DISP 0x00C0
@@ -127,7 +135,7 @@ void vdc_line_reset(void)
   RP_DISP = 0;
   rec = splits[2];
   count = 1;
-  SKEW = 0;
+  SKEW = LAG = 0;
   *(volatile s16*)LOW_RP_TOP = 0;
   LOW8(LOW_RP_LATE) = 0;
   g_cpu.raster_left = NEVER;
@@ -190,22 +198,16 @@ static inline int half(int a, int b)
  * for, where those of the new frame will be? Fray moves its first split along with the scroll, to skip the status bar
  * in the tile map, and has none for some positions. The new scroll with the old splits shows neither
  * of the frames, but the status bar in the middle of the picture. So if the split has moved a bit, move it
- * here as well, and otherwise leave the old frame alone until the new one is complete. */
+ * as well (2), and otherwise leave the old frame alone until the new one is complete (0). */
 #define MOVED 16
 static int in_step(Split *l, int reg)
 {
-  u16 *was = &due[match_of(l) - match], now = due[match_of(rec) - match];
-  int late = l[1].rcr - *was;	/* the guest may have had its interrupts off for some lines */
-  if(*was == now || late < 0 || late > 3) return 1;	/* or it was not known in time last time either */
-  if(reg != 8 || now == END || *was == END || now >= l[2].rcr || now - *was > MOVED || *was - now > MOVED) return 0;
-  u32 psw = irq_off();
-  int ok = l != RP_LIVE || !LOW8(LOW_RP_STARTED);	/* else the 7up waits for the old one */
-  if(ok) {
-    l[1].rcr = *was = now;
-    l[0].bxr = rec[0].bxr;	/* BXR came first, and was left out */
-  }
-  irq_back(psw);
-  return ok;
+  int was = due[match_of(l) - match], now = due[match_of(rec) - match];
+  int late = l[1].rcr - was;	/* the guest may have had its interrupts off for some lines */
+  if(was == now || late < 0 || late > 3) return 1;	/* or it was not known in time last time either */
+  /* The last split is that of the status bar on screen, which stays where it is. */
+  if(reg != 8 || now == END || was == END || l[2].rcr == END || now >= l[2].rcr || now - was > MOVED || was - now > MOVED) return 0;
+  return 2;
 }
 
 /* Copy the last entry to frame l, which is on display or comes next, after a write to
@@ -216,7 +218,8 @@ static int in_step(Split *l, int reg)
 static void update(Split *l, int reg)
 {
   Split *to = find(l);
-  if(!to || (count == 1 && reg != 5 && !in_step(l, reg))) return;
+  int step = 1;
+  if(!to || (count == 1 && reg != 5 && !(step = in_step(l, reg)))) return;
   Split new = rec[count-1];
   /* The entry starts out with what the end of the last frame or the split before had. Sapphire
    * turns the sprites off for its status bar, and its VBlank handler sets the scroll first and turns
@@ -224,7 +227,7 @@ static void update(Split *l, int reg)
   if(reg != 5) new.disp = to->disp;
   /* Nor may it take what the last split left for the other scroll register. */
   if(count == 1) {
-    if(reg == 5 || reg == 8) new.bxr = to->bxr;
+    if((reg == 5 || reg == 8) && step != 2) new.bxr = to->bxr;	/* it was left out before if the split moves */
     if(reg == 5 || reg == 7) new.byr = to->byr;
   }
   if(held & 1) new.bxr = to->bxr;
@@ -236,7 +239,14 @@ static void update(Split *l, int reg)
     } else if(!(to->byr & NO_BYR) && half(to->byr, new.byr)) new.byr = to->byr;
   }
   u32 psw = irq_off();
-  if(RP_LIVE == l || (LOW8(LOW_RP_READY) && RP_SPARE == l)) *to = new;
+  if(RP_LIVE == l || (LOW8(LOW_RP_READY) && RP_SPARE == l)) {
+    /* The picture may start any time, and has to begin with the scroll and the split of the same frame. */
+    if(step != 2) *to = new;
+    else if(l != RP_LIVE || !LOW8(LOW_RP_STARTED)) {
+      *to = new;
+      l[1].rcr = due[match_of(l) - match] = due[match_of(rec) - match];
+    }
+  }
   irq_back(psw);
 }
 
@@ -340,12 +350,16 @@ void vdc_frame_end(void)
   Split *done = rec;
   u32 psw = irq_off();
   s32 ahead = done[1].rcr + *(volatile s16*)LOW_RP_BASE - ((in16(0x300) >> 5) & 511);
-  if(LOW8(LOW_RP_STARTED) && !LOW8(LOW_RP_READY) && RP_NEXT == RP_LIVE + 1 && ahead >= 4) {
+  Split *live = RP_LIVE;
+  int moved = done[1].rcr - live[1].rcr;
+  if(moved >= MOVED || moved <= -MOVED || ((done[0].byr + moved - live[0].byr) & 0x1FF)) moved = 0;
+  /* If one of them has only the split of the status bar on screen, that must not move, so the old frame stays. */
+  int other = moved && (done[2].rcr == END || live[2].rcr == END);
+  if(LOW8(LOW_RP_STARTED) && !LOW8(LOW_RP_READY) && RP_NEXT == live + 1 && ahead >= 4 && !other) {
     /* The display has not got to a split yet, so it can still take the new ones. But its picture began with
      * the old scroll. If the first split follows a row of the tile map, as in Fray, it has to stay with that. */
-    rec = RP_LIVE;
-    int moved = done[1].rcr - rec[1].rcr;
-    if(moved && moved < MOVED && moved > -MOVED && ((done[0].byr + moved - rec[0].byr) & 0x1FF) == 0) {
+    rec = live;
+    if(moved) {
       done[0] = rec[0];
       done[1].rcr = rec[1].rcr;
       due[match_of(done) - match] = due[match_of(rec) - match];
@@ -390,7 +404,7 @@ void vdc_frame_start(void)
   s32 lead = base + FIRST - LINES - ((in16(0x300) >> 5) & 511);
   if(RP_LIVE[1].rcr == END && (lead < 0 || lead >= START_LEAD)) RP_LIVE[0] = rec[0];
   *(volatile s16*)LOW_RP_TOP = top() - RCR_OF(0) - RASTER_LEAD;
-  SKEW = 0;
+  SKEW = LAG = 0;
   if(LOW8(LOW_RP_LATE) == 2) LOW8(LOW_RP_LATE) = 0;
   schedule(POS);
   s32 line = (vdc_regbuf[6] & 0x3FF) - 0x40;
@@ -443,7 +457,9 @@ int vdc_line_write(int reg, s32 left, s32 late)
 
   s32 n = LINES;
   if(!over && count) {
-    n = pos - ((top() - 1) * LINE + RASTER_PHASE + LATCH);
+    /* The BIOS runs in one go and games turn interrupts off, so a raster interrupt may come some lines late.
+     * The handler means the line it asked for: Fray would show a line of its status bar in between. */
+    n = pos - LAG - ((top() - 1) * LINE + RASTER_PHASE + LATCH);
     n = n < 0 ? 0 : n / LINE + 1;
   }
   u16 disp = CR & DISP;
