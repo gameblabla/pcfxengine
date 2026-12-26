@@ -285,9 +285,36 @@ rt_store:
  * If the store hit translated code in any bank, this block may be stale. */
 	.balign	4
 _rt_stx:
+	mov	r10, r6
+	sar	11, r6
+	ld.w	LOW_JWR[r6], r11
 	add	6, lp
+	mov	r10, r12
+	add	r11, r10
+	cmp	1, r11
+	be	1f
+	st.b	r7, 0[r10]
+	jmp	[lp]
+1:
+#if PCE_CD_MEMORY
+	ld.w	LOW_JCODE[r6], r11
+	mov	r12, r10
+	sar	3, r10
+	cmp	0, r11
+	be	7f			/* I/O */
+	add	r10, r11
+	ld.w	0[r11], r11		/* ignores the lower 2 bits of the address */
+	shr	r12, r11		/* by the lower 5 */
+	ld.w	LOW_JRD[r6], r10
+	shr	1, r11
+	bc	7f
+	add	r12, r10
+	st.b	r7, 0[r10]
+	jmp	[lp]
+7:
+#endif
 	mov	1, r9
-	br	rt_store
+	jr	rt_store_slow
 
 	.balign	4
 rts_wrap:			/* $2200 wraps to $2100 */
