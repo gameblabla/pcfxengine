@@ -2,8 +2,9 @@
 
 usage: blocks.py [--seeds N]
 
-Each card does random TII, TAI and TIA between banks of CD RAM in pages 2 to 5, of any length and
-overlap, and to VRAM from any alignment. All CD RAM has to end up as computed here. What was sent to VRAM is read back to it.
+Each card does random TII, TDD, TAI and TIA between banks of CD RAM in pages 2 to 5, of any length and
+overlap, and to VRAM from any alignment. All CD RAM has to end up as computed here. What was sent to VRAM is read back to it,
+and so are colors. Now and then it calls a loop in one of the banks a few times, so that the bank gets write protected.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -43,15 +44,41 @@ def card(seed):
     for page in range(2, 6):
         b += bank(page, page)
     count = 0
-    while len(b) < 0x1E00 and count < 220:
+    while len(b) < 0x1D80 and count < 220:
         count += 1
         if r.random() < .4:
             b += bank(r.randrange(2, 6), r.randrange(BANKS))
         n = r.choice((1, 2, 3, 8, r.randrange(14, 80), r.randrange(14, 80), 255, 256, 0x1000, 0x2000, 0x2001, 0x4000, 0x7800, r.randrange(1, 0x100), r.randrange(1, 0x7000)))
         # Often start close to a border
         at = lambda size: min(0xC000 - size, max(0x4000, r.choice((0x4000, 0x6000, 0x8000, 0xA000)) + r.choice((0, 0, -1, -2, 1, -r.randrange(300)))))
-        src, dst, kind = at(n), at(n), r.randrange(4)
-        if kind == 0:
+        src, dst, kind = at(n), at(n), r.randrange(6)
+        if r.random() < .5:	# LDX #5 / DEX / BNE / INC $40 / RTS, several times
+            code = bytes.fromhex("a205cad0fde64060")
+            page = r.randrange(2, 6)
+            a = r.choice((dst, dst + n // 2, page * 0x2000 + r.randrange(0x1F00)))
+            a = max(0x4000, min(a, 0xBFF8))
+            if a % 0x2000 <= 0x1FF8:
+                for i, v in enumerate(code):
+                    b += bytes([0xA9, v, 0x8D, *W16(a + i)])
+                    put(a + i, v)
+                b += bytes([0x20, *W16(a)]) * 4
+        if kind == 4:
+            if r.random() < .3:
+                dst = max(0x4000, min(0xC000 - n, src - r.randrange(1, 40)))
+            b += tr(0xC3, src + n - 1, dst + n - 1, n)
+            for i in range(n - 1, -1, -1):
+                put(dst + i, get(src + i))
+        elif kind == 5:	# some colors, and read them
+            n = 2 * r.randrange(1, 300)
+            src, dst, first = at(n), at(n), r.randrange(512)
+            for port, k in ((0xE3, 0), (0xF3, 1)):
+                b += bytes([0xA9, first & 255, 0x8D, 2, 4, 0xA9, first >> 8, 0x8D, 3, 4]) + (tr(port, src, 0x404, n) if not k else tr(port, 0x404, dst, n))
+            sent = [get(src + i) for i in range(n)]
+            for i in range(n):
+                put(dst + i, sent[i] | (0xFE if i & 1 else 0))
+        elif kind == 0:
+            if r.random() < .3:	# fill
+                dst = max(0x4000, min(0xC000 - n, src + r.choice((1, 1, 2, 3, 4))))
             if r.random() < .4:	# copy_up loads up to 32 bytes ahead
                 dst = max(0x4000, min(0xC000 - n, src + r.choice((r.randrange(1, 6), r.randrange(6, 40), -r.randrange(1, 40)))))
             b += tr(0x73, src, dst, n)
