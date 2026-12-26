@@ -3770,7 +3770,7 @@ u32 jit_translate(u16 pc)
 #if !DET
   if(split_soon()) return 0;
 #endif
-  if(!budget && budget_frame == g_cpu.frames && tab > 2) {
+  if(!budget && budget_frame == g_cpu.frames && g_cpu.frame_left > 0 && tab > 2) {
     int e = *entry_at(tab, pc);
     return e > 0 ? (u32)BLOCK(e) : 0;
   }
@@ -3936,7 +3936,9 @@ static u32 translate(u16 pc, u32 tab)
   }
 #endif
   if(*e > 0) return (u32)BLOCK(*e);
-  if(budget_frame != g_cpu.frames) {
+  /* Without a VBlank interrupt, the guest goes on after its frame and does not get to another one. It has no
+   * time to keep then, and would be interpreted until it turns the interrupt on. */
+  if(budget_frame != g_cpu.frames || (!budget && g_cpu.frame_left <= 0)) {
     budget_frame = g_cpu.frames;
     budget = JIT_BLOCKS_PER_FRAME;
   }
