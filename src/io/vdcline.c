@@ -195,11 +195,82 @@ static void update(Split *l, int reg)
   irq_back(psw);
 }
 
+/* Sprites. The VDC copies its table of them from VRAM at the VBlank, on its own if the guest set that in
+ * DCR. The 7up does so on the time of the display, and a guest that is behind may be just writing the
+ * table: then some sprites are missing and others are there twice. So the 7up is only told to copy when
+ * the guest gets to its own VBlank, where the table is complete. If the guest is on time and waits
+ * for the display, it can be copied from where it is. Otherwise the guest goes on and soon writes
+ * the next one, so the 7up gets a copy, above the 32K words of VRAM that a PC Engine has. */
+#define SPRITES 0xFE00	/* two of 256 words, as the 7up may not have taken the last one */
+
+static u32 copy_sprites(u32 from)
+{
+  static u8 other;
+  u32 to = SPRITES + (other ^= 1) * 256;
+  /* The 7up handler selects the register in SELECT when it returns, and takes CR from the guest's. */
+  u8 select = SELECT;
+  u16 cr = CR;
+  if(cr & 0x1800) {	/* a step of more than 1 */
+    CR = cr & ~0x1800;
+    u32 psw = irq_off();
+    write_cr();
+    irq_back(psw);
+  }
+  SELECT = 0;
+  out16(VDC_PORT, 0);
+  out16(VDC_PORT+4, to);
+  SELECT = 1;
+  out16(VDC_PORT, 1);
+  out16(VDC_PORT+4, from);
+  SELECT = 2;
+  out16(VDC_PORT, 2);
+  for(int i = 256 / 8; i; --i) {
+    out16(VDC_PORT+4, in16(VDC_PORT+4));
+    out16(VDC_PORT+4, in16(VDC_PORT+4));
+    out16(VDC_PORT+4, in16(VDC_PORT+4));
+    out16(VDC_PORT+4, in16(VDC_PORT+4));
+    out16(VDC_PORT+4, in16(VDC_PORT+4));
+    out16(VDC_PORT+4, in16(VDC_PORT+4));
+    out16(VDC_PORT+4, in16(VDC_PORT+4));
+    out16(VDC_PORT+4, in16(VDC_PORT+4));
+  }
+  if(cr & 0x1800) {
+    CR = cr;
+    u32 psw = irq_off();
+    write_cr();
+    irq_back(psw);
+  }
+  /* The addresses of the guest. The one for reads was already one step further. */
+  SELECT = 0;
+  out16(VDC_PORT, 0);
+  out16(VDC_PORT+4, vdc_regbuf[0]);
+  SELECT = 1;
+  out16(VDC_PORT, 1);
+  out16(VDC_PORT+4, vdc_regbuf[1] - STEP);
+  SELECT = select;
+  out16(VDC_PORT, select);
+  return to;
+}
+
+static void show_sprites(void)
+{
+  if(!(vdc_regbuf[15] & 0x10) && !LOW8(LOW_SAT)) return;
+  LOW8(LOW_SAT) = 0;
+  u32 from = vdc_regbuf[19];
+  if(!g_cpu.frame_ready) from = copy_sprites(from);
+  u32 psw = irq_off();
+  out16(VDC_PORT, 19);
+  out16(VDC_PORT+4, from);
+  out16(VDC_PORT, SELECT);
+  irq_back(psw);
+}
+
 /* The guest finished a frame: show its splits from the next VBlank on, or
  * now if the picture has not started yet. */
 void vdc_frame_end(void)
 {
   if(!count) return;
+  show_sprites();
   rec[count].rcr = END;
   count = 0;
   Split *done = rec;

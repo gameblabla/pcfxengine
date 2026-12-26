@@ -475,6 +475,7 @@ _vdc_w_lo:
 	be	1f
 	shl	1, r10
 	st.b	r7, REGBUF[r10]
+	be	3f		/* MAWR */
 	cmp	2, r10
 	be	2f
 	xori	36, r10, r0
@@ -483,8 +484,12 @@ _vdc_w_lo:
 	addi	-10, r10, r1
 	cmp	6, r1
 	bnh	vdc_w_line
+	addi	-30, r10, r0
+	be	vdc_w_dcr
+	xori	38, r10, r0
+	be	vdc_w_sat
 #endif
-	ld.h	REGBUF[r10], r1
+3:	ld.h	REGBUF[r10], r1
 	out.h	r1, VDC_BASE+4[r0]
 2:	jmp	[lp]
 1:	st.b	r7, REGBUF+4[r0]
@@ -523,11 +528,15 @@ _vdc_w_hi:
 	br	1f
 5:	shl	1, r10
 	st.h	r7, REGBUF[r10]
-1:
+1:	be	7f		/* MAWR, the flags are still those of SHL */
 #if !DET
 	addi	-10, r10, r1
 	cmp	6, r1
 	bnh	vdc_w_line
+	addi	-30, r10, r0
+	be	vdc_w_dcr
+	xori	38, r10, r0
+	be	vdc_w_sat
 #endif
 	out.h	r7, VDC_BASE+4[r0]
 	cmp	2, r10
@@ -545,6 +554,9 @@ _vdc_w_hi:
 	ld.h	STEP[r0], r1
 	add	r1, r7
 	st.h	r7, REGBUF+2[r0]
+	jmp	[lp]
+	.balign	4
+7:	out.h	r7, VDC_BASE+4[r0]
 	jmp	[lp]
 _vdc_hot_end:
 
@@ -564,6 +576,17 @@ _vdc_copy:
 1:	jr	_vdc_w_pair
 
 #if !DET
+/* The 7up only copies the sprite table when vdcline.c says so, see show_sprites. */
+vdc_w_dcr:
+	ld.h	REGBUF+30[r0], r1
+	andi	0xFFEF, r1, r1
+	out.h	r1, VDC_BASE+4[r0]
+	jmp	[lp]
+vdc_w_sat:
+	mov	1, r1
+	st.b	r1, LOW_SAT[r0]
+	jmp	[lp]
+
 /* CR, RCR, BXR or BYR, r10 = register * 2. Nothing that callers need lives
  * in r6-r19: stores to the CD ports go through C as well. */
 vdc_w_line:

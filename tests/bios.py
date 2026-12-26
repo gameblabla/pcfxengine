@@ -270,7 +270,10 @@ def state(path):
     def chunk(name):
         i = data.index(name) + len(name)
         return data[i+4:i+4+struct.unpack_from("<I", data, i)[0]]
-    return chunk(b"\x04VRAM"), chunk(b"palette_table")[:1024]
+    vram = chunk(b"\x04VRAM")
+    assert len(vram) == 0x20000
+    # vdcline.c keeps copies of the sprite table in the last 512 words, which a PC Engine does not have.
+    return vram[:0x1FC00] + bytes(0x400), chunk(b"palette_table")[:1024]
 
 
 def results(ram, bank, sym, vram, colors):
