@@ -17,8 +17,8 @@
  * (jit_update). If the guest settles on another layout, jit_poll starts over
  * with that one.
  *
- * Only the Arcade build translates code in work RAM, for Sapphire. Stores there are
- * not checked, so each of these blocks compares its code first (rt_same).
+ * CD builds also translate code in work RAM. Stores there are
+ * not checked, so each of these blocks compares its code first (rt_same, rt_work).
  */
 #include "top.h"
 #include "low.h"
@@ -109,6 +109,10 @@ static u32 budget_frame;
 #define RAM_FIRST 0x68
 #define RAM_BANKS 32
 u8 code_map[RAM_BANKS][0x400] __attribute__((aligned(4)));	/* rt.S loads words */
+#if WORK_CHAIN
+/* The same for work RAM: compared by a block, and stored to by one that is chained, see chain */
+static u8 work_map[0x400], work_stores[0x400];
+#endif
 /* Bytes that the guest changed once and more often after they had been
  * translated. The latter are operands of self-modifying code: blocks read
  * them when they run, or leave the instruction to the interpreter. Otherwise
@@ -358,6 +362,10 @@ static void jit_flush(void)
   memset32(chunk_of, 0, JIT_CHUNKS);
 #endif
   line_handlers = 0;
+#if WORK_CHAIN
+  memset32(work_map, 0, sizeof(work_map));
+  memset32(work_stores, 0, sizeof(work_stores));
+#endif
   cache_pos = CACHE_START;
 #if JIT_SPARSE
   cache_free = (u32)jit_cache + JIT_CACHE_SIZE;
@@ -878,6 +886,11 @@ static int block_work;	/* it is work RAM */
 #else
 #define block_work 0
 #endif
+#if WORK_CHAIN
+static int chained;	/* what the block stores cannot change code in work RAM, see chain */
+#else
+#define chained 0
+#endif
 
 /* Do the host flags still hold what they did at from? Only looks at the code
  * emitted since when somebody asks. */
@@ -942,7 +955,7 @@ static void bcc_to(u16 *site, int cc, u16 *to)
   *site = 0x8000 | (cc << 9) | ((u32)((to - site) * 2) & 0x1FE);
 }
 
-extern void rt_same(void), rt_card_words(void);
+extern void rt_same(void), rt_card_words(void), rt_work(void), rt_work_new(void), rt_rts_work(void);
 extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt_cli(void),
   rt_tam(void), rt_push16(void), rt_rts(void), rt_php(void), rt_ld(void), rt_st(void),
   rt_stx(void), rt_jmpi(void), rt_idle(void), rt_idle_n(void), rt_idle_c(void), rt_idle_call(void),
@@ -1107,6 +1120,7 @@ static int lasts(int e)
 static void leave(u16 pc, int refund)
 {
   addi(refund, LEFT);
+  if(chained && pc >> 13 == 1) r3(STH, LOW_CHAINED, 0, S);	/* never 0 */
   if(!linkable(pc >> 13)) {
     r3(ORI, pc, 0, 29);
     jump(JR, rt_dispatch);
@@ -1196,7 +1210,7 @@ static void emit_stubs(void)
  * in one piece, beyond what an instruction usually takes. */
 static void check_range(int more)
 {
-  if(!nstubs || (out - stubs[0].site) * 2 + nstubs * 24 + more < 170) return;
+  if(!nstubs || (out - stubs[0].site) * 2 + nstubs * (WORK_CHAIN && block_work ? 28 : 24) + more < 170) return;
   u16 *over = out++;
   emit_stubs();
   bcc_to(over, CC_ALWAYS, out);
@@ -3169,19 +3183,70 @@ static void kernel_at(int n)
 #if WORK_CODE
 /* Compare the code with what it was, except for operands that are read when they are
  * needed. Data for rt_same, all aligned: PC, 0, then runs of address, count and words, or
- * address, -1, word and mask, then 0 as the address. */
+ * address, -1, word and mask, then 0 as the address. With WORK_CHAIN, two words more follow the first, see _rt_work. */
+#if WORK_CHAIN
+static u32 *work_skip;	/* where the distance to the block goes */
+#endif
 static void put32(u32 w)
 {
   put16(w);
   put16(w >> 16);
 }
 
+#if WORK_CHAIN
+static int marked(const u8 *map, int at, int len)
+{
+  for(int i = at; i < at + len; ++i) if(map[i >> 3] >> (i & 7) & 1) return 1;
+  return 0;
+}
+
+/* Set chained: may the block after this one take it that no code in work RAM has changed since this one
+ * began? That is so if each store goes to an address that is known, and where no block compares
+ * code. Blocks that come later and have code there always compare it. Returns 1 if this is one. */
+static int chain(int n)
+{
+  int from = block_pc & 0x1FFF, end = from + (u16)(ins[n].pc - block_pc), always = 0;
+  for(int a = from; a < end; ++a) if(!patched(a)) {
+    always |= marked(work_stores, a, 1);
+    work_map[a >> 3] |= 1 << (a & 7);
+  }
+  chained = 0;
+  for(int mark = 0; mark < 2; ++mark) for(const Ins *i = ins; i < ins + n; ++i) {
+    int k = i->kind, a = i->arg, len = 1;
+    if(k == TAM) return always;
+    if(i->mode == BLK) {
+      a = i->target;
+      len = i->imm;
+    } else if(!(k == STA || k == STX || k == STY || k == STZ || k == TSB || k == TRB || (k >= ASL && k <= INC && i->mode != IMP)))
+      continue;
+    else if(i->mode == ZP || i->mode == ZPX || i->mode == ZPY) continue;	/* no code there, nor on the stack */
+    else if(i->mode != AB) return always;
+    if(is_io(a)) continue;
+    a = work_ram(a) & 0x1FFF;
+    if(!work_ram(i->mode == BLK ? i->target : i->arg) || !len || a + len > 0x2000) return always;
+    if(!mark) {
+      if(marked(work_map, a, len)) return always;
+    } else for(int b = a; b < a + len; ++b) work_stores[b >> 3] |= 1 << (b & 7);
+  }
+  chained = 1;
+  return always;
+}
+#endif
+
 static void emit_same(int n)
 {
   int from = block_pc & 0x1FFF, end = from + (u16)(ins[n].pc - block_pc);
   u16 *count = NULL;
+#if WORK_CHAIN
+  jump(JAL, chain(n) ? rt_work_new : rt_work);
+  put32(block_pc);
+  put32(0);
+  work_skip = (u32*)out;
+  put32(0);
+#else
   jump(JAL, rt_same);
   put32(block_pc);
+#endif
   for(int a = from & ~3; a < end; a += 4) {
     u32 mask = 0, word = *(u32*)(block_code + a);
     for(int i = 0; i < 4; ++i) if(a + i >= from && a + i < end && !patched(a + i)) mask |= 0xFFu << i * 8;
@@ -3216,7 +3281,7 @@ void jit_changed(u16 pc, u16 *head)
     }
   }
   for(int mark = 0; mark < 2; ++mark) {
-    const u32 *d = (u32*)head + 2;
+    const u32 *d = (u32*)head + (WORK_CHAIN ? 4 : 2);
     while(*d) {
       const u8 *at = (u8*)(*d & 0xFFFF);
       int words = (s32)*d++ >> 16, part = words < 0;
@@ -3259,6 +3324,9 @@ static void emit_block(int n, int end)
     put16(kernel_data[0]);
     put16(kernel_data[1]);
   }
+#if WORK_CHAIN
+  chained = 0;
+#endif
 #if WORK_CODE
   if(block_work) emit_same(n);
 #endif
@@ -3266,6 +3334,9 @@ static void emit_block(int n, int end)
   put16(block_pc);
   put16(block_cost);
   block_host = out;
+#if WORK_CHAIN
+  if(block_work) *work_skip = (u32)out - (u32)(work_skip - 2);
+#endif
 
   fl.nz = NZ;
   fl.form = MIXED;
@@ -3313,6 +3384,7 @@ static void emit_block(int n, int end)
       else canon_branch(i, i->kind == BBR || i->kind == BBS ? 0 : i->flags & F_ALL);
       int cc = condition(i), e = entry_of(i->target);
       u16 *to = lasts(e) ? BLOCK(e) : NULL;
+      if(chained && i->target == block_pc) to = block_host;	/* still the same code */
       if(idle) branch_stub(cc, ST_IDLE, i->pc, i->target, 0);
       else if(calls) branch_stub(cc, ST_CALLS, i->target, 0, 0);
       else if(to && out - to < 126 && to - out < 126) {
@@ -3346,7 +3418,7 @@ static void emit_block(int n, int end)
           break;
         }
         address(i); jump(JAL, rt_jmpi); break;
-      case RTS: jump(JR, rt_rts); break;
+      case RTS: jump(JR, chained ? rt_rts_work : rt_rts); break;
       case RTI: jump(JR, rt_rti); break;
       case PLP:
         jump(JAL, rt_plp);
