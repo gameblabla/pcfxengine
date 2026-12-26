@@ -5,7 +5,9 @@
 void disc_start(u32 lba, u32 n);
 /* The same for a command of 10 bytes without data. It is tried only once. */
 void disc_command(const u8 *cdb);
-/* Is one of the two still under way? */
+/* A command of 10 bytes with a short reply, up to n bytes to "to". Tried only once, too. */
+void disc_query(const u8 *cdb, u8 *to, u32 n);
+/* Is one of them still under way? */
 int disc_busy(void);
 /* Go on with it: 1 when all sectors are there, 0 not yet, -1 if it failed. To be called about once per frame or more. */
 int disc_poll(void);

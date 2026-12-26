@@ -9,7 +9,8 @@ int ui_debugging(void);
 #else
 #define ui_debugging() 0
 #endif
-void ui_update(void);
+void ui_update(u32 pad);
+u32 pad_now(void);
 extern volatile u8 g_menu;	/* the user wants the menu */
 extern volatile u32 g_fields;
 

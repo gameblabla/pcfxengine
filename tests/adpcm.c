@@ -23,6 +23,7 @@ static struct {
 } g_cpu;
 static u32 reg, regs[96], cursor;
 static u16 kram[0x40000];
+static u32 uploaded;	/* words */
 static void out16(int p, u16 v)
 {
   assert(p == 0x600);
@@ -49,6 +50,7 @@ static void king_kram_write(u16 v)
 {
   assert(cursor >= 0x20000 && cursor < 0x40000);
   kram[cursor++] = v;
+  ++uploaded;
 }
 #define irq_disable() 0
 #define irq_restore(s) ((void)(s))
@@ -84,6 +86,11 @@ int disc_poll(void) { return polls ? --polls, 0 : 1; }
 int disc_wait(void) { return 1; }
 int disc_busy(void) { return polls != 0; }
 void disc_command(const u8 *c) { polls = 0; }
+void disc_query(const u8 *c, u8 *to, u32 n)
+{
+  memset(to, 0, n);
+  polls = at_once ? 0 : 5;
+}
 void disc_copy(u8 *to, u32 first, u32 n)
 {
   assert(!polls && first + n <= DISC_SECTORS);
@@ -143,7 +150,9 @@ static void read_time(void)
   audio_irq = 1;
   audio_poll = g_cpu.frames;
   cd_poll();
-  assert(audio_poll != g_cpu.frames && !cd_cycles);
+  assert(asked && audio_poll == g_cpu.frames);
+  cd_poll();
+  assert(!asked && audio_poll != g_cpu.frames && !cd_cycles);
   audio_irq = 0;
 }
 
@@ -224,6 +233,72 @@ static void compare(void)
   }
 }
 
+/* Play n bytes from an address to the end, and check all of what KING got against the codec. Returns the
+ * words that had to be converted for it. */
+static u32 play(u16 from, u32 n, int d)
+{
+  static u16 expected[0x20000];
+  write_port(13, 0x80);
+  write_port(13, 0);
+  write_port(14, 16 - d);
+  read_addr = from;
+  remaining = n;
+  u32 before = uploaded;
+  write_port(13, 0x60);
+  u32 first = regs[0x58] << 8;
+  for (int i = 0; i < 200 && !(port[12] & 1); ++i)
+    event(tail || (!filling_head && head == remaining) ? tail ? 2 : 3 : 0);
+  assert(port[12] & 1);
+  before = uploaded - before;
+  struct converter c = {0};
+  king_set_kram_write(0x20000, 1);
+  static u16 kept[0x40000];
+  memcpy(kept, kram, sizeof kram);
+  u32 words = reference(&c, samples, from, n, d, rate);
+  memcpy(expected, kram + 0x20000, words * 2);
+  memcpy(kram, kept, sizeof kram);
+  assert(first >= BASE && first + words <= LIMIT);
+  /* If the sound was longer the last time, up to three of its samples follow in the last word. */
+  assert(!memcmp(expected, kram + first, (n * 2 * d >> rate) / 4 * 2));
+  return before;
+}
+
+static void cached(void)
+{
+  u32 seed = 7;
+  ext1_reset();
+  for (u32 i = 0; i < 65536; ++i)
+    samples[i] = pattern(i) ^ i >> 5;
+  note_written(0, 65536);
+  assert(play(0x1000, 5000, 2) == 2500);
+  assert(play(0x1000, 5000, 2) == 0);
+  assert(play(0x1000, 3000, 2) == 0);
+  assert(play(0x1000, 5000, 4) == 2500);
+  write_port(8, 0xff);
+  write_port(9, 0x1f);
+  write_port(13, 2);	/* sets the address to write to */
+  write_port(13, 0);
+  write_port(10, 0x5a);
+  assert(play(0x1000, 5000, 2) == 2500);
+  /* A few sounds as in a game, then more than there is room for */
+  for (u32 many = 7; many <= 15; many += 8) {
+    u32 again = 0, all = 0;
+    for (int i = 0; i < 2000; ++i) {
+      seed = seed * 1103515245 + 12345;
+      u32 sound_no = seed >> 16 & many, n = 700 + sound_no * 397 - (seed >> 24 & 3) * 100;
+      if (!(seed >> 27)) {
+        u16 at = seed >> 8;
+        samples[at] ^= 0x55;
+        note_written(at, 1);
+      }
+      all += n / 2;
+      again += play(sound_no * 4099 + 60000, n, seed >> 20 & 1 ? 2 : 4);
+    }
+    printf("%u sounds: %u of %u words converted\n", many + 1, again, all);
+    assert(many > 7 || again < all / 4);
+  }
+}
+
 int main(void)
 {
   read_time();
@@ -269,17 +344,17 @@ int main(void)
     write_port(13, 0x60);
     /* It starts to play after a slice of two frames at most, and the end
      * address never passes what has been converted. */
-    assert(cursor - BASE == (slice_done * d / 2 >> rate) && slice_done <= 512);
+    assert(cursor - sound->at == (slice_done * d / 2 >> rate) && slice_done <= 512);
     assert((regs[0x50] & 1) && regs[0x59] == cursor - 1 && slice_done * d >= 512);
     while (filling_head) {
       cd_poll();
       assert(regs[0x59] == cursor - 1);
     }
-    assert(cursor - BASE == (512u * d >> rate));
+    assert(cursor - sound->at == (512u * d >> rate));
     event(0);
-    assert(cursor - BASE == (1024u * d >> rate));
+    assert(cursor - sound->at == (1024u * d >> rate));
     if (d == 1)
-      assert(kram[BASE] == 0x8080);
+      assert(kram[sound->at] == 0x8080);
     event(2);
     assert(remaining == 2049 && read_addr == 1023);
     event(2);
@@ -305,5 +380,6 @@ int main(void)
   write_port(13, 0x80);
   assert(!regs[0x50] && !port[12] && !(port[3] & 12));
   compare();
+  cached();
   puts("ADPCM tests passed");
 }

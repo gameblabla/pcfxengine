@@ -52,8 +52,7 @@ _ext2_io_w:
 	shr	13, r14
 	andi	0xFF, r14, r14
 	shl	2, r14
-	movhi	hi(_arcade_pages), r14, r14
-	ld.w	lo(_arcade_pages)[r14], r14
+	ld.w	LOW_AC_PAGES[r14], r14
 	mov	r14, r1
 	shr	29, r1
 	bne	\slow			/* not in main RAM */

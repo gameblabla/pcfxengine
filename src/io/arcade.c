@@ -20,7 +20,7 @@ extern u8 arcade_main[], arcade_main_end[], g_tmprom[];	/* in rom/tmprom.S */
  * KING wants it. 7up-B: IN_7UP | word address. */
 #define IN_KRAM 0x40000000
 #define IN_7UP 0x20000000
-u32 arcade_pages[PAGES];	/* also in ext2.S, as are the ports */
+#define arcade_pages ((u32*)LOW_AC_PAGES)	/* also in ext2.S, as are the ports */
 
 typedef struct {
   u32 base;	/* 24 bits */

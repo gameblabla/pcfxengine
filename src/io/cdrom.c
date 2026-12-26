@@ -1,7 +1,7 @@
 #include "top.h"
-#include "adpcm.h"
 #include "cdmem.h"
 #include "low.h"
+#include "adpcm.h"
 #include "disc.h"
 #include "save.h"
 #include <eris/cd.h>
@@ -25,6 +25,7 @@ static u32 disc_lba, disc_count;
  * that is busy. need is how much of it the guest asked for, taken how much was copied. No sectors: nothing. */
 static struct { u32 lba, count, need, taken; } job;
 static u8 ordered;	/* a command for audio is under way */
+static u8 asked, place[10];	/* where the audio is, see cd_poll. The answer is under way. */
 /* For tests that depend on the time of the guest: wait for the drive, as all reads once did. */
 #ifndef CD_BLOCKING
 #define CD_BLOCKING DET
@@ -160,6 +161,10 @@ static int fetch_sector(void)
     disc_wait();
     ordered = 0;
   }
+  if (asked) {
+    disc_wait();
+    asked = 0;
+  }
   while (lba - disc_lba >= disc_count) {
     if (!job.count) {
       u32 n = least(sectors, DISC_SECTORS);
@@ -192,7 +197,7 @@ static void stop_reading(void)
 {
   if (disc_busy())
     disc_wait();
-  ordered = 0;
+  ordered = asked = 0;
   job.count = disc_count = 0;
 }
 
@@ -370,6 +375,14 @@ static void ordered_done(int error)
 static u8 samples[65536] __attribute__((aligned(4))), read_latch;
 static u16 read_addr, write_addr;
 static u32 remaining;
+/* Pages of 256 bytes that were written since the last sample started, see find_sound */
+static u8 written[256] __attribute__((aligned(4)));
+
+static void note_written(u32 from, u32 n)
+{
+  for (u32 page = from >> 8; page <= (from + n - 1) >> 8; ++page)
+    written[page & 0xff] = 1;
+}
 
 static void king_write(u16 reg, u32 value)
 {
@@ -415,6 +428,7 @@ static void sample_dma(void)
           *(alias_word *)(dst + i) = *(const alias_word *)(src + i);
       for (; i < n; ++i)
         dst[i] = src[i];
+      note_written(write_addr, n);
       write_addr += n;
       pos += n;
       count_writes(n);
@@ -429,10 +443,84 @@ static void sample_dma(void)
 /* Two source blocks at most. KING's intermediate flag retires the first.
  * Extend the end address only after upload, so a slow poll or blocking
  * disc read can cause a gap but cannot play stale KRAM. */
-enum { BASE = ARCADE_ADPCM, BLOCK = 1024 };
+enum { BASE = ARCADE_ADPCM, LIMIT = 0x40000, BLOCK = 1024 };
 static struct converter codec, before_tail;
 static u32 head, tail, next_word;
 static int divisor, rate;
+
+/* Games play the same few sounds over and over, and converting one again each time took Sapphire up to
+ * a sixth of its time. So what was converted stays in KRAM until the guest writes to that part of ADPCM RAM, or
+ * there is no more room. All of the ADPCM RAM fits at the rates that games use. A sound that was cut off
+ * is there up to where it got, and goes on from the state at the end of that. */
+#define SOUNDS 32
+#define NOWHERE 0x10000
+static struct sound {
+  u32 from;	/* in ADPCM RAM, or NOWHERE: not to be found again */
+  u32 at, limit;	/* KRAM words */
+  u32 done;	/* bytes, in whole slices */
+  u32 last;	/* bytes of an incomplete slice behind that, where the sound ended */
+  int divisor;
+  struct converter end;	/* after done */
+} sounds[SOUNDS], *sound = sounds;
+static u32 sound_count, free_word = BASE;
+static u32 offset;	/* of read_addr in the sound */
+
+/* The words that convert() makes of so many bytes */
+static u32 words_for(u32 bytes) { return ((bytes * 2 * divisor >> rate) + 3) >> 2; }
+
+/* The room that the rest of the sound takes: all if it has no end */
+static u32 words_left(void)
+{
+  if ((port[13] & 16) || !(port[13] & 64))
+    return LIMIT - BASE;
+  u32 n = (words_for(remaining) + 255) & ~255;
+  return n < LIMIT - BASE ? n : LIMIT - BASE;
+}
+
+/* The one that starts at read_addr, if it is still what is in ADPCM RAM */
+static struct sound *find_sound(void)
+{
+  typedef u32 alias_word __attribute__((may_alias));
+  u32 any = 0;
+  for (int i = 0; i < 64; ++i)
+    any |= ((alias_word *)written)[i];
+  if (any) {
+    for (struct sound *s = sounds; s < sounds + sound_count; ++s)
+      if (s->from != NOWHERE && s->done + s->last)
+        for (u32 page = s->from >> 8; page <= (s->from + s->done + s->last - 1) >> 8; ++page)
+          if (written[page & 0xff]) {
+            s->from = NOWHERE;
+            break;
+          }
+    for (int i = 0; i < 64; ++i)
+      ((alias_word *)written)[i] = 0;
+  }
+  u32 need = words_left();
+  for (struct sound *s = sounds; s < sounds + sound_count; ++s)
+    if (s->from == read_addr && s->divisor == divisor) {
+      if (s->at + need <= s->limit)
+        return s;
+      s->from = NOWHERE;	/* It was shorter then. */
+    }
+  return 0;
+}
+
+static struct sound *new_sound(u32 from)
+{
+  u32 need = words_left();
+  if (sound_count == SOUNDS || free_word + need > LIMIT) {
+    sound_count = 0;
+    free_word = BASE;
+  }
+  struct sound *s = &sounds[sound_count++];
+  s->from = from;
+  s->at = free_word;
+  s->limit = free_word += need;
+  s->done = s->last = 0;
+  s->divisor = divisor;
+  s->end = codec;
+  return s;
+}
 
 static u32 available(u32 queued)
 {
@@ -460,19 +548,52 @@ static void read_status(void)
 /* Multiples of 32 bytes end on a whole KING word at any rate. */
 static u32 slice_size(void) { return (512 / divisor + 31) & ~31; }
 
+/* May the sound go on up to this word? It gets longer if the guest adds to it while it plays. */
+static int more_room(u32 end)
+{
+  if (end <= sound->limit)
+    return 1;
+  end = (end + 255) & ~255;
+  if (sound->limit != free_word || end > LIMIT)
+    return 0;
+  sound->limit = free_word = end;
+  return 1;
+}
+
 static void append_slice(void)
 {
   u32 n = slice_end - slice_done, size = slice_size();
-  if (n > size)
-    n = size;
+  u32 at = offset + (filling_head ? 0 : head) + slice_done;
   struct converter before = codec;
-  king_set_kram_write(next_word, 1);
-  u32 words = convert(&codec, samples, read_addr + (filling_head ? 0 : head) + slice_done, n,
-                      divisor, rate);
+  int have = at < sound->done || (at == sound->done && n == sound->last);
+  u32 words;
+  if (have) {
+    if (at < sound->done && n > sound->done - at)
+      n = sound->done - at;
+    words = words_for(n);
+    codec = sound->end;
+  } else {
+    if (n > size)
+      n = size;
+    king_set_kram_write(next_word, 1);
+    words = convert(&codec, samples, read_addr + (filling_head ? 0 : head) + slice_done, n,
+                    divisor, rate);
+  }
   read_status();
   if (king_status & 1) {	/* too late, it has stopped. sample_poll starts over. */
     codec = before;
     return;
+  }
+  if (!have) {
+    if (at != sound->done)
+      sound->from = NOWHERE;	/* It goes on where it once ended. */
+    else if (n & 31)
+      sound->last = n;
+    else {
+      sound->done += n;
+      sound->last = 0;
+      sound->end = codec;
+    }
   }
   next_word += words;
   slice_done += n;
@@ -489,7 +610,7 @@ static void append_samples(void)
 {
   if (!slice_end) {
     u32 n = available(head);
-    if (tail || head != BLOCK || !n || next_word + BLOCK > 0x40000 ||
+    if (tail || head != BLOCK || !n || !more_room(next_word + words_for(n)) ||
         divisor != 16 - (port[14] & 15))
       return;
     slice_done = 0;
@@ -500,7 +621,9 @@ static void append_samples(void)
   append_slice();
 }
 
-static void start_queue(void)
+/* Play from read_addr on: a new sound, or the rest of one that stopped because the conversion was late.
+ * KING starts at multiples of 256 words. */
+static void start_queue(int fresh)
 {
   divisor = 16 - (port[14] & 15);
   rate = divisor >= 8 ? 3 : divisor >= 4 ? 2 : divisor >= 2 ? 1 : 0;
@@ -508,9 +631,22 @@ static void start_queue(void)
   tail = slice_done = 0;
   slice_end = head;
   filling_head = 1;
-  next_word = BASE;
+  struct sound *s;
+  if (fresh)
+    s = find_sound();
+  else {
+    u32 at = words_for(offset);
+    s = sound->divisor == divisor && offset <= sound->done && !(at & 255) &&
+        sound->at + at + words_for(head) <= sound->limit ? sound : 0;
+  }
+  if (!s) {
+    s = new_sound(fresh ? read_addr : NOWHERE);
+    offset = 0;
+  }
+  sound = s;
+  next_word = s->at + words_for(offset);
   king_write(0x51, 0);
-  king_write(0x58, BASE >> 8);
+  king_write(0x58, next_word >> 8);
   king_write(0x5a, 0);
   read_status();
   king_status = 0;
@@ -523,6 +659,7 @@ static void retire_samples(u32 n)
 {
   int half = remaining < 32768;
   read_addr += n;
+  offset += n;
   if (!(port[13] & 16)) {
     half = remaining < n + 32767;
     if (n > remaining || (n == remaining && (port[13] & 64))) {
@@ -549,12 +686,12 @@ static void play_samples(void)
   king_write(0x50, 0);
   adpcm_set_control(0, 1, 0, 1, 1);
   codec = (struct converter){0};
-  slice_end = 0;
+  slice_end = offset = 0;
   set_volume();
   port[12] |= 8;
   sample_half(remaining < 32768);
   if (available(0))
-    start_queue();
+    start_queue(1);
   else
     retire_samples(0);
 }
@@ -588,9 +725,26 @@ static void sample_poll(void)
     slice_end = 0;
     retire_samples(head);
     if (port[12] & 8)
-      start_queue();
+      start_queue(0);
   } else
     append_samples();
+}
+
+/* The drive told where the audio is, if ok. Has it come to its end? If not, look again after half of the time
+ * that is left. */
+static void where_audio(int ok)
+{
+  u32 wait = 16;
+  if (ok) {
+    u32 now = msf(place + 7);
+    if (place[0] == 3) {
+      audio_irq = 0;
+      port[3] |= DONE;
+      update_irq();
+    } else if (audio_end) /* 75 CD frames per 60 guest frames */
+      wait = audio_end > now + 20 ? (audio_end - now) * 2 / 5 : 8;
+  }
+  audio_poll = g_cpu.frames + wait;
 }
 
 void cd_poll(void)
@@ -610,23 +764,25 @@ void cd_poll(void)
     ++fade_ticks;
     set_volume();
   }
-  /* Only poll at bus idle, or while the play command itself still waits for
-   * the end. Sub-Q shares the sector response buffer. The
-   * command blocks for more than a frame, so wait for half of the time left
-   * before asking again. */
-  if (audio_irq && !disc_busy() && (phase == FREE || phase == STATUS) && (s32)(g_cpu.frames - audio_poll) >= 0) {
-    static u8 q[10] = {0xdd, 10, 0, 0, 0, 0, 0, 0, 0, 0};
-    u32 wait = 16;
-    if (drive(q, 10, 10)) {
-      u32 now = msf(data + 7);
-      if (data[0] == 3) {
-        audio_irq = 0;
-        port[3] |= DONE;
-        update_irq();
-      } else if (audio_end) /* 75 CD frames per 60 guest frames */
-        wait = audio_end > now + 20 ? (audio_end - now) * 2 / 5 : 8;
+  if (asked) {
+    int state = disc_poll();
+    if (state) {
+      asked = 0;
+      if (audio_irq)
+        where_audio(state > 0);
     }
-    audio_poll = g_cpu.frames + wait;
+  }
+  /* Only ask at bus idle, or while the play command itself still waits for
+   * the end. */
+  if (audio_irq && !asked && !disc_busy() && !job.count && (phase == FREE || phase == STATUS) &&
+      (s32)(g_cpu.frames - audio_poll) >= 0) {
+    static const u8 q[10] = {0xdd, 10};
+    disc_query(q, place, sizeof(place));
+    asked = 1;
+#if CD_BLOCKING
+    asked = 0;
+    where_audio(disc_wait() > 0);
+#endif
   }
 #if CD_GAMES
   if (g_cd_mode)
@@ -969,6 +1125,7 @@ void ext1_io_w(u16 adr, u8 dat)
       remaining = sample_address();
     break;
   case 10:
+    written[write_addr >> 8] = 1;
     samples[write_addr++] = dat;
     count_writes(1);
     break;
@@ -1093,6 +1250,7 @@ u32 adpcm_get(u8 *to, u32 n)
 
 void adpcm_put(const u8 *from, u32 n)
 {
+  note_written(write_addr, n);
   for (u32 i = 0; i < n; ++i)
     samples[write_addr++] = from[i];
   count_writes(n);
