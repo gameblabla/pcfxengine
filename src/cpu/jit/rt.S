@@ -102,6 +102,7 @@ _rt_idle:
 	.global	_rt_idle_n, _rt_idle_c
 _rt_idle_n:
 #if !DET
+	st.h	lp, LOW_IDLED[r0]	/* anything but 0 */
 	ld.w	LOW_CPU+28[r0], r10	/* frame_left */
 	cmp	0, r10
 	ble	_rt_idle
@@ -132,6 +133,7 @@ rt_idle_done:
 /* A loop with a 16-bit counter: branch PC, loop PC, cost, counter. */
 _rt_idle_c:
 #if !DET
+	st.h	lp, LOW_IDLED[r0]
 	ld.w	LOW_CPU+28[r0], r10	/* frame_left */
 	cmp	0, r10
 	ble	_rt_idle

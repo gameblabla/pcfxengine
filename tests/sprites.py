@@ -6,6 +6,9 @@ the display gets to its VBlank at any point of it. One card has the VDC copy the
 the other asks for it each time, and a third steps through VRAM by 32 words when the frame ends.
 Every picture has to show all sprites, and the pattern they are made of has to stay as it was.
 
+The next card is fast, but has more to do than fits in a frame, and then rewrites its table. Its frame ends long before that of
+the display, and the table must stay as it was at that point.
+
 The last card turns the sprites off for a status bar and leaves the table alone. Its VBlank handler sets the scroll and
 turns them on some lines later, which is still in the VBlank on a PC Engine, but not here.
 """
@@ -24,7 +27,7 @@ FRAMES, FIRST = 1500, 1000
 SLOW = 200
 
 
-def rom(ask, step, bar=False):
+def rom(ask, step, bar=False, over=False):
     c = bytearray.fromhex("78 d4 a2 ff 9a a9 ff 53 01 a9 f8 53 02 9c 00 04")
     for n, v in ((5, 0), (9, 0x10), (7, 0), (8, 0), (10, 0x202), (11, 0x31f), (12, 0xf02), (13, 0xef), (14, 3),
                  (15, 0 if ask else 0x10), (19, 0x7f00)):
@@ -49,9 +52,11 @@ def rom(ask, step, bar=False):
     loop = len(c)
     c += bytes.fromhex("a5 20 c5 20 f0 fc")
     c += reg(5, 0xc8)
+    if over:	# 23 * 256 * 22 cycles, a frame has 119665
+        c += b"".join(bytes([op, 0xa0, n, 0xa2, 0]) + bytes([0xea] * 8) + bytes.fromhex("ca d0 f5 88 d0 f2") for op, n in ((0xd8, 22), (0xf8, 1)))
     c += reg(0, 0x7f00) + bytes.fromhex("03 02 a2 00 13 00 23 00 ca d0 f9")
     # Decimal mode is left to the interpreter, which takes longer than a frame
-    c += bytes.fromhex("f8 a0 04 a2 00") + bytes([0xea] * 8) + bytes.fromhex("ca d0 f5 88 d0 f2 d8")
+    c += bytes.fromhex("f8 a0 02 a2 00" if over else "f8 a0 04 a2 00") + bytes([0xea] * 8) + bytes.fromhex("ca d0 f5 88 d0 f2 d8")
     c += reg(0, 0x7f00) + bytes([3, 2, 0xe3, table & 255, table >> 8, 2, 0, 0, 2])
     if ask:
         c += reg(19, 0x7f00)
@@ -97,14 +102,14 @@ def play(args):
 
 def main():
     cases = {"on its own": (False, False), "asked": (True, False), "other step": (False, True),
-             "status bar": (False, False, True)}
+             "status bar": (False, False, True), "more than a frame": (False, False, False, True)}
     ok = True
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(5) as pool:
         for name, (bright, guest) in zip(cases, pool.map(play, cases.values())):
             want = 64 * 256
             bad = sum(n != want for n in bright)
             print(f"{name}: {guest} guest frames in {len(bright)} fields, {bad} pictures without all sprites", sorted(set(bright))[:5])
-            assert name == "status bar" or guest < len(bright) * .95, "the guest was not late, so this tests nothing"
+            assert name in ("status bar", "more than a frame") or guest < len(bright) * .95, "the guest was not late, so this tests nothing"
             ok &= not bad
     assert ok, "sprites dropped out"
     print("Sprite checks passed")

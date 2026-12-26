@@ -8,9 +8,12 @@
 	.balign	16
 	.balign	1024	/* see RT_PAD */
 
+vdc_start:
+
 #define LVL_7UPEMU 12
 #define VDC_BASE 0x400
 #define LVL_TIMER 9
+#define RCR_FIRST (0x40 + 259)	/* FIRST in vdcline.c */
 
 	.global	_vdc_init
 	.global	_vdc_reset
@@ -118,10 +121,14 @@ _vdc_irq_handler:
 	shr	23, r13
 	sub	r12, r13
 	ld.h	-8[r11], r12
+	addi	-RCR_FIRST, r12, r0
+	be	7f
 	sub	r12, r13
-	cmp	15, r13
-	bnh	2f
-	mov	0, r13		/* on time, first entry or VSR has changed */
+8:	cmp	0, r13
+	blt	9f
+	addi	-240, r13, r0
+	blt	2f
+9:	mov	0, r13		/* on time or VSR has changed */
 2:	ld.h	-2[r11], r12
 	cmp	0, r12
 	blt	2f
@@ -148,13 +155,18 @@ _vdc_irq_handler:
 	ld.h	LOW_RP_BASE[r0], r12
 	shr	23, r13
 	sub	r12, r13
+	addi	-RCR_FIRST, r13, r0
+	bge	2f		/* the picture has yet to start */
 	ld.h	0[r11], r12
-	sub	r12, r13
-	cmp	15, r13
-	bh	2f
+	cmp	r12, r13
+	blt	2f
 	in.h	VDC_BASE[r0], r12	/* its interrupt may be pending */
 	or	r12, r10
 	br	3b
+	/* The first entry is for line 0 of the picture. If interrupts were off for long, as for a command to
+	 * the drive, the picture is well under way and must not start over. */
+7:	addi	-0x3F, r13, r13
+	br	8b
 2:	ld.b	REG[r0], r12
 	out.h	r12, VDC_BASE[r0]
 1:	andi	0x3B, r10, r10
@@ -287,32 +299,6 @@ irq_kick:
 	addi	16, sp, sp
 	reti
 
-/* void vdc_init(void); */
-_vdc_init:
-	addi	-4, sp, sp
-	st.w	lp, 0[sp]
-
-#if !DET
-	jal	_vdc_line_reset
-	/* Setup the 7up-A IRQ handler */
-	movhi	hi(_vdc_irq_handler), r0, r7
-	mov	LVL_7UPEMU, r6
-	movea	lo(_vdc_irq_handler), r7, r7
-	jal	_irq_set_raw_handler
-	mov	LVL_7UPEMU, r6
-	jal	_irq_level_enable
-	movhi	hi(_vdc_late_handler), r0, r7
-	mov	LVL_TIMER, r6
-	movea	lo(_vdc_late_handler), r7, r7
-	jal	_irq_set_raw_handler
-	mov	LVL_TIMER, r6
-	jal	_irq_level_enable
-#endif
-
-	ld.w	0[sp], lp
-	addi	4, sp, sp
-	jmp	[lp]
-
 /* void vdc_reset(void); */
 _vdc_reset:
 	movea	LOW_VDC, r0, r10
@@ -402,6 +388,7 @@ _vdc_io_w:
 /* Loops that copy to VRAM run through all of this up to _vdc_hot_end. It has to
  * stay together: jit.c keeps such loops out of the same cache lines. */
 	.global	_vdc_hot, _vdc_hot_end
+	.org	vdc_start + 0x3B2	/* its place in the instruction cache */
 _vdc_hot:
 #if JIT
 /* Load through the zero page pointer at host address r12: (zp),Y and (zp).
@@ -675,3 +662,29 @@ _vdc_try_tia:
 	mov	1, r10
 9:	jmp	[lp]
 _vdc_text_end:
+
+/* void vdc_init(void); */
+_vdc_init:
+	addi	-4, sp, sp
+	st.w	lp, 0[sp]
+
+#if !DET
+	jal	_vdc_line_reset
+	/* Setup the 7up-A IRQ handler */
+	movhi	hi(_vdc_irq_handler), r0, r7
+	mov	LVL_7UPEMU, r6
+	movea	lo(_vdc_irq_handler), r7, r7
+	jal	_irq_set_raw_handler
+	mov	LVL_7UPEMU, r6
+	jal	_irq_level_enable
+	movhi	hi(_vdc_late_handler), r0, r7
+	mov	LVL_TIMER, r6
+	movea	lo(_vdc_late_handler), r7, r7
+	jal	_irq_set_raw_handler
+	mov	LVL_TIMER, r6
+	jal	_irq_level_enable
+#endif
+
+	ld.w	0[sp], lp
+	addi	4, sp, sp
+	jmp	[lp]

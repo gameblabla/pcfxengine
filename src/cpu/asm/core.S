@@ -452,7 +452,7 @@ event_frame:	/* r10 = elapsed cycles */
 	ldsr	r14, psw
 	cmp	0, r15
 	bgt	1f
-	jal	_vdc_frame_end
+	jal	_cpu_frame_end
 	br	3f
 1:	jal	_vdc_frame_start
 3:	stsr	psw, r14

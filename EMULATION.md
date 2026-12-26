@@ -90,6 +90,16 @@ three reasons, and is in none of 168 now (12 layouts of the code with 14 fights 
   starts after the split if it would start in the last `LATE_START` lines before, 96 instead of 48. Only the Super CD build does this. It costs Asuka 18 more
   lost fields of 7000 and Dracula X 4 of 11000. Valis loses 105 instead of 114 with all three.
 
+The title and intro of Fray lost their background or jumped for one to three fields, whenever the guest was late, for three reasons:
+
+- Before it calls the raster interrupt routine of a game, the BIOS writes the scroll in `BXR_RCR` and `BYR_RCR`. Fray leaves both at 0 and writes the real
+  ones a few lines later. The zeros went into the frame on display. Now they wait until the routine writes its own or returns
+  (`vdc_line_hold`, `vdc_line_release`).
+- Such zeros after the last line are also what the next frame starts with, until its VBlank handler sets the scroll. If the picture is about to start, the
+  display keeps the values it has (`START_LEAD`).
+- If interrupts are off for long, the first entry of the replay came in the middle of the picture, and its BYR started the background
+  over there. The handler now adds the lines it missed, up to 240 instead of 15, and catches up with all splits that have passed.
+
 ## Sprites
 
 The VDC copies its table of sprites from VRAM at the VBlank, if the guest wrote to DVSSR or, with bit 4 of DCR, every time. The
@@ -108,6 +118,19 @@ Sapphire lost all its sprites at once in 6% of the fields of its demo, for anoth
 VBlank handler sets the scroll, then turns them on. Writes in the VBlank go into the frame on display too (`update` in `vdcline.c`), and
 the one for the scroll took the old state of the sprites along. If the picture began before the next write, it had none.
 Now each write only changes what it is about. No picture of the demo is without sprites any more.
+
+A guest can also be on time and have more to do than fits in a frame, like Fray while it fades. When its frame ended before that of the display, it
+went on until the display got to its VBlank. So it rewrote its table before the 7up had copied it, and got its VBlank interrupt up to most of a frame late, at places where
+that never happens on a PC Engine. Now it is held at the end of its frame (`cpu_frame_end` in `idle.c`), as wait loops always were, unless it was in one during this frame
+(`LOW_IDLED`) or has the interrupt turned off. The translator works ahead meanwhile. This costs no speed: fields without progress of the guest, before and after all of these changes:
+
+| Game | Fields | `JIT_PAD` | Before | After |
+| --- | ---: | ---: | ---: | ---: |
+| Fray | 5000 | 4 | 121 | 109 |
+| Valis | 5000 | 4 | 64 | 62 |
+| Asuka 120% | 7000 | 4 | 249 | 246 |
+| Akumajou Dracula X | 7000 | 4 | 38 | 30 |
+| Sapphire (with the start) | 5000 | 6 | 1740 | 1743 |
 
 The patterns of sprites have no such protection. `tests/sprites.py` checks this.
 

@@ -158,11 +158,28 @@ s32 idle_count(s32 left, s32 cost, u32 counter, int finish)
   return left;
 }
 
+#if !DET
+/* The guest finished its frame before the display. If it is not in a wait loop, it has more to do than fits in a
+ * frame. Its VBlank interrupt is due now, and not when the display gets there: it would come at a place where it
+ * never does on a PC Engine, and what the guest writes meanwhile, like its table of sprites, would be on display too early.
+ * So hold it here, as idle_spend does. */
+void cpu_frame_end(void)
+{
+  vdc_frame_end();
+  if(*(volatile u16*)LOW_IDLED || (g_cpu.irq_mask & 2) || !vdc_vblank_enabled()) return;
+#if JIT
+  jit_ahead();
+#endif
+  while(*(volatile u8*)&g_cpu.frame_ready) cpu_wait_irq();
+}
+#endif
+
 /* Let a wait loop with this cost pass the time to the next event. Returns the
  * new countdown. */
 s32 idle_spend(s32 left, s32 cost, u32 counter, u32 p)
 {
 #if !DET
+  *(volatile u16*)LOW_IDLED = 1;
   /* The guest finished its frame early. Hold its clock until the display
    * catches up, so its timer keeps time with the picture. */
   if(g_cpu.frame_left <= 0 && g_cpu.frame_ready && !(p & PFLG_I) && !(g_cpu.irq_mask & 2)

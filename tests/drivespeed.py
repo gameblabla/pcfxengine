@@ -35,7 +35,8 @@ def program():
     word = lambda a: f"{a & 255:02x} {a >> 8:02x}"
     stage = lambda n: emit(f"a9 {n:02x} 8d {word(STAGE)}")
     regs = lambda *v: [emit(f"a9 {x:02x} 85 {0xF8 + i:02x}") for i, x in enumerate(v)]
-    delay = lambda: emit("a0 40 a2 00 ca d0 fd 88 d0 f8")
+    # Longer than a frame, as there is one sample per field
+    delay = lambda: emit("a0 a0 a2 00 ca d0 fd 88 d0 f8")
 
     def add_up(way, read):	# the sum of 2048 bytes that read takes to A
         emit("64 10 a0 08 a2 00")

@@ -168,7 +168,9 @@ CHECKS = """
   CHECK(27, cpu_run(4) == 0 && g_cpu.irq_pend == 2 && !g_cpu.vblank_latched
             && g_cpu.frame_left == 119665 - 3);
 
-  /* Without one, the frame waits for the next VBlank. */
+  /* Without one, the frame waits for the next VBlank. A guest that is not in a wait loop would be
+   * held here for good, as this test has no display. */
+  *(volatile u16*)LOW_IDLED = 1;
   g_cpu.pc = 0x2000;
   g_cpu.irq_pend = 0;
   g_cpu.frame_left = 2;

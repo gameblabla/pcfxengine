@@ -21,6 +21,8 @@
 #define RASTER_PHASE 341
 #define LATCH 92
 #define NEVER 0x40000000
+/* Lines that the VBlank handler of a guest may take to set the scroll */
+#define START_LEAD 16
 
 /* The guest frame counts cycles, but its raster clock may be ahead: see LOW_RP_LATE */
 #define SKEW (*(volatile s32*)LOW_RP_SKEW)
@@ -60,6 +62,11 @@ static struct Match { int rec, l; } match[3];
 /* BYR less the line for the last entry and the one before. A write that only
  * goes on counting from there needs no replay. */
 static int byr_base, byr_prev;
+/* Set while the BIOS writes BXR and BYR before it calls the raster interrupt routine of the game, which often
+ * writes others a few lines later. The display could get there in between, so it keeps the old values
+ * until then. held has 1 for BXR and 2 for BYR that were written like this. */
+int vdc_line_hold;
+static int held;
 /* Values that took effect, or -1 */
 static int cr_now = -1, rcr_now = -1;
 
@@ -179,6 +186,7 @@ static inline int half(int a, int b)
  * register reg. The guest takes some lines to write BXR and BYR byte by byte, and the display
  * may get to the split meanwhile. So keep the old values until the new ones are complete. The
  * recorded frame has the right ones in any case. */
+#define ALL 0	/* for reg: what was held */
 static void update(Split *l, int reg)
 {
   Split *to = find(l);
@@ -188,19 +196,41 @@ static void update(Split *l, int reg)
    * turns the sprites off for its status bar, and its VBlank handler sets the scroll first and turns
    * them on later. If the display starts in between, it must not take the old value for the new one. */
   if(reg != 5) new.disp = to->disp;
-  else if(count == 1) {
-    new.bxr = to->bxr;
-    new.byr = to->byr;
+  /* Nor may it take what the last split left for the other scroll register. */
+  if(count == 1) {
+    if(reg == 5 || reg == 8) new.bxr = to->bxr;
+    if(reg == 5 || reg == 7) new.byr = to->byr;
   }
+  if(held & 1) new.bxr = to->bxr;
+  if(held & 2) new.byr = to->byr;
   if(count > 1) {
     if(half(to->bxr, new.bxr)) new.bxr = to->bxr;
     if(new.byr & NO_BYR) {
-      if(reg != 8) new.byr = to->byr;
+      if(reg != 8 && reg != ALL) new.byr = to->byr;
     } else if(!(to->byr & NO_BYR) && half(to->byr, new.byr)) new.byr = to->byr;
   }
   u32 psw = irq_off();
   if(RP_LIVE == l || (LOW8(LOW_RP_READY) && RP_SPARE == l)) *to = new;
   irq_back(psw);
+}
+
+/* The last entry to the frame on display. If the guest is late, the frame before this one may still wait for its
+ * VBlank. The guest has changed VRAM since, so that needs the new values too. */
+static void show_entry(int reg)
+{
+  u32 psw = irq_off();
+  Split *live = RP_LIVE, *next = LOW8(LOW_RP_READY) ? RP_SPARE : 0;
+  irq_back(psw);
+  update(live, reg);
+  if(next) update(next, reg);
+}
+
+/* The game's routine has returned to the BIOS: what it did not write itself is right. */
+void vdc_line_release(void)
+{
+  if(!held) return;
+  held = 0;
+  if(count) show_entry(ALL);
 }
 
 /* Sprites. The VDC copies its table of them from VRAM at the VBlank, on its own if the guest set that in
@@ -280,7 +310,7 @@ void vdc_frame_end(void)
   if(!count) return;
   show_sprites();
   rec[count].rcr = END;
-  count = 0;
+  count = held = 0;
   Split *done = rec;
   u32 psw = irq_off();
   s32 ahead = done[1].rcr + *(volatile s16*)LOW_RP_BASE - ((in16(0x300) >> 5) & 511);
@@ -309,6 +339,7 @@ void vdc_frame_end(void)
 void vdc_frame_start(void)
 {
   vdc_frame_end();
+  *(volatile u16*)LOW_IDLED = 0;
   /* It calls into vce.S with r20 in use, see ext2.S. */
   u8 run = LOW8(LOW_RUN);
   LOW8(LOW_RUN) = 0;
@@ -318,9 +349,13 @@ void vdc_frame_start(void)
   count = 1;
   for(int i = 0; i < 3; ++i) match[i] = (struct Match){0, 0};
   byr_base = byr_prev = (vdc_regbuf[8] - 1) & 0x1FF;
-  if(RP_LIVE[1].rcr == END) RP_LIVE[0] = rec[0];
   /* VSW + VDS, both of which count from zero, after the start of VSYNC. */
-  *(volatile s16*)LOW_RP_BASE = (vdc_regbuf[12] & 0x1F) + 1 + (vdc_regbuf[12] >> 8) + 2 - 0x40;
+  s32 base = (vdc_regbuf[12] & 0x1F) + 1 + (vdc_regbuf[12] >> 8) + 2 - 0x40;
+  *(volatile s16*)LOW_RP_BASE = base;
+  /* A split at the end of the last frame may have left its scroll, which the VBlank handler is about to
+   * change. If the picture starts before that, the display goes on with the values it has. */
+  s32 lead = base + FIRST - LINES - ((in16(0x300) >> 5) & 511);
+  if(RP_LIVE[1].rcr == END && (lead < 0 || lead >= START_LEAD)) RP_LIVE[0] = rec[0];
   *(volatile s16*)LOW_RP_TOP = top() - RCR_OF(0) - RASTER_LEAD;
   SKEW = 0;
   if(LOW8(LOW_RP_LATE) == 2) LOW8(LOW_RP_LATE) = 0;
@@ -383,6 +418,7 @@ int vdc_line_write(int reg, s32 left, s32 late)
       if(n > (count > 1 ? s->rcr - RCR_OF(0) : 0)) {
         s[1] = *s;
         ++s;
+        held = 0;
         byr_prev = byr_base;
         s->rcr = RCR_OF(n);
         s->byr = NO_BYR;
@@ -397,13 +433,11 @@ int vdc_line_write(int reg, s32 left, s32 late)
           if(byr_base == byr_prev) s->byr = NO_BYR;
         }
       }
-      /* If the guest is late, the frame before this one may still wait for its
-       * VBlank. The guest has changed VRAM since, so that needs the new values too. */
-      u32 psw = irq_off();
-      Split *live = RP_LIVE, *next = LOW8(LOW_RP_READY) ? RP_SPARE : 0;
-      irq_back(psw);
-      update(live, reg);
-      if(next) update(next, reg);
+      if(vdc_line_hold) held |= reg - 6;
+      else {
+        if(reg >= 7) held &= ~(reg - 6);
+        show_entry(reg);
+      }
     }
   }
   if(reg >= 7) return 0;
