@@ -1318,6 +1318,58 @@ static void stream_cancel(void)
 
 /* ---- interrupts ---- */
 
+#if PCE_CD_MEMORY == 2 && !DET && !NO_KERNELS
+/* Ginga Fukei Densetsu Sapphire bends the background with a raster interrupt on every line, up to 180 in a row
+ * in the fight with a boss. Each took four ways between the interpreter, traps and code in work RAM, half the
+ * speed of the game in all. Its routine stays at $35AA. For a zone of this kind it takes BYR for the next line
+ * from a table. This does it for all lines that end before the next event, but for the last, where the routine
+ * starts the next zone. The interrupt has written BXR and BYR already. */
+#define ROWS_AT 0x35AA
+#define ROW_CYCLES 408	/* those of the routine and the BIOS for one line */
+#define ROWS_SUM 0xE8A7AC2A	/* of its code, see below */
+static int rows(void)
+{
+  enum { ZONE = 0x59, LINE = 0x6A, LINE_HIGH = 0x7A, KIND = 0x8A, INDEX = 0xC3, LEFT_ROWS = 0xC5, AT = 0xC6 };
+  int zone = Z(ZONE), index = Z(INDEX), n = Z(LEFT_ROWS) - 1;
+  if (W(V_RCR) != ROWS_AT || (Z(IRQ_HOOKS) & 0x80) || zone > 14 || Z(KIND + zone) != 3)
+    return 0;
+  int at = index ? W(0x2000 + AT) : Z(LINE + zone) | Z(LINE_HIGH + zone) << 8;
+  int end = Z(LINE + 1 + zone) | Z(LINE_HIGH + 1 + zone) << 8;
+  if (at != vdc_regbuf[6])
+    return 0;
+  if (n > end - 1 - at)
+    n = end - 1 - at;
+  if (n > 256 - index)
+    n = 256 - index;
+  if (n * ROW_CYCLES > LEFT)
+    n = LEFT / ROW_CYCLES;
+  const u8 *table = g_hwmap[(0x1D + Z(0x42)) & 0xFF];
+  if (n < 2 || !table)
+    return 0;
+  /* Is it that routine? The operand of its JMP at $35C1 changes. */
+  u32 sum = 0;
+  for (const u32 *p = (const u32*)&R(0x35AC); p != (const u32*)&R(0x365C); ++p)
+    if (p != (const u32*)&R(0x35C0))
+      sum = (sum << 5 | sum >> 27) + *p;
+  if (sum != ROWS_SUM)
+    return 0;
+  table += 0x1900 + index;
+  if (!vdc_line_rows(at + 1, n - 1, table, R(BYR_RCR + 1) << 8))
+    return 0;
+  vdc_regbuf[8] = table[n - 2] | R(BYR_RCR + 1) << 8;
+  R(BYR_RCR) = table[n - 1];
+  Z(INDEX) = index + n;
+  Z(LEFT_ROWS) -= n;
+  set_word(0x2000 + AT, at + n);
+  charge((n - 1) * ROW_CYCLES);
+  bios_vdc_w(6, at + n);
+  charge(200);
+  return 1;
+}
+#else
+static int rows(void) { return 0; }
+#endif
+
 /* The rest of the VBlank or raster interrupt, from a stage on. The user's routines
  * run in between, with the registers on the stack as the card leaves them. */
 static void irq1(int stage)
@@ -1362,7 +1414,7 @@ static void irq1(int stage)
         bios_vdc_w(8, W(BYR_RCR));
         charge(60);
       }
-      if (Z(IRQ_HOOKS) & 0x40)
+      if ((Z(IRQ_HOOKS) & 0x40) && !rows())
         CALL(W(V_RCR), IRQ1_RCR);
     }
     /* fall through */

@@ -95,7 +95,17 @@
 #ifndef RASTER_LEAD
 #define RASTER_LEAD 32
 #endif
-/* The same if the split is near the top of the picture */
+/* A late frame of the guest does not start within so many lines before the split, but after it. Its VBlank handler would
+ * change VRAM while the display gets there: Valis needs more than 60 lines to start a frame and draw its status bar
+ * at another place. Sapphire is late more often and only moves the background, so it does not wait as much. */
+#ifndef LATE_START
+#if PCE_CD_MEMORY == 1
+#define LATE_START (RASTER_LEAD + 64)
+#else
+#define LATE_START (RASTER_LEAD + 16)
+#endif
+#endif
+/* As RASTER_LEAD if the split is near the top of the picture */
 #ifndef RASTER_LEAD_TOP
 #define RASTER_LEAD_TOP 16
 #endif

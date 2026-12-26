@@ -37,13 +37,20 @@ _kick_ranges:
 	.long	_cpu_live2, _cpu_live2_end
 	.long	_cpu_kick_live, _cpu_kick_live_end
 	.long	_mem_text, _mem_text_end
+#if DET
 	.long	_vdc_text, _vdc_text_end
+#else
+	.long	_vdc_text, vdc_w_line
+#endif
 	.long	_vce_text, _vce_text_end
 	.long	_psg_text, _psg_text_end
 #if JIT
 	.long	_jit_live, _jit_live_end
 	.long	_jit_cache, _jit_cache_end
 	.long	_jit_live2, _jit_live2_end
+#endif
+#if !DET
+	.long	vdc_w_line_end, _vdc_text_end
 #endif
 	.long	0
 
@@ -588,7 +595,10 @@ vdc_w_sat:
 	jmp	[lp]
 
 /* CR, RCR, BXR or BYR, r10 = register * 2. Nothing that callers need lives
- * in r6-r19: stores to the CD ports go through C as well. */
+ * in r6-r19: stores to the CD ports go through C as well.
+ * This passes on the countdown, so it is left out of _kick_ranges. There the 7up handler or the timer would end
+ * the span between the copy to r7 and the call, and the write came out at a line far too early. In Valis that gave
+ * a frame one split too many. The next one looked different from it then, and its status bar moved a frame late. */
 vdc_w_line:
 	add	-4, sp
 	st.w	lp, 0[sp]
@@ -605,6 +615,7 @@ vdc_w_line:
 	sub	r10, r20
 	jr	_cpu_kick_check
 1:	jr	_cpu_force_event
+vdc_w_line_end:
 #endif
 
 /* TIA alternates low/high ports. Stream complete VWR pairs only if

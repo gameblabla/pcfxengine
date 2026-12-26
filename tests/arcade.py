@@ -20,6 +20,9 @@ from headless import EMU, NM, ROOT
 
 RESULTS = 0x8000	# guest address, banks 6C and 6D in pages 4 and 5
 ROOM = 0x3E00
+# The multiplication of Sapphire with a table on the card, see mul_at in jit.c. The upper byte of its address is at 14.
+MUL = bytes.fromhex("a500 0a 8d321a a501 2a 8d331a 62 6900 8d341a ad301a 8502 ad301a 8503 60")
+MUL_AT = 0x4010
 # Start of the pages in KRAM and 7up-B, see cdmem.h, and the ends of the card
 MAIN = 0x200000 - 0x80000 - (0x4000 + 0x24000) * 2 - 0x20000
 BORDERS = [0, 0x2000, 0x40000, MAIN, MAIN + 0x80000, MAIN + 0x88000, 0x1E0000, 0x1F0000, 0x200000]
@@ -103,7 +106,7 @@ def program(seed):
     def setup(n, a, step, control):
         """Point port n to a, the way that control asks for"""
         reg(n, 9, 0)
-        offset = rng.randrange(0x10000) if control & 2 else 0
+        offset = rng.randrange(0xF000) if control & 2 else 0	# never wraps, other ways to read would differ
         if control & 8:
             offset |= 0x8000	# as games use it: negative
         base = a - offset + (0x10000 if control & 8 else 0) & 0xFFFFFF if control & 2 else a
@@ -123,13 +126,14 @@ def program(seed):
         """Offset in page 6 for a block, often over $0800-$17FF or on into page 7"""
         return rng.choice((rng.randrange(0x2000), 0x2000 - rng.randrange(1, size + 1), 0x7F0, 0x17F0))
 
-    emit(0x78, 0xD4)
+    emit(0x78, 0xD4, 0x4C, MUL_AT + len(MUL) & 255, MUL_AT + len(MUL) >> 8)
+    code.extend(bytes(MUL_AT - 0x4000 - len(code)) + MUL)
     # Banks 6C and 6D in pages 4 and 5, port banks 40 to 43 in page 6 as needed
     emit(0xA9, 0x6C, 0x53, 0x10, 0xA9, 0x6D, 0x53, 0x20)
     emit(0xAD, 0xFF, 0x1A)
     keep(0x51)
     while len(code) < 0x1B00 and len(out) < ROOM - 600:
-        n, kind = rng.randrange(4), rng.randrange(10)
+        n, kind = rng.randrange(4), rng.randrange(11)
         a = max(0, min(0x1FFE00, rng.choice(BORDERS) + rng.randrange(-300, 200)))
         control = rng.choice((0x11, 0x13, 0x03, 0x01 | 2, 0x1B, 0x0B))
         if kind < 5:	# write a block in one way, read it in another
@@ -213,6 +217,45 @@ def program(seed):
             block(0x73, 0xC000 + w, RESULTS + len(out), size)
             for i in range(size):
                 out.append(card.read(n if w + i < 0x2000 else m))
+        elif kind == 10:	# products from a table, most of them where the native version does it
+            high = rng.choice((0x1E, 0x1E, 0x1E, 0x00, 0x18, 0x1C))
+            emit(0xA9, high)
+            sta(MUL_AT + 14)
+            args = [(rng.randrange(256), rng.randrange(256)) for _ in range(3)]
+            for x, y in args:
+                setup(n, (high << 16) + 2 * (y << 8 | x), 1, 0x11)
+                for v in rng.randrange(256), rng.randrange(256):
+                    emit(0xA9, v)
+                    sta(0x1A00 | n << 4)
+                    card.write(n, v)
+            setup(3, 0, rng.choice((1, 1, 1, 2)), rng.choice((0x11, 0x11, 0x11, 0x01, 0x13)))
+            for _ in range(3):
+                for x, y in args:
+                    if rng.random() < .2:	# half a word waits
+                        m, v = rng.randrange(3), rng.randrange(256)
+                        setup(m, 0x1D0000 + 2 * rng.randrange(0x4000), 1, 0x11)
+                        emit(0xA9, v)
+                        sta(0x1A00 | m << 4)
+                        card.write(m, v)
+                    emit(0xA9, x, 0x85, 0, 0xA9, y, 0x85, 1, 0x20, MUL_AT & 255, MUL_AT >> 8)
+                    a = (high << 16) + 2 * (y << 8 | x)
+                    for r in 2, 3, 4:
+                        card.reg(3, r, a >> 8 * (r - 2) & 255)
+                    if any(card.address(card.ports[3]) + i * card.ports[3]["step"] & 0x1FFFFF not in card.ram for i in range(2)):
+                        # not written by this program: the values are unknown, but the port still moves on
+                        card.advance(card.ports[3])
+                        card.advance(card.ports[3])
+                    else:
+                        low, v = card.read(3), card.read(3)
+                        emit(0x08)	# PHP
+                        keep(v)	# A
+                        emit(0xA5, 2)
+                        keep(low)
+                        emit(0x68, 0x29, 0xC3)	# N, V, Z and C
+                        keep(v & 0x80 | (not v) << 1)
+                    for r in 2, 3, 4:
+                        emit(0xAD, 0x30 | r, 0x1A)
+                        keep(card.get(3, r))
         elif kind == 6:	# shifter
             card.latch = rng.randrange(1 << 32)
             for i in range(4):

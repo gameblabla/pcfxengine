@@ -963,7 +963,7 @@ extern void rt_dispatch(void), rt_exit(void), rt_bail(void), rt_interp(void), rt
   rt_ldind(void), rt_stiy(void), rt_stind(void), rt_tam1(void),
   rt_pull(void), rt_ld_io(void), rt_ldy(void), rt_ldwy(void), rt_sty(void), rt_jmpw(void),
   rt_diff(void), rt_diffx(void), rt_lz(void), rt_lz_copy(void),
-  rt_mask(void), rt_words(void), rt_lines(void);
+  rt_mask(void), rt_words(void), rt_lines(void), rt_card_mul(void);
 extern void vdc_w_sel(void), vdc_w_lo(void), vdc_w_hi(void), vdc_w_pair(void), vdc_w_both(void), vdc_copy(void);
 extern void vce_w_ctrl(void), vce_w_alo(void), vce_w_ahi(void), vce_w_dlo(void), vce_w_dhi(void);
 
@@ -3031,6 +3031,32 @@ static int words_at(u16 pc)
 }
 #endif
 
+#if PCE_CD_MEMORY == 2 && !NO_KERNELS
+/* Sapphire multiplies with a table of 128 KiB on the Arcade Card, hundreds of times per frame: LDA $00 / ASL / STA $1A32 / LDA $01 /
+ * ROL / STA $1A33 / CLA / ADC #n / STA $1A34 / LDA $1A30 / STA $02 / LDA $1A30 / STA $03 / RTS */
+#define MUL_N 14
+static int mul_at(u16 pc)
+{
+  static const u8 code[] = {
+    0xA5, 0x00, 0x0A, 0x8D, 0x32, 0x1A, 0xA5, 0x01, 0x2A, 0x8D, 0x33, 0x1A, 0x62, 0x69, 0, 0x8D, 0x34, 0x1A,
+    0xAD, 0x30, 0x1A, 0x85, 0x02, 0xAD, 0x30, 0x1A, 0x85, 0x03, 0x60};
+  int ofs = pc & 0x1FFF, cost = 0;
+  const u8 *b = block_code + ofs;
+  if(io_pages != 1 || ofs + sizeof(code) > 0x2000) return 0;
+  for(int i = 0; i < (int)sizeof(code); ++i)
+    if((b[i] != code[i] && i != MUL_N) || patched(ofs + i)) return 0;
+  if(b[MUL_N] > 0xFE) return 0;
+  for(int i = 0; i < (int)sizeof(code); i += op_class[code[i]] & OP_LEN) cost -= cpu_tbl_base[code[i]] >> 24;
+  if(block_ram) {
+    depends_far(block_bank, ofs, ofs + sizeof(code) - 1);
+    for(int i = ofs; i < ofs + (int)sizeof(code); ++i) code_map[block_bank - RAM_FIRST][i >> 3] |= 1 << (i & 7);
+  }
+  kernel_data[0] = b[MUL_N];
+  kernel_data[1] = cost;
+  return 1;
+}
+#endif
+
 /* The interrupt handler of Valis. On a raster interrupt it sets BXR from a table and asks
  * for the next line, which moves the title logo and other pictures line by line. The
  * same code is in 20 programs on the disc, with variables at two places. */
@@ -3149,6 +3175,12 @@ static void kernel_at(int n)
     kernel = rt_words;
     return;
   }
+#if PCE_CD_MEMORY == 2
+  if(mul_at(block_pc)) {
+    kernel = rt_card_mul;
+    return;
+  }
+#endif
   int handler = lines_at(block_pc);
   if(handler) {
     kernel = rt_lines;
@@ -3624,10 +3656,29 @@ void jit_blocked(u16 pc)
 }
 #endif
 
+#if !DET
+/* Does the display get to its first split soon, while the guest has yet to get to its own? A long block
+ * takes 40 lines to translate, and an interrupt has to wait for that. Valis often does new things
+ * in the frame in which it moves its status bar in VRAM, which then showed 16 lines too low or high. */
+#ifndef SPLIT_SOON
+#define SPLIT_SOON (RASTER_LEAD + 48)
+#endif
+static int split_soon(void)
+{
+  u32 live = LOW32(LOW_RP_LIVE);
+  if(g_cpu.raster_left >= 0x20000 || !LOW8(LOW_RP_STARTED) || LOW32(LOW_RP_NEXT) != live + 8) return 0;
+  s32 lines = *(u16*)(live + 8) + *(volatile s16*)LOW_RP_BASE - (in16(0x300) >> 5 & 511);
+  return (u32)lines < SPLIT_SOON;
+}
+#endif
+
 /* Translate the block at pc. Returns its host address, or 0 to interpret. */
 u32 jit_translate(u16 pc)
 {
   u32 tab = JTAB[pc >> 13];
+#if !DET
+  if(split_soon()) return 0;
+#endif
   if(!budget && budget_frame == g_cpu.frames && tab > 2) {
     int e = *entry_at(tab, pc);
     return e > 0 ? (u32)BLOCK(e) : 0;

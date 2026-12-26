@@ -345,7 +345,7 @@ event_frame:	/* r10 = elapsed cycles */
 	ld.h	LOW_RP_BASE[r0], r11
 	add	r11, r12		/* lines up to it */
 	ble	6f
-	addi	-(RASTER_LEAD+16), r12, r0
+	addi	-LATE_START, r12, r0
 	bge	6f
 	movea	4*455, r0, r13
 	br	3f
