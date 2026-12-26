@@ -207,6 +207,7 @@ static int layout(void)
 #if PCE_CD_MEMORY == 2
 #define PORTS (*(volatile u8*)LOW_PORTS)	/* rt.S reads it too */
 static u8 assumes[JIT_TABLES], block_assumes;	/* pages that loads in this table or block take for memory */
+static u8 wary[JIT_TABLES], block_wary;	/* pages where they check, see jit_blocked */
 static void find_ports(void)
 {
   int n = 0;
@@ -1108,7 +1109,7 @@ static int hoistable(const Ins *i)
 /* Can a bank of the Arcade Card be there? Then it takes a check, as in _rt_ld. Games only
  * map one for a moment, so only expect it in pages where one stayed, see ports. */
 #if PCE_CD_MEMORY == 2
-#define MAY_BE_PORT(a) ((port_pages | PORTS) >> ((a) >> 13) & 1 && !work_ram(a) && (a) >> 13 != block_page)
+#define MAY_BE_PORT(a) ((port_pages | block_wary | PORTS) >> ((a) >> 13) & 1 && !work_ram(a) && (a) >> 13 != block_page)
 #else
 #define MAY_BE_PORT(a) 0
 #endif
@@ -3264,6 +3265,23 @@ static u32 __attribute__((noinline)) translate(u16 pc, u32 tab);
 static const u8 *banks_known;	/* those of pages 2 to 7 for jit_ahead, 0 = the current ones */
 #endif
 
+#if PCE_CD_MEMORY == 2
+/* Translated code goes to pc, where the table is not used because of the ports mapped now. The
+ * sprite routine of Sapphire maps one itself, so the rest of it was left to the interpreter each time. If that
+ * goes on, start this table over with loads that expect ports in these pages. */
+void jit_blocked(u16 pc)
+{
+  static u8 times[JIT_TABLES];
+  int page = pc >> 13, n = JIDX[g_mprmap_val[page] * 8 + page];
+  if(!mode_ok || !n || page == 7 || !(assumes[n - 1] & PORTS) || ++times[n - 1] < 32) return;	/* others jump straight to page 7 */
+  times[n - 1] = 0;
+  wary[n - 1] |= assumes[n - 1] & PORTS;
+  clear_table(n - 1, page);
+  ++jit_generation;
+  update_table(page);
+}
+#endif
+
 /* Translate the block at pc. Returns its host address, or 0 to interpret. */
 u32 jit_translate(u16 pc)
 {
@@ -3391,6 +3409,9 @@ static u32 translate(u16 pc, u32 tab)
     if(tables_used == JIT_TABLES) jit_flush();
     int t = tables_used++;
 #endif
+#if PCE_CD_MEMORY == 2
+    wary[t] = 0;
+#endif
     clear_table(t, page);
     table_key[t] = bank * 8 + page;
     JIDX[bank * 8 + page] = t + 1;
@@ -3452,6 +3473,7 @@ static u32 translate(u16 pc, u32 tab)
 #endif
 #if PCE_CD_MEMORY == 2
   block_assumes = 0;
+  block_wary = wary[JIDX[bank * 8 + page] - 1];
 #endif
   u32 start = (u32)cache_pos;
   int n = decode(pc, &end);

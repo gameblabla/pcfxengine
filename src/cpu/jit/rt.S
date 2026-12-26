@@ -191,8 +191,23 @@ jit_miss:
 4:	st.h	r13, 0[r11]
 8:	mov	0, r13
 	jr	_cpu_kick_check
+#if PCE_CD_MEMORY == 2
+5:	ld.b	LOW_PORTS[r0], r10
+	cmp	0, r10
+	be	8b
+	add	-4, sp
+	st.w	lp, 0[sp]
+	mov	r29, r6
+	jal	_jit_blocked
+	ld.w	0[sp], lp
+	add	4, sp
+	br	8b
+1:	cmp	0, r11
+	be	5b
+#else
 1:	cmp	0, r11
 	be	8b
+#endif
 	add	-4, sp
 	st.w	lp, 0[sp]
 	mov	r29, r6

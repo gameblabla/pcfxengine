@@ -322,6 +322,8 @@ translating the same code again, so:
 - Loads from fixed addresses do not check for the ports of the card in $40-$43. While a game has one of these banks in
   pages 2 to 7, tables with such loads are hidden and the interpreter runs their code (`find_ports`). If the bank
   stays there for 8 frames, that page gets the check from then on.
+  Sapphire's sprite routine maps a port itself for a moment and goes on in a hidden table, so its remainder was interpreted in every frame. If code
+  runs into a hidden table 32 times, that table alone starts over with the check (`jit_blocked`).
 
 Stage 1 runs at about 95% speed, and at 85 to 95% with a bomb on screen. It is slower for some seconds after a load, while
 its code is translated. About 1 to 2% of the frames with a bomb still show wrong patterns in its middle, as the guest is late.
