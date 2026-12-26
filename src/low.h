@@ -39,6 +39,7 @@
 #define LOW_BACKDROP	0x1294	/* the border has its own color, see io/backdrop.c */
 #define LOW_JIT_LATE	0x1290	/* cycles charged ahead by translated code */
 #define LOW_JIT_VOID	0x1296	/* a byte that nobody reads, see rt_diffx */
+#define LOW_SAT		0x1297	/* the guest asked for a copy of its sprite table, see show_sprites */
 #define LOW_BIOS_LEFT	0x1298	/* countdown while C runs a BIOS call, see bios/trap.S */
 #define LOW_PORTS	0x129C	/* pages with ports of the Arcade Card that translated code does not expect, see jit.c */
 #define LOW_JIT_EMIT	0x12A0	/* state of the emitter, see jit.c */
@@ -59,6 +60,10 @@
 #define LOW_JIT_FAR_SIZE 0x400
 #define LOW_JIT_SPARSE	0x5800	/* Arcade build: JIT_TABLES * 8 pointers, see new_chunk */
 #define LOW_JIT_MARKS	0x5B00	/* CD builds: 4 KiB, see mark_of */
+
+#define LOW_ENCODE	0x6B00	/* CD builds: 49 * 32 bytes, see io/adpcm.h */
+#define LOW_AC_PAGES	0x7120	/* Arcade build: 256 pointers, see io/arcade.c */
+#define LOW_OLD_LINKS	0x7520	/* JIT_LINKS pointers, up to 384, see jit.c */
 
 /* What the menu set, for both programs of the disc, and after a return to the menu. The startup code clears
  * what is below. It also copies something to $7C00-$7DFF if the first halfword there is 0. */
