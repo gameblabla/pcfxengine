@@ -97,7 +97,11 @@ static u32 budget_frame;
 #endif
 
 #ifndef JIT_BLOCKS_PER_FRAME
+#if PCE_CD_MEMORY == 1	/* The frame is lost anyway if there is so much new code. Interpreting the rest of it takes even longer. */
+#define JIT_BLOCKS_PER_FRAME 250
+#else
 #define JIT_BLOCKS_PER_FRAME 60
+#endif
 #endif
 
 #if PCE_CD_MEMORY
