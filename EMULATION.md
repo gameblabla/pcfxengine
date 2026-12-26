@@ -321,7 +321,9 @@ translating the same code again, so:
 
 - A store to translated code that does not change the byte is ignored, and one that does only drops the blocks that
   depend on it (`drop_blocks`). It used to be the bank. This also applies to the Super CD build.
-- The cache is a ring. When it is full, only the oldest 16 KiB are dropped (`make_room`). Jumps from a
+- The cache is a ring. When it is full, only the oldest 16 KiB are dropped (`make_room`). A word before each block tells where its entry and the
+  next block are. Looking through all tables for them took 1.5 fields each time. As the ring drops what is stale anyway, nothing is
+  flushed after a read from the disc: Sapphire goes on with much of the same code, and translated it all again for seconds. Jumps from a
   block to an older one are written down, and undone when that is dropped (`unlink_old`).
 - Code in work RAM is translated too, in all CD builds. Stores there are not checked, so each of these blocks first
   compares its code with what it was (`rt_same`). Asuka 120% unpacks pictures with such code: what took 636 fields
@@ -339,6 +341,12 @@ including its loads, over three `JIT_PAD`. It was 85.7% before converted ADPCM s
 guest rewrites were translated and tables stayed on with a port mapped. The fields without progress of the guest fell from 373 to 150 of about 1450.
 The first version of this build took 1.5 times as long, and 7% of the fields had a wrong split. Now that is 0 to 5 of 5000. The stages after that were not
 tried, nor other Arcade Card games.
+
+### Block transfers
+
+Those within one bank have been fast for long. `mem_block` in `mem.c` does the ones through several banks and fills with `TAI`, in all builds. Sapphire sets up a
+stage with transfers of 30 KB to VRAM, which took 200 cycles for each byte, half a second in all. C code must not call the
+routines in `vdc.S` and `memintf.S` for this: if an interrupt comes there, `irq_kick` takes R20 for the guest's cycles and changes it.
 
 ## Regression test
 
@@ -595,6 +603,7 @@ instruction there also looks for translated code.
 | `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves and cross banks. Odd seeds use the memory layout of NES ports. Try `--defs=-DJIT_FLUSH_EVERY=37`, and `--memory 2 --defs=-DJIT_TABLES=5` for the Arcade build |
 | `tests/raster.py` | A split screen stays in place on both cores while the guest is busy, a picture that scrolls every line on its own is right, and interrupts do not change pad reads |
 | `tests/sprites.py` | No sprites drop out when the guest is too slow for the display |
+| `tests/blocks.py` | Block transfers through several banks, with any overlap and to VRAM, move the same bytes as a model |
 | `tests/border.py` | The border and the area behind a small picture have their own colors |
 | `tests/palette.py` | Block transfers of colors give the same palette as a model |
 | `tests/waitloop.py` | Skipping wait loops with subroutine calls leaves the same state as running them |

@@ -608,19 +608,17 @@ event_step:
 
 /* A byte for a block transfer. The chips from $0800 to $17FF are only on the bus
  * in time for normal reads, so zeros are copied. */
-#if PCE_CD_MEMORY == 2
 /* C code, so an interrupt may have left a note, see _cpu_live_end. */
-arcade_block_kick:
+block_kick:
 	add	-8, sp
 	st.w	lp, 0[sp]
-	jal	_arcade_block
+	jal	_mem_block
 	st.w	r10, 4[sp]
 	jal	_cpu_kick_check
 	ld.w	4[sp], r10
 	ld.w	0[sp], lp
 	add	8, sp
 	jmp	[lp]
-#endif
 _blk_r8:
 	mov	r6, r10
 	shr	13, r10
