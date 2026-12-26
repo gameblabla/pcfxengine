@@ -440,6 +440,7 @@ int arcade_block(u32 from, u32 to, u32 n, int kind)
       if(!transfer(f, t, k, kind, test)) return 0;
     }
   }
-  return 1;
+  /* Each access to the VDC takes a cycle more, see mem_block. */
+  return kind == TIA && g_mprmap_val[to >> 13] == 0xFF && (to & 0x1FFF) == 2 ? 1 + n : 1;
 }
 #endif

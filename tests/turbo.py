@@ -4,7 +4,7 @@ usage: turbo.py [-v] [name ...] [MAKEOPTION=value ...]
 
 The ROMs compare the emulator with a real console and keep a table of results in
 RAM. FAILS lists the tests that are known to fail; any other failure is an error. The
-video ROMs need the cycle position of the display and fail nearly everywhere, so
+other video ROMs need the cycle position of the display and fail nearly everywhere, so
 they only run if named, and are not judged.
 """
 from concurrent.futures import ThreadPoolExecutor
@@ -15,14 +15,13 @@ import tempfile
 import games
 
 FAILS = {
-    "cpu": {16, 17, 18, 19, 20, 21},	# an access to the VDC or VCE takes one more cycle
+    "cpu": {19, 20, 21},	# the cycle of the access within an instruction
     "timer": {20},	# the request of a stop comes at once
     "bus": set(),
     "interrupts": {12, 13, 14, 16, 17, 18, 19, 20, 21, 22},	# the exact cycle of the decision
+    "raster": {2, 3, 7, 8, 9, 10, 11, 12, 13, 14},	# all frames have 263 lines, and the last cycles of a line
+    "vdc": {12, 13, 15},	# transfers run on the time of the display
 }
-# These wait 120000 cycles for a flag that comes every 119437, so where the code is in the instruction cache decides. They
-# are reported but do not count.
-PHASE = {"bus": {12}, "interrupts": {6}}
 STATES = "-", "pass", "FAIL", "SYNC"
 
 
@@ -48,7 +47,7 @@ def main():
             failed = {i + 1 for i, r in enumerate(rows) if r[0] != "pass"}
             print(f"{name}: {len(rows) - len(failed)} of {len(rows)} passed")
             new = failed - FAILS.get(name, failed)
-            worse += len(new - PHASE.get(name, set()))
+            worse += len(new)
             for i, (state, checks, bad, first, got, expected) in enumerate(rows, 1):
                 if verbose and state != "pass" or i in new:
                     print(f"  {i:2} {state}{' NEW' if i in new else ''}: {bad} of {checks} checks, "

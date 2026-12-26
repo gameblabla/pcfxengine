@@ -997,7 +997,7 @@ lz_not:	add	12, lp
 lz_token:
 	cmp	1, r13
 	bnh	lz_token_end
-	addi	-336, ERG_LEFT, r0	/* the most that a literal takes */
+	addi	-340, ERG_LEFT, r0	/* the most that a literal takes */
 	ble	lz_token_end
 	LZ_CHECK lz_token_end
 	andi	0x1FFF, r14, r10
@@ -1049,7 +1049,7 @@ lz_token:
 lz_copy:
 	cmp	1, r13
 	bnh	lz_copy_end
-	addi	-271, ERG_LEFT, r0	/* the most that a byte takes */
+	addi	-275, ERG_LEFT, r0	/* the most that a byte takes */
 	ble	lz_copy_end
 	LZ_CHECK lz_copy_end
 	mov	r6, r10
@@ -1091,7 +1091,7 @@ lz_put:	/* the byte in r18 */
 	add	r15, r10
 	st.h	r10, LOW_VDC+4[r0]
 	mov	0, r16
-	addi	-121, ERG_LEFT, ERG_LEFT
+	addi	-125, ERG_LEFT, ERG_LEFT
 	add	1, r15
 	andi	0xFF, r15, r0
 	bne	2f

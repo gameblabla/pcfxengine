@@ -251,7 +251,7 @@ static void fill(u8 *to, u32 n, u32 even, u32 odd)
   for(; n; --n, word >>= 8) *to++ = word;
 }
 
-/* Returns 0 if nothing was done. */
+/* Returns 0 if nothing was done, else 1 + the number of accesses to the VDC and the VCE, which take a cycle more. */
 int mem_block(u32 from, u32 to, u32 n, int kind)
 {
   u32 k, done;
@@ -260,7 +260,7 @@ int mem_block(u32 from, u32 to, u32 n, int kind)
     if((from & 1) || (n & 1) || g_mprmap_val[to >> 13] != 0xFF || to % 0x2000 != 2 || LOW8(LOW_VDC + 1) != 2
        || !all_mapped(g_mprmap, from, n)) break;
     for(done = 0; done < n; done += k) to_vram(host(g_mprmap, from + done), k = piece(from + done, n - done));
-    return 1;
+    return 1 + n;
   case TII:
     if(!all_mapped(g_mprmap, from, n) || !storable(to, n)) break;
     copy_blocks(from, to, n);
@@ -283,7 +283,7 @@ int mem_block(u32 from, u32 to, u32 n, int kind)
       if((from & 0x1C07) == 0x404) read_port(1, to, n);
       else if((from & 0x1C03) == 2 && LOW8(LOW_VDC + 1) == 2) read_port(0, to, n);
       else break;
-      return 1;
+      return 1 + n;
     }
     if(!all_mapped(g_mprmap, from, 2) || !all_mapped(g_mpr_write, to, n)) break;
     const u8 *a = host(g_mprmap, from), *b = host(g_mprmap, from + 1);
