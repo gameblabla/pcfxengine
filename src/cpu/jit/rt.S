@@ -284,31 +284,34 @@ _rt_st:
 rt_store:
 	mov	r10, r6
 	sar	11, r6
-	ld.w	LOW_JWR[r6], r11
 	mov	r10, r12
-	add	r11, r10
+	ld.w	LOW_JWR[r6], r11
 	cmp	1, r11
 	be	1f
-	st.b	r7, 0[r10]
-	jmp	[lp]
-	.balign	4
-1:
-#if PCE_CD_MEMORY
-	ld.w	LOW_JCODE[r6], r11
-	mov	r12, r10
-	cmp	0, r11
-	be	7f			/* I/O */
-	sar	3, r10
 	add	r10, r11
-	ld.b	0[r11], r10
-	andi	7, r12, r11
-	shr	r11, r10
-	andi	1, r10, r0
-	bne	7f
-	ld.w	LOW_JRD[r6], r11
-	add	r12, r11
 	st.b	r7, 0[r11]
 	jmp	[lp]
+	.balign	4
+/* Loads need their address 3 clocks before they start, and conditional branches the flags 2, so the
+ * host address is loaded in between. */
+	.macro	STORE_PROTECTED slow
+	ld.w	LOW_JCODE[r6], r11
+	sar	3, r10
+	add	r11, r10
+	cmp	0, r11
+	ld.w	LOW_JRD[r6], r6
+	be	\slow			/* I/O */
+	ld.w	0[r10], r11		/* ignores the lower 2 bits of the address */
+	shr	r12, r11		/* by the lower 5 */
+	add	r12, r6
+	andi	1, r11, r0
+	bne	\slow
+	st.b	r7, 0[r6]
+	jmp	[lp]
+	.endm
+1:
+#if PCE_CD_MEMORY
+	STORE_PROTECTED 7f
 7:
 #endif
 	jr	rt_store_slow
@@ -320,33 +323,20 @@ rt_store:
 _rt_stx:
 	mov	r10, r6
 	sar	11, r6
-	ld.w	LOW_JWR[r6], r11
 	add	6, lp
 	mov	r10, r12
-	add	r11, r10
+	ld.w	LOW_JWR[r6], r11
 	cmp	1, r11
+	mov	1, r9
 	be	1f
-	st.b	r7, 0[r10]
+	add	r10, r11
+	st.b	r7, 0[r11]
 	jmp	[lp]
 1:
 #if PCE_CD_MEMORY
-	ld.w	LOW_JCODE[r6], r11
-	mov	r12, r10
-	sar	3, r10
-	cmp	0, r11
-	be	7f			/* I/O */
-	add	r10, r11
-	ld.w	0[r11], r11		/* ignores the lower 2 bits of the address */
-	shr	r12, r11		/* by the lower 5 */
-	ld.w	LOW_JRD[r6], r10
-	shr	1, r11
-	bc	7f
-	add	r12, r10
-	st.b	r7, 0[r10]
-	jmp	[lp]
+	STORE_PROTECTED 7f
 7:
 #endif
-	mov	1, r9
 	jr	rt_store_slow
 
 	.balign	4
@@ -363,9 +353,9 @@ rts_wrap:			/* $2200 wraps to $2100 */
 	.balign	4
 _rt_rts:
 	addi	-0x21FE, ERG_S, r0
-	bge	rts_wrap
-	ld.b	1[ERG_S], r29
+	ld.b	1[ERG_S], r29		/* the loads keep the flags */
 	ld.b	2[ERG_S], r11
+	bge	rts_wrap
 	add	2, ERG_S
 1:	andi	0xFF, r29, r29
 	shl	8, r11
@@ -376,11 +366,32 @@ _rt_rts:
 _rt_jmpw:
 	andi	0xFFFF, r29, r29
 _rt_dispatch:
+#if JIT_SPARSE
 	JIT_LOOKUP dispatch_miss
 	cmp	0, r13
 	ble	dispatch_miss
 	JIT_ADDR
 	jmp	[r13]
+#else
+	/* JIT_LOOKUP and JIT_ADDR with the stalls filled */
+	mov	r29, r10
+	sar	11, r10
+	mov	r29, r12
+	shl	1, r12
+	ld.w	LOW_JTAB[r10], r11
+	add	r11, r12
+	cmp	2, r11
+	bnh	dispatch_miss
+	ld.h	0[r12], r13
+	mov	r12, r11		/* for jit_miss */
+	cmp	0, r13
+	movhi	hi(_jit_cache), r0, r10
+	movea	lo(_jit_cache), r10, r10
+	ble	dispatch_miss
+	shl	JIT_SHIFT, r13
+	add	r10, r13
+	jmp	[r13]
+#endif
 /* Push r10 (16 bits), high byte first. */
 	.global	_rt_push16
 	.balign	4
