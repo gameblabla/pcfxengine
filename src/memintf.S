@@ -182,14 +182,13 @@ _mem_w8:
 #if MEM_ARG_MASKING
 	andi	0xFFFF, r6, r6
 #endif
-	andi	0x1FFF, r6, r10
-#if JIT
 	mov	r6, r11
-#endif
 	shr	11, r6
 	/* r6 is automatically aligned by the CPU */
 	/* r6 is the segment offset, r10 is the address */
+	andi	0x1FFF, r11, r10
 	ld.w	LOW_MPRWRITE[r6], r6
+	add	r6, r10		/* still the offset if the pointer is NULL */
 	cmp	0, r6 /* If pointer is NULL, it's I/O */
 #if JIT
 	be	_mem_w8_null
@@ -197,8 +196,7 @@ _mem_w8:
 	be	_mem_w8_io
 #endif
 
-	add	r10, r6
-	st.b	r7, 0[r6]
+	st.b	r7, 0[r10]
 	jmp	[lp]
 
 #if JIT
@@ -302,6 +300,7 @@ _mem_setmpr:
 	add	4, sp
 	jr	_cpu_kick_check
 #else
+	movhi	0xFFFF, r0, r2		/* ERG_BASE (regs.h): look the page up again */
 	jmp	[lp]
 #endif
 

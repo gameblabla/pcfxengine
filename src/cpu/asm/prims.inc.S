@@ -4,6 +4,19 @@
 /**************** MISC. PRIMS ****************/
 /*********************************************/
 /* Operands from the cursor in r6. All of the instruction is there, see fetch_slow. */
+/* The last one: the cursor stays behind. */
+#define FETCH8_LAST \
+	ld.b	1[r6], r10 ;\
+	add	1, ERG_PC
+
+#define FETCH16_LAST(tgtreg) \
+	ld.b	1[r6], tgtreg ;\
+	ld.b	2[r6], r10 ;\
+	add	2, ERG_PC ;\
+	andi	0xFF, tgtreg, tgtreg ;\
+	shl	8, r10 ;\
+	or	r10, tgtreg
+
 #define FETCH8_PP \
 	ld.b	1[r6], r10 ;\
 	add	1, r6 ;\
@@ -18,44 +31,19 @@
 	shl	8, r10 ;\
 	or	r10, tgtreg
 
-#define PRIM_ZN(REG) \
-	andi	0xFF, REG, r11 ;\
-	setf	z, r10 ;\
-	shl	1, r10 ;\
-	andi	PFLG_N, r11, r11 ;\
-	or	r11, ERG_P ;\
-	or	r10, ERG_P
-
-#define PRIM_ZN_MASK(REG) \
-	andi	~(PFLG_Z|PFLG_N), ERG_P, ERG_P ;\
-	PRIM_ZN(REG)
-
+/* N and Z are set at the end, in end_zn (core.S), which every instruction shares and is thus in the instruction cache.
+ * It takes the result in r10, where only the low byte counts. */
 #define PFX_T \
 	andi	PFLG_T, ERG_P, r0 ;\
 	be	1f ;\
-	mov	-3, r11 ;\
-	shl	ERG_SHIFT, r11 ;\
-	add	r11, ERG_LEFT ;\
-	st.b	ERG_A, ESTK_TSAVE_A[sp] ;\
-	ori	ZP_BASE, ERG_X, r6 ;\
-	jal	_mem_r8 ;\
-	andi	0xFF, r10, ERG_A ;\
-1:
-
-#define SFX_T \
-	andi	PFLG_T, ERG_P, r0 ;\
-	be	1f ;\
-	ori	ZP_BASE, ERG_X, r6 ;\
-	mov	ERG_A, r7 ;\
-	jal	_mem_w8 ;\
-	ld.h	ESTK_TSAVE_A[sp], ERG_A ;\
+	jal	pfx_t ;\
 1:
 
 /********************************************************/
 /**************** ADDRESS MODE RAW PRIMS ****************/
 /********************************************************/
 #define ADDR_REL \
-	FETCH8_PP ;\
+	FETCH8_LAST ;\
 	mov	r10, ERG_ADR ;\
 	shl	24, ERG_ADR ;\
 	sar	24, ERG_ADR ;\
@@ -63,53 +51,57 @@
 	andi	0xFFFF, ERG_ADR, ERG_ADR
 
 #define ADDR_ZP \
-	FETCH8_PP ;\
+	FETCH8_LAST ;\
 	andi	0xFF, r10, ERG_ADR ;\
 	ori	ZP_BASE, ERG_ADR, ERG_ADR
 
 #define ADDR_ZPX \
-	FETCH8_PP ;\
+	FETCH8_LAST ;\
 	add	ERG_X, r10 ;\
 	andi	0xFF, r10, ERG_ADR ;\
 	ori	ZP_BASE, ERG_ADR, ERG_ADR
 
 #define ADDR_ZPY \
-	FETCH8_PP ;\
+	FETCH8_LAST ;\
 	add	ERG_Y, r10 ;\
 	andi	0xFF, r10, ERG_ADR ;\
 	ori	ZP_BASE, ERG_ADR, ERG_ADR
 
 #define ADDR_ZPIND \
-	FETCH8_PP ;\
+	FETCH8_LAST ;\
 	jal	zp_pointer
 
 #define ADDR_AB \
+	FETCH16_LAST(ERG_ADR) ;\
+	andi	0xFFFF, ERG_ADR, ERG_ADR
+
+#define ADDR_AB_PP \
 	FETCH16_PP(ERG_ADR) ;\
 	andi	0xFFFF, ERG_ADR, ERG_ADR
 
 #define ADDR_ABX \
-	FETCH16_PP(ERG_ADR) ;\
+	FETCH16_LAST(ERG_ADR) ;\
 	add	ERG_X, ERG_ADR ;\
 	andi	0xFFFF, ERG_ADR, ERG_ADR
 
 #define ADDR_ABY \
-	FETCH16_PP(ERG_ADR) ;\
+	FETCH16_LAST(ERG_ADR) ;\
 	add	ERG_Y, ERG_ADR ;\
 	andi	0xFFFF, ERG_ADR, ERG_ADR
 
 #define ADDR_IX \
-	FETCH8_PP ;\
+	FETCH8_LAST ;\
 	add	ERG_X, r10 ;\
 	jal	zp_pointer
 
 #define ADDR_IY \
-	FETCH8_PP ;\
+	FETCH8_LAST ;\
 	jal	zp_pointer ;\
 	add	ERG_Y, ERG_ADR ;\
 	andi	0xFFFF, ERG_ADR, ERG_ADR
 
 #define PRD_IM \
-	FETCH8_PP ;\
+	FETCH8_LAST ;\
 	andi	0xFF, r10, ERG_PARAM
 
 #define PRD_A \
@@ -191,9 +183,9 @@
 #define ARW_ZP(OP) ADDR_ZP ; ZRD_PFX ; OP ; ZWR_SFX
 /* BBR and BBS: the offset -> ERG_ADR, the byte -> r10 */
 #define ARD_ZPREL(OP) \
-	FETCH8_PP ;\
+	FETCH8_LAST ;\
 	andi	0xFF, r10, r10 ;\
-	ld.b	1[r6], ERG_ADR ;\
+	ld.b	2[r6], ERG_ADR ;\
 	ori	ZP_BASE, r10, r6 ;\
 	jal	zp_r8 ;\
 	OP
@@ -245,13 +237,13 @@
 #define ARD_ABINDX(OP) ADDR_ABX ; ARD16_PFX ; OP ; ARD16_SFX
 /* BLK PRIMS */
 #define ARD_BLK(OP) \
-	ADDR_AB ;\
+	ADDR_AB_PP ;\
 	st.h	ERG_ADR, ESTK_BLKSRC+0[sp] ;\
 	st.h	r0, ESTK_BLKSRC+2[sp] ;\
-	ADDR_AB ;\
+	ADDR_AB_PP ;\
 	st.h	ERG_ADR, ESTK_BLKDST+0[sp] ;\
 	st.h	r0, ESTK_BLKDST+2[sp] ;\
-	ADDR_AB ;\
+	ADDR_AB_PP ;\
 	st.h	ERG_ADR, ESTK_BLKLEN+0[sp] ;\
 	st.h	r0, ESTK_BLKLEN+2[sp] ;\
 	cmp	0, ERG_ADR ;\
@@ -269,151 +261,19 @@
 /**********************************************/
 /**************** OPCODE PRIMS ****************/
 /**********************************************/
-#define OP_ADC PFX_T ;\
-	andi	PFLG_D, ERG_P, r0 ;\
-	bne	1f ;\
-	andi	PFLG_C, ERG_P, r10 ;\
-	add	ERG_A, r10 ;\
-	add	ERG_PARAM, r10 ;\
-	andi	~(PFLG_N|PFLG_V|PFLG_Z|PFLG_C), ERG_P, ERG_P ;\
-	xori	0x80, ERG_PARAM, r11 ;\
-	xor	ERG_A, r11 ;\
-	mov	r10, r12 ;\
-	xor	ERG_A, r12 ;\
-	and	r12, r11 ;\
-	shr	1, r11 ;\
-	andi	PFLG_V, r11, r11 ;\
-	or	r11, ERG_P ;\
-	andi	0xFF, r10, ERG_A ;\
-	shr	8, r10 ;\
-	andi	PFLG_C, r10, r10 ;\
-	or	r10, ERG_P ;\
-	br	2f ;\
-1: /* Decimal mode */ ;\
-	mov	-1, r11 ;\
-	shl	ERG_SHIFT, r11 ;\
-	add	r11, ERG_LEFT ;\
-	andi	PFLG_C, ERG_P, r10 ;\
-	andi	0xF, ERG_A, r11 ;\
-	andi	0xF, ERG_PARAM, r12 ;\
-	andi	0xF0, ERG_A, r13 ;\
-	andi	0xF0, ERG_PARAM, r14 ;\
-	add	r11, r10 ;\
-	add	r14, r13 ;\
-	add	r12, r10 ;\
-	andi	~(PFLG_N|PFLG_Z|PFLG_C), ERG_P, ERG_P ;\
-	cmp	10, r10 ;\
-	blt	1f ;\
-	add	6, r10 ;\
-	addi	0x10, r13, r13 ;\
-1: ;\
-	movea	0xA0, r0, r11 ;\
-	cmp	r11, r13 ;\
-	blt	1f ;\
-	addi	0x60, r13, r13 ;\
-1: ;\
-	andi	0xF0, r13, r11 ;\
-	andi	0xF, r10, ERG_A ;\
-	or	r11, ERG_A ;\
-	shr	8, r13 ;\
-	andi	PFLG_C, r13, r13 ;\
-	or	r13, ERG_P ;\
-2: /* Common ending */ ;\
-	PRIM_ZN(ERG_A) ;\
-	SFX_T
-
-#define OP_SBC \
-	andi	PFLG_D, ERG_P, r0 ;\
-	bne	1f ;\
-	andi	PFLG_C, ERG_P, r11 ;\
-	xori	PFLG_C, r11, r11 ;\
-	mov	ERG_A, r10 ;\
-	sub	r11, r10 ;\
-	sub	ERG_PARAM, r10 ;\
-	andi	~(PFLG_N|PFLG_V|PFLG_Z|PFLG_C), ERG_P, ERG_P ;\
-	mov	ERG_PARAM, r11 ;\
-	xor	ERG_A, r11 ;\
-	mov	r10, r12 ;\
-	xor	ERG_A, r12 ;\
-	and	r12, r11 ;\
-	shr	1, r11 ;\
-	andi	PFLG_V, r11, r11 ;\
-	or	r11, ERG_P ;\
-	andi	0xFF, r10, ERG_A ;\
-	shr	8, r10 ;\
-	andi	PFLG_C, r10, r10 ;\
-	xori	PFLG_C, r10, r10 ;\
-	or	r10, ERG_P ;\
-	br	2f ;\
-1: /* Decimal mode */ ;\
-	mov	-1, r11 ;\
-	shl	ERG_SHIFT, r11 ;\
-	add	r11, ERG_LEFT ;\
-	andi	PFLG_C, ERG_P, r11 ;\
-	xori	PFLG_C, r11, r11 ;\
-	mov	ERG_A, r10 ;\
-	sub	r11, r10 ;\
-	sub	ERG_PARAM, r10 ;\
-	/* r10 = res */ ;\
-	andi	0xF, ERG_A, r12 ;\
-	andi	0xF, ERG_PARAM, r13 ;\
-	sub	r13, r12 ;\
-	sub	r11, r12 ;\
-	/* r12 = low */ ;\
-	andi	0xF0, ERG_A, r13 ;\
-	andi	0xF0, ERG_PARAM, r14 ;\
-	sub	r14, r13 ;\
-	/* r13 = high */ ;\
-	andi	~(PFLG_N|PFLG_Z|PFLG_C), ERG_P, ERG_P ;\
-	andi	0xF0, r12, r0 ;\
-	be	1f ;\
-	add	-6, r12 ;\
-1: ;\
-	andi	0x80, r12, r0 ;\
-	be	1f ;\
-	addi	-0x10, r13, r13 ;\
-1: ;\
-	andi	0xF00, r13, r0 ;\
-	be	1f ;\
-	addi	-0x60, r13, r13 ;\
-1: ;\
-	shr	8, r10 ;\
-	andi	PFLG_C, r10, r10 ;\
-	xori	PFLG_C, r10, r10 ;\
-	or	r10, ERG_P ;\
-	andi	0xF0, r13, ERG_A ;\
-	andi	0xF, r12, r12 ;\
-	or	r12, ERG_A ;\
-2: /* Common ending */ ;\
-	PRIM_ZN(ERG_A)
-
-#define OP_CMP_BASE(REG) \
-	mov	REG, r10 ;\
-	sub	ERG_PARAM, r10 ;\
-	andi	~(PFLG_N|PFLG_Z|PFLG_C), ERG_P, ERG_P ;\
-	mov	r10, r11 ;\
-	shr	8, r11 ;\
-	andi	PFLG_C, r11, r11 ;\
-	xori	PFLG_C, r11, r11 ;\
-	or	r11, ERG_P ;\
-	PRIM_ZN(r10)
-
-#define OP_CMP OP_CMP_BASE(ERG_A)
-#define OP_CPX OP_CMP_BASE(ERG_X)
-#define OP_CPY OP_CMP_BASE(ERG_Y)
+/* The rest of these is in core.S, once for all ways of addressing. */
+#define OP_ADC
+#define OP_SBC
+#define OP_CMP mov	ERG_A, r10
+#define OP_CPX mov	ERG_X, r10
+#define OP_CPY mov	ERG_Y, r10
 
 #define OP_AND PFX_T ;\
-	and	ERG_PARAM, ERG_A ;\
-	PRIM_ZN_MASK(ERG_A) ;\
-	SFX_T
+	and	ERG_PARAM, ERG_A
 #define OP_EOR PFX_T ;\
-	xor	ERG_PARAM, ERG_A ;\
-	PRIM_ZN_MASK(ERG_A) ;\
-	SFX_T
+	xor	ERG_PARAM, ERG_A
 #define OP_ORA PFX_T ;\
-	or	ERG_PARAM, ERG_A ;\
-	PRIM_ZN_MASK(ERG_A) ;\
-	SFX_T
+	or	ERG_PARAM, ERG_A
 
 #define OP_BIT \
 	andi	PFLG_N|PFLG_V, ERG_PARAM, r10 ;\
@@ -425,19 +285,17 @@
 1:
 #define OP_ASL \
 	mov	ERG_PARAM, r10 ;\
-	andi	~(PFLG_Z|PFLG_N|PFLG_C), ERG_P, ERG_P ;\
+	andi	~PFLG_C, ERG_P, ERG_P ;\
 	shr	7, r10 ;\
 	andi	PFLG_C, r10, r10 ;\
 	or	r10, ERG_P ;\
 	shl	1, ERG_PARAM ;\
-	andi	0xFF, ERG_PARAM, ERG_PARAM ;\
-	PRIM_ZN(ERG_PARAM)
+	andi	0xFF, ERG_PARAM, ERG_PARAM
 #define OP_LSR \
 	andi	PFLG_C, ERG_PARAM, r10 ;\
-	andi	~(PFLG_Z|PFLG_N|PFLG_C), ERG_P, ERG_P ;\
+	andi	~PFLG_C, ERG_P, ERG_P ;\
 	or	r10, ERG_P ;\
-	shr	1, ERG_PARAM ;\
-	PRIM_ZN(ERG_PARAM)
+	shr	1, ERG_PARAM
 #define OP_ROL \
 	mov	ERG_PARAM, r10 ;\
 	andi	PFLG_C, ERG_P, r11 ;\
@@ -446,18 +304,16 @@
 	or	r11, ERG_PARAM ;\
 	andi	PFLG_C, r10, r10 ;\
 	andi	0xFF, ERG_PARAM, ERG_PARAM ;\
-	andi	~(PFLG_Z|PFLG_N|PFLG_C), ERG_P, ERG_P ;\
-	or	r10, ERG_P ;\
-	PRIM_ZN(ERG_PARAM)
+	andi	~PFLG_C, ERG_P, ERG_P ;\
+	or	r10, ERG_P
 #define OP_ROR \
 	andi	PFLG_C, ERG_PARAM, r10 ;\
 	andi	PFLG_C, ERG_P, r11 ;\
 	shr	1, ERG_PARAM ;\
 	shl	7, r11 ;\
 	or	r11, ERG_PARAM ;\
-	andi	~(PFLG_Z|PFLG_N|PFLG_C), ERG_P, ERG_P ;\
-	or	r10, ERG_P ;\
-	PRIM_ZN(ERG_PARAM)
+	andi	~PFLG_C, ERG_P, ERG_P ;\
+	or	r10, ERG_P
 
 #define OP_BBR(I) \
 	andi	1 << I, r10, r0 ;\
@@ -519,19 +375,19 @@
 
 #define OP_TAX \
 	mov	ERG_A, ERG_X ;\
-	PRIM_ZN_MASK(ERG_A)
+	mov	ERG_A, r10
 #define OP_TXA \
 	mov	ERG_X, ERG_A ;\
-	PRIM_ZN_MASK(ERG_A)
+	mov	ERG_A, r10
 #define OP_TAY \
 	mov	ERG_A, ERG_Y ;\
-	PRIM_ZN_MASK(ERG_A)
+	mov	ERG_A, r10
 #define OP_TYA \
 	mov	ERG_Y, ERG_A ;\
-	PRIM_ZN_MASK(ERG_A)
+	mov	ERG_A, r10
 #define OP_TSX \
 	andi	0xFF, ERG_S, ERG_X ;\
-	PRIM_ZN_MASK(ERG_X)
+	mov	ERG_X, r10
 #define OP_TXS \
 	ori	0x2100, ERG_X, ERG_S
 
@@ -549,27 +405,25 @@
 	mov	r10, ERG_X
 
 #define OP_DEC \
-	add	-1, ERG_PARAM ;\
-	PRIM_ZN_MASK(ERG_PARAM)
+	add	-1, ERG_PARAM
 #define OP_INC \
-	add	1, ERG_PARAM ;\
-	PRIM_ZN_MASK(ERG_PARAM)
+	add	1, ERG_PARAM
 #define OP_DEX \
 	add	-1, ERG_X ;\
 	andi	0xFF, ERG_X, ERG_X ;\
-	PRIM_ZN_MASK(ERG_X)
+	mov	ERG_X, r10
 #define OP_INX \
 	add	1, ERG_X ;\
 	andi	0xFF, ERG_X, ERG_X ;\
-	PRIM_ZN_MASK(ERG_X)
+	mov	ERG_X, r10
 #define OP_DEY \
 	add	-1, ERG_Y ;\
 	andi	0xFF, ERG_Y, ERG_Y ;\
-	PRIM_ZN_MASK(ERG_Y)
+	mov	ERG_Y, r10
 #define OP_INY \
 	add	1, ERG_Y ;\
 	andi	0xFF, ERG_Y, ERG_Y ;\
-	PRIM_ZN_MASK(ERG_Y)
+	mov	ERG_Y, r10
 
 #define OP_TST \
 	andi	~(PFLG_Z|PFLG_V|PFLG_N), ERG_P, ERG_P ;\
@@ -580,6 +434,15 @@
 	bne	1f ;\
 	ori	PFLG_Z, ERG_P, ERG_P ;\
 1:
+
+/* The speed or the memory in page 1 may have changed. */
+#define GET_SHIFT \
+	jal	get_shift
+#if JIT
+#define MAP_CHANGED
+#else
+#define MAP_CHANGED GET_SHIFT
+#endif
 
 #define OP_TMA \
 	andi	0x80, ERG_PARAM, r0 ;\
@@ -672,7 +535,7 @@
 	mov	0, r6 ;\
 	mov	ERG_A, r7 ;\
 	jal	_mem_setmpr ;\
-1:
+1:	MAP_CHANGED
 
 #define OP_CLA \
 	mov	r0, ERG_A
@@ -708,13 +571,13 @@
 #define SPEED_CHANGED
 #endif
 #define OP_CSH \
-	mov	0, ERG_SHIFT ;\
 	mov	1, r10 ;\
 	st.b	r10, 0x0E[ERG_CPU] /* g_cpu.speed */ ;\
+	GET_SHIFT ;\
 	SPEED_CHANGED
 #define OP_CSL \
-	mov	2, ERG_SHIFT ;\
 	st.b	r0, 0x0E[ERG_CPU] /* g_cpu.speed */ ;\
+	GET_SHIFT ;\
 	SPEED_CHANGED
 
 #define OP_TRB \
@@ -759,14 +622,11 @@
 #define OP_RMB7 OP_RMB(7)
 
 #define OP_LDA \
-	andi	0xFF, ERG_PARAM, ERG_A ;\
-	PRIM_ZN_MASK(ERG_A)
+	mov	ERG_PARAM, ERG_A	/* r10 is still the byte */
 #define OP_LDX \
-	andi	0xFF, ERG_PARAM, ERG_X ;\
-	PRIM_ZN_MASK(ERG_X)
+	mov	ERG_PARAM, ERG_X	/* r10 is still the byte */
 #define OP_LDY \
-	andi	0xFF, ERG_PARAM, ERG_Y ;\
-	PRIM_ZN_MASK(ERG_Y)
+	mov	ERG_PARAM, ERG_Y	/* r10 is still the byte */
 
 #define OP_STA \
 	mov	ERG_A, ERG_PARAM
@@ -812,18 +672,18 @@
 #define OP_PLA \
 	jal	_cpu_pop_int ;\
 	andi	0xFF, r10, ERG_A ;\
-	PRIM_ZN_MASK(ERG_A)
+	mov	ERG_A, r10
 #define OP_PLP \
 	jal	_cpu_pop_int ;\
 	andi	0xFF, r10, ERG_P
 #define OP_PLX \
 	jal	_cpu_pop_int ;\
 	andi	0xFF, r10, ERG_X ;\
-	PRIM_ZN_MASK(ERG_X)
+	mov	ERG_X, r10
 #define OP_PLY \
 	jal	_cpu_pop_int ;\
 	andi	0xFF, r10, ERG_Y ;\
-	PRIM_ZN_MASK(ERG_Y)
+	mov	ERG_Y, r10
 
 #define OP_JMP \
 	mov	ERG_PARAM, ERG_PC
