@@ -266,6 +266,9 @@ Fields without progress of the guest for two `JIT_PAD` (0 and 264):
   after a store through a pointer unless that hits work RAM (`_rt_work_st`), after an event without an interrupt, like the timer that the BIOS ignores (`_rt_bail_work`), after a
   loop's branch to another block nearby, and after an RTS to $3Fxx. Comparing took 48 thousand instructions there instead of 4 million, and Asuka loses 289 fields of 7000
   instead of 327 (mean of 8 `JIT_PAD`). Fray, Valis and Dracula X lose as many as before. `DET=1` does not have `_rt_bail_work`, so `tests/jitfuzz.py` does not test that part.
+- Half of what Fray lost was in two loops: an unpacker with a window of 4 KiB, and a fade that takes about 100 instructions for each color. `src/cpu/jit/loops.c` does them in C
+  (`jit_loop`), with the cycles, flags and leftovers of the guest code. Fray loses 135 fields of 5000 instead of 186 (mean of 8 `JIT_PAD`). The other games lose as many as before. The unpacker is on the disc
+  twice, so its address may differ. Only the Super CD build has this, `-DFRAY_LOOPS=0` turns it off, and `tests/kernels.py` tests it.
 - The 30 fields that Asuka loses in a row at the start of a fight go to the translator: about 30 KiB of new code within a few guest frames.
 - Means over fewer than about 8 `JIT_PAD` do not show differences below 5 fields for Asuka: one run varies by 15. Moving the translator in the instruction cache by steps of 128 bytes
   changed Valis and Fray by 3 fields at most.
@@ -701,7 +704,7 @@ instruction there also looks for translated code.
 | `tests/palette.py` | Block transfers of colors give the same palette as a model |
 | `tests/waitloop.py` | Skipping wait loops with subroutine calls leaves the same state as running them |
 | `tests/unpack.py` | The native decompressor for Valis leaves the same state as the guest code, on random data with interrupts in between |
-| `tests/kernels.py` | The same for the loops in `kernel_at` |
+| `tests/kernels.py` | The same for the loops in `kernel_at` and `loops.c` |
 | `tests/lines.py` | The native raster interrupt handler leaves the same state as the guest code, and the lines it does together show the same picture |
 | `tests/rows.py` | The native version of Sapphire's raster interrupt routine shows the same picture and leaves the same variables as the guest code, and is faster |
 | `tests/cdcopy.py` | The BIOS calls that copy move the right data between the disc, RAM, VRAM and ADPCM RAM |

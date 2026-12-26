@@ -65,6 +65,22 @@ lines_c:
 	mov	r10, ERG_LEFT
 1:	jmp	[lp]
 
+#if FRAY_LOOPS
+/* The same for _rt_loop */
+	.global	loop_c
+loop_c:
+	add	-4, sp
+	st.w	lp, 0[sp]
+	st.w	ERG_LEFT, LOW_BIOS_LEFT[r0]
+	jal	_jit_loop
+	ld.w	0[sp], lp
+	add	4, sp
+	cmp	0, r10
+	be	1f
+	ld.w	LOW_BIOS_LEFT[r0], ERG_LEFT
+1:	jmp	[lp]
+#endif
+
 /* Wait loop taken in translated code: branch PC, loop PC. */
 	.global	_rt_idle
 _rt_idle:

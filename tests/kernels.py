@@ -1,4 +1,4 @@
-"""Check the native versions of loops that jit.c recognizes (kernel_at).
+"""Check the native versions of loops that jit.c recognizes (kernel_at), and those of Fray in loops.c.
 
 usage: kernels.py [--seeds N] [--first N] [--guest N] [--defs ...]
 
@@ -11,10 +11,12 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import random
+import re
 import sys
 import tempfile
 
 import lockstep
+from headless import ROOT
 
 W16 = lambda a: [a & 255, a >> 8]
 ROUNDS = 28
@@ -93,6 +95,90 @@ def card(seed):
     return b"".join(banks)
 
 
+def fray(name):
+    """The code that loops.c looks for"""
+    text = (ROOT / "src/cpu/jit/loops.c").read_text()
+    return bytearray(int(x, 16) for x in re.findall(r"0x\w\w", re.search(name + r"\[\] = \{(.*?)\};", text, re.S)[1]))
+
+
+def loops_card(seed):
+    """Fray's unpacker and its fade. Page 2 has the code in bank 80, page 3 the source from bank 81 on, page 4 the output in
+    bank 85, page 6 the last 4 KiB of output in bank 83."""
+    r = random.Random(seed)
+    banks = [bytearray(r.randbytes(0x2000)) for _ in range(8)]
+    code = banks[1]
+    fade = fray("fade")
+    code[0x11CA:0x11CA + len(fade)] = fade
+    code[0x10C6] = 0x60	# where it goes at the end
+    code[0x10D0:0x10D8] = bytes([0xA2, 1, 0xDA, 0xA6, 0x50, 0x4C, 0xCA, 0x51])
+    starts = []
+    for low, high in ((0, 0xF00), (0x1300, 0x1EF0)):
+        ofs = r.randrange(low, high)
+        lz, start = fray("lz"), 0x4000 + ofs
+        for at, to in ((0x29, 0xE8), (0x4C, 0xE8), (0x6D, 0xE8), (0xE0, 0xE8), (0x45, 0xC9), (0xD9, 0), (0xE5, 0)):
+            lz[at:at + 2] = W16(start + to)
+        code[ofs:ofs + len(lz)] = lz
+        starts.append(start)
+    source = bytes(banks[2] + banks[3])
+    b = bytearray()
+
+    def emit(*x):
+        b.extend(x)
+
+    def zp(a, *v):
+        for i, x in enumerate(v): emit(0xA9, x, 0x85, a + i)
+
+    def reg(n, v):
+        emit(0x03, n, 0x13, v & 255, 0x23, v >> 8)
+
+    emit(0x78, 0xD4, 0xD8, 0xA9, 0xFF, 0x53, 0x01, 0xA9, 0xF8, 0x53, 0x02, 0xA2, 0xFF, 0x9A)
+    emit(0x62, 0x82, 0x9D, 0, 0x20, 0x9D, 0, 0x22, 0xE8, 0xD0, 0xF7)
+    for bank, to in ((1, 0x80), (2, 0x81), (3, 0x82), (4, 0x85), (5, 0x83)):
+        emit(0xA9, bank, 0x53, 0x20, 0xA9, to, 0x53, 0x10, 0x73, *W16(0xA000), *W16(0x8000), 0, 0x20)
+    emit(0xA9, 0x80, 0x53, 4, 0xA9, 0x85, 0x53, 0x10, 0xA9, 0x83, 0x53, 0x40)
+    reg(6, r.randrange(0x40, 0x130))
+    emit(0xA9, r.randrange(40), 0x8D, 0x00, 0x0C, 0xA9, 1, 0x8D, 0x01, 0x0C, 0x9C, 0x02, 0x14, 0x58)
+    loop = 0xE000 + len(b)
+    for _ in range(26):
+        emit(0xA9, 0x81, 0x53, 8)
+        out = 0x8000 + r.choice((r.randrange(0x1C00), r.randrange(0x1C00), r.randrange(0x1F00, 0x2000)))
+        if r.random() < .3:
+            # Code where it writes, run until it is translated
+            a = 0x8000 + (out + r.randrange(0x80) & 0x1BFF)
+            for i, x in enumerate((0xE6, 0x40, 0x60)): emit(0xA9, x, 0x8D, *W16(a + i))
+            for _ in range(4): emit(0x20, *W16(a))
+        if r.random() < .4:
+            zp(0xF8, *W16(out), *W16(0x6000 + r.choice((r.randrange(0x1C00), r.randrange(0x1E00, 0x1FFF)))))
+            zp(0x50, r.choice((1, 2, r.randrange(256), r.randrange(256))))
+            emit(0x20, 0xD0, 0x50)
+            continue
+        at = r.choice((r.randrange(0x1C00), r.randrange(0x1C00), r.randrange(0x1E00, 0x2000)))
+        # The count has to end with the last of so many pieces.
+        p, y, bits = at + 1, 8, source[at]
+        for left in range(r.choice((3, 40, 150)), 0, -1):
+            p += 1 if bits & 1 else 2
+            bits >>= 1
+            y -= 1
+            if left > 1 and not y:
+                bits, y = source[p], 8
+                p += 1
+        mode = r.choice((0, 0, 1, 0x81, 0x80))
+        reg(5, 0x8C | r.choice((0, 0, 0x800, 0x1800)))
+        reg(0, r.randrange(0x6000))
+        emit(0x03, 2)
+        zp(0x2A, *W16(0xD000 + r.choice((r.randrange(0x1000), 0xFF8))), *W16(out), *W16(0x6000 + at))
+        zp(0x31, mode, *W16(p - at))
+        emit(0xA2, r.randrange(256), 0x20, *W16(r.choice(starts) + 0xDB))
+    emit(0x4C, *W16(loop))
+    assert len(b) <= 0x1E00, len(b)
+    banks[0][:len(b)] = b
+    irq = bytes([0x48, 0xAD, 0x00, 0x00, 0x8D, 0x03, 0x14, 0xE6, 0x41, 0xA5, 0x2A, 0x45, 0x42, 0x0A, 0x65, 0xF8, 0x85, 0x42,
+                 0x98, 0x45, 0x44, 0x85, 0x44, 0x68, 0x40])
+    banks[0][0x1E00:0x1E00 + len(irq)] = irq
+    banks[0][0x1FF6:0x2000] = bytes(W16(0xFE00) * 4 + W16(0xE000))
+    return b"".join(banks)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--first", type=int, default=0)
@@ -107,8 +193,9 @@ def main():
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(4) as pool:
         cards = []
         for seed in range(args.first, args.first + args.seeds):
-            cards.append(Path(tmp) / f"seed{seed}.pce")
-            cards[-1].write_bytes(card(seed))
+            for name, make in (("seed", card), ("fray", loops_card)):
+                cards.append(Path(tmp) / f"{name}{seed}.pce")
+                cards[-1].write_bytes(make(seed))
         for good, text in pool.map(lambda c: lockstep.check(c, args, "CD_MEMORY=1", "BOOT_HUCARD=1"), cards):
             print(text, flush=True)
             ok &= good

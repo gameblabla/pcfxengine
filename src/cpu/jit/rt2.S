@@ -127,6 +127,48 @@ jit_event_quiet:
 #endif
 
 
+#if FRAY_LOOPS
+/* A loop that jit_loop does, see loops.c. Data: its start, number. */
+	.global	_rt_loop
+	.balign	4
+_rt_loop:
+	add	-4, sp
+	st.w	lp, 0[sp]
+	st.b	ERG_S, 0x08[ERG_CPU]
+	st.b	ERG_A, 0x0A[ERG_CPU]
+	st.b	ERG_X, 0x0C[ERG_CPU]
+	st.b	ERG_Y, 0x0D[ERG_CPU]
+	ld.h	0[lp], r6
+	ld.h	2[lp], r7
+	andi	0xFFFF, r6, r6
+	jal	loop_c
+	cmp	0, r10
+	be	1f
+	ld.h	0x04[ERG_CPU], r29
+	ld.b	0x08[ERG_CPU], r11
+	ld.b	0x0A[ERG_CPU], ERG_A
+	ld.b	0x0C[ERG_CPU], ERG_X
+	ld.b	0x0D[ERG_CPU], ERG_Y
+	andi	0xFFFF, r29, r29
+	andi	0xFF, r11, r11
+	addi	0x2100, r11, ERG_S
+	andi	0xFF, ERG_A, ERG_A
+	andi	0xFF, ERG_X, ERG_X
+	andi	0xFF, ERG_Y, ERG_Y
+	andi	0xFF, r10, r23		/* N and Z */
+	shr	8, r10
+	andi	1, r10, r22		/* C */
+	mov	0, r21			/* V */
+	jal	_cpu_kick_check
+	add	4, sp
+	jr	_rt_dispatch
+1:	jal	_cpu_kick_check
+	ld.w	0[sp], lp
+	add	12, lp
+	add	4, sp
+	jmp	[lp]
+#endif
+
 #if WORK_CHAIN
 /* A block of code in work RAM starts here, see emit_same. Stores there are not checked, so it
  * has to compare its code. But if the last block was one of these as well, came straight here and stored nothing
