@@ -76,97 +76,97 @@ cpuop_asl_zpx: /* 0x16 */
 
 /**** bbr0 ****/
 cpuop_bbr0_zp: /* 0x0F */
-	ARD_ZP(OP_BBR0)
+	ARD_ZPREL(OP_BBR0)
 	jr	opcode_end
 
 /**** bbr1 ****/
 cpuop_bbr1_zp: /* 0x1F */
-	ARD_ZP(OP_BBR1)
+	ARD_ZPREL(OP_BBR1)
 	jr	opcode_end
 
 /**** bbr2 ****/
 cpuop_bbr2_zp: /* 0x2F */
-	ARD_ZP(OP_BBR2)
+	ARD_ZPREL(OP_BBR2)
 	jr	opcode_end
 
 /**** bbr3 ****/
 cpuop_bbr3_zp: /* 0x3F */
-	ARD_ZP(OP_BBR3)
+	ARD_ZPREL(OP_BBR3)
 	jr	opcode_end
 
 /**** bbr4 ****/
 cpuop_bbr4_zp: /* 0x4F */
-	ARD_ZP(OP_BBR4)
+	ARD_ZPREL(OP_BBR4)
 	jr	opcode_end
 
 /**** bbr5 ****/
 cpuop_bbr5_zp: /* 0x5F */
-	ARD_ZP(OP_BBR5)
+	ARD_ZPREL(OP_BBR5)
 	jr	opcode_end
 
 /**** bbr6 ****/
 cpuop_bbr6_zp: /* 0x6F */
-	ARD_ZP(OP_BBR6)
+	ARD_ZPREL(OP_BBR6)
 	jr	opcode_end
 
 /**** bbr7 ****/
 cpuop_bbr7_zp: /* 0x7F */
-	ARD_ZP(OP_BBR7)
+	ARD_ZPREL(OP_BBR7)
 	jr	opcode_end
 
 /**** bbs0 ****/
 cpuop_bbs0_zp: /* 0x8F */
-	ARD_ZP(OP_BBS0)
+	ARD_ZPREL(OP_BBS0)
 	jr	opcode_end
 
 /**** bbs1 ****/
 cpuop_bbs1_zp: /* 0x9F */
-	ARD_ZP(OP_BBS1)
+	ARD_ZPREL(OP_BBS1)
 	jr	opcode_end
 
 /**** bbs2 ****/
 cpuop_bbs2_zp: /* 0xAF */
-	ARD_ZP(OP_BBS2)
+	ARD_ZPREL(OP_BBS2)
 	jr	opcode_end
 
 /**** bbs3 ****/
 cpuop_bbs3_zp: /* 0xBF */
-	ARD_ZP(OP_BBS3)
+	ARD_ZPREL(OP_BBS3)
 	jr	opcode_end
 
 /**** bbs4 ****/
 cpuop_bbs4_zp: /* 0xCF */
-	ARD_ZP(OP_BBS4)
+	ARD_ZPREL(OP_BBS4)
 	jr	opcode_end
 
 /**** bbs5 ****/
 cpuop_bbs5_zp: /* 0xDF */
-	ARD_ZP(OP_BBS5)
+	ARD_ZPREL(OP_BBS5)
 	jr	opcode_end
 
 /**** bbs6 ****/
 cpuop_bbs6_zp: /* 0xEF */
-	ARD_ZP(OP_BBS6)
+	ARD_ZPREL(OP_BBS6)
 	jr	opcode_end
 
 /**** bbs7 ****/
 cpuop_bbs7_zp: /* 0xFF */
-	ARD_ZP(OP_BBS7)
+	ARD_ZPREL(OP_BBS7)
 	jr	opcode_end
 
 /**** bcc ****/
 cpuop_bcc_rel: /* 0x90 */
-	ARD_REL(OP_BCC)
+	OP_BCC
 	jr	opcode_end
 
 /**** bcs ****/
 cpuop_bcs_rel: /* 0xB0 */
-	ARD_REL(OP_BCS)
+	OP_BCS
 	jr	opcode_end
 
 /**** beq ****/
 cpuop_beq_rel: /* 0xF0 */
-	ARD_REL(OP_BEQ)
+	OP_BEQ
 	jr	opcode_end
 
 /**** bit ****/
@@ -188,17 +188,17 @@ cpuop_bit_ab: /* 0x2C */
 
 /**** bmi ****/
 cpuop_bmi_rel: /* 0x30 */
-	ARD_REL(OP_BMI)
+	OP_BMI
 	jr	opcode_end
 
 /**** bne ****/
 cpuop_bne_rel: /* 0xD0 */
-	ARD_REL(OP_BNE)
+	OP_BNE
 	jr	opcode_end
 
 /**** bpl ****/
 cpuop_bpl_rel: /* 0x10 */
-	ARD_REL(OP_BPL)
+	OP_BPL
 	jr	opcode_end
 
 /**** bra ****/
@@ -218,12 +218,12 @@ cpuop_bsr_rel: /* 0x44 */
 
 /**** bvc ****/
 cpuop_bvc_rel: /* 0x50 */
-	ARD_REL(OP_BVC)
+	OP_BVC
 	jr	opcode_end
 
 /**** bvs ****/
 cpuop_bvs_rel: /* 0x70 */
-	ARD_REL(OP_BVS)
+	OP_BVS
 	jr	opcode_end
 
 /**** cla ****/
@@ -453,20 +453,7 @@ cpuop_lda_zpind: /* 0xB2 */
 	ARD_ZPIND(OP_LDA)
 	jr	opcode_end
 cpuop_lda_zp: /* 0xA5 */
-	/* Zero page always uses MPR1, which can still select I/O. */
-	FETCH8_PP
-	movhi	hi(_g_mprmap+4), r0, r11
-	ld.w	lo(_g_mprmap+4)[r11], r11
-	andi	0xFF, r10, r6
-	cmp	0, r11
-	be	1f
-	add	r6, r11
-	ld.b	0[r11], r10
-	br	2f
-1:	ori	ZP_BASE, r6, r6
-	jal	_mem_r8
-2:	andi	0xFF, r10, ERG_A
-	PRIM_ZN_MASK(ERG_A)
+	ARD_ZP(OP_LDA)
 	jr	opcode_end
 
 /**** ldx ****/
@@ -805,19 +792,7 @@ cpuop_sta_abx: /* 0x9D */
 	AWR_ABX(OP_STA)
 	jr	opcode_end
 cpuop_sta_zp: /* 0x85 */
-	/* Use the write map so read-only banks still go to the sink. */
-	FETCH8_PP
-	movhi	hi(_g_mpr_write+4), r0, r11
-	ld.w	lo(_g_mpr_write+4)[r11], r11
-	andi	0xFF, r10, r6
-	cmp	0, r11
-	be	1f
-	add	r6, r11
-	st.b	ERG_A, 0[r11]
-	jr	opcode_end
-1:	ori	ZP_BASE, r6, r6
-	mov	ERG_A, r7
-	jal	_mem_w8
+	AWR_ZP(OP_STA)
 	jr	opcode_end
 cpuop_sta_aby: /* 0x99 */
 	AWR_ABY(OP_STA)
@@ -969,14 +944,17 @@ cpuop_tya: /* 0x98 */
 	jr	opcode_end
 
 /* Conditional branches cost two more cycles when taken. */
-branch_taken:
+branch_taken:			/* r10 = offset */
+	add	1, ERG_PC
+	mov	r10, ERG_PARAM
 	mov	-2, r11
+	add	ERG_PC, ERG_PARAM
 	shl	ERG_SHIFT, r11
 branch_to:
 	add	r11, ERG_LEFT
+	andi	0xFFFF, ERG_PARAM, ERG_PARAM
 	mov	ERG_PC, r12
 	sub	ERG_PARAM, r12
-	andi	0xFFFF, ERG_PARAM, ERG_PARAM
 	addi	-2, ERG_PC, r11		/* address of the branch */
 	mov	ERG_PARAM, ERG_PC
 jump_back:
@@ -1268,3 +1246,22 @@ _cpu_tbl_base:
 	.long	cpuop_sbc_abx + (-5 << 24) /* FD */
 	.long	cpuop_inc_abx + (-7 << 24) /* FE */
 	.long	cpuop_bbs7_zp + (-6 << 24) /* FF */
+
+/* Bytes of each instruction */
+op_length:
+	.byte	1, 2, 1, 2, 2, 2, 2, 2, 1, 2, 1, 1, 3, 3, 3, 3	/* 00 */
+	.byte	2, 2, 2, 2, 2, 2, 2, 2, 1, 3, 1, 1, 3, 3, 3, 3	/* 10 */
+	.byte	3, 2, 1, 2, 2, 2, 2, 2, 1, 2, 1, 1, 3, 3, 3, 3	/* 20 */
+	.byte	2, 2, 2, 1, 2, 2, 2, 2, 1, 3, 1, 1, 3, 3, 3, 3	/* 30 */
+	.byte	1, 2, 1, 2, 2, 2, 2, 2, 1, 2, 1, 1, 3, 3, 3, 3	/* 40 */
+	.byte	2, 2, 2, 2, 1, 2, 2, 2, 1, 3, 1, 1, 1, 3, 3, 3	/* 50 */
+	.byte	1, 2, 1, 1, 2, 2, 2, 2, 1, 2, 1, 1, 3, 3, 3, 3	/* 60 */
+	.byte	2, 2, 2, 7, 2, 2, 2, 2, 1, 3, 1, 1, 3, 3, 3, 3	/* 70 */
+	.byte	2, 2, 1, 3, 2, 2, 2, 2, 1, 2, 1, 1, 3, 3, 3, 3	/* 80 */
+	.byte	2, 2, 2, 4, 2, 2, 2, 2, 1, 3, 1, 1, 3, 3, 3, 3	/* 90 */
+	.byte	2, 2, 2, 3, 2, 2, 2, 2, 1, 2, 1, 1, 3, 3, 3, 3	/* A0 */
+	.byte	2, 2, 2, 4, 2, 2, 2, 2, 1, 3, 1, 1, 3, 3, 3, 3	/* B0 */
+	.byte	2, 2, 1, 7, 2, 2, 2, 2, 1, 2, 1, 1, 3, 3, 3, 3	/* C0 */
+	.byte	2, 2, 2, 7, 1, 2, 2, 2, 1, 3, 1, 1, 1, 3, 3, 3	/* D0 */
+	.byte	2, 2, 1, 7, 2, 2, 2, 2, 1, 2, 1, 1, 3, 3, 3, 3	/* E0 */
+	.byte	2, 2, 2, 7, 1, 2, 2, 2, 1, 3, 1, 1, 1, 3, 3, 3	/* F0 */

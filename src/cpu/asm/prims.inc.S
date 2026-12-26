@@ -3,28 +3,18 @@
 /*********************************************/
 /**************** MISC. PRIMS ****************/
 /*********************************************/
+/* Operands from the cursor in r6. All of the instruction is there, see fetch_slow. */
 #define FETCH8_PP \
-	cmp	0, r6 ;\
-	be	8f ;\
 	ld.b	1[r6], r10 ;\
 	add	1, r6 ;\
-	add	1, ERG_PC ;\
-	br	9f ;\
-8:	jal	fetch_operand ;\
-9:
+	add	1, ERG_PC
 
 #define FETCH16_PP(tgtreg) \
-	cmp	0, r6 ;\
-	be	8f ;\
 	ld.b	1[r6], tgtreg ;\
 	ld.b	2[r6], r10 ;\
 	add	2, r6 ;\
 	add	2, ERG_PC ;\
-	br	9f ;\
-8:	jal	fetch_operand ;\
-	mov	r10, tgtreg ;\
-	jal	fetch_operand ;\
-9:	andi	0xFF, tgtreg, tgtreg ;\
+	andi	0xFF, tgtreg, tgtreg ;\
 	shl	8, r10 ;\
 	or	r10, tgtreg
 
@@ -91,17 +81,7 @@
 
 #define ADDR_ZPIND \
 	FETCH8_PP ;\
-	addi	1, r10, ERG_PARAM ;\
-	andi	0xFF, r10, r10 ;\
-	andi	0xFF, ERG_PARAM, ERG_PARAM ;\
-	ori	ZP_BASE, r10, r6 ;\
-	jal	_mem_r8 ;\
-	ori	ZP_BASE, ERG_PARAM, r6 ;\
-	andi	0xFF, r10, ERG_ADR ;\
-	jal	_mem_r8 ;\
-	shl	8, r10 ;\
-	or	r10, ERG_ADR ;\
-	andi	0xFFFF, ERG_ADR, ERG_ADR
+	jal	zp_pointer
 
 #define ADDR_AB \
 	FETCH16_PP(ERG_ADR) ;\
@@ -120,30 +100,11 @@
 #define ADDR_IX \
 	FETCH8_PP ;\
 	add	ERG_X, r10 ;\
-	addi	1, r10, ERG_PARAM ;\
-	andi	0xFF, r10, r10 ;\
-	andi	0xFF, ERG_PARAM, ERG_PARAM ;\
-	ori	ZP_BASE, r10, r6 ;\
-	jal	_mem_r8 ;\
-	ori	ZP_BASE, ERG_PARAM, r6 ;\
-	andi	0xFF, r10, ERG_ADR ;\
-	jal	_mem_r8 ;\
-	shl	8, r10 ;\
-	or	r10, ERG_ADR ;\
-	andi	0xFFFF, ERG_ADR, ERG_ADR
+	jal	zp_pointer
 
 #define ADDR_IY \
 	FETCH8_PP ;\
-	addi	1, r10, ERG_PARAM ;\
-	andi	0xFF, r10, r10 ;\
-	andi	0xFF, ERG_PARAM, ERG_PARAM ;\
-	ori	ZP_BASE, r10, r6 ;\
-	jal	_mem_r8 ;\
-	ori	ZP_BASE, ERG_PARAM, r6 ;\
-	andi	0xFF, r10, ERG_ADR ;\
-	jal	_mem_r8 ;\
-	shl	8, r10 ;\
-	or	r10, ERG_ADR ;\
+	jal	zp_pointer ;\
 	add	ERG_Y, ERG_ADR ;\
 	andi	0xFFFF, ERG_ADR, ERG_ADR
 
@@ -194,6 +155,16 @@
 	mov	ERG_PARAM, r7 ;\
 	jal	_mem_w8
 
+/* The same in the zero page */
+#define ZRD_PFX \
+	mov	ERG_ADR, r6 ;\
+	jal	zp_r8 ;\
+	andi	0xFF, r10, ERG_PARAM
+#define ZWR_SFX \
+	mov	ERG_ADR, r6 ;\
+	mov	ERG_PARAM, r7 ;\
+	jal	zp_w8
+
 #define ARD16_PFX \
 	mov	ERG_ADR, r6 ;\
 	jal	_mem_r8 ;\
@@ -215,17 +186,25 @@
 /* REL PRIMS */
 #define ARD_REL(OP) PRD_REL ; OP
 /* ZP PRIMS */
-#define ARD_ZP(OP) ADDR_ZP ; ARD_PFX ; OP ; ARD_SFX
-#define AWR_ZP(OP) ADDR_ZP ; AWR_PFX ; OP ; AWR_SFX
-#define ARW_ZP(OP) ADDR_ZP ; ARW_PFX ; OP ; ARW_SFX
+#define ARD_ZP(OP) ADDR_ZP ; ZRD_PFX ; OP
+#define AWR_ZP(OP) ADDR_ZP ; OP ; ZWR_SFX
+#define ARW_ZP(OP) ADDR_ZP ; ZRD_PFX ; OP ; ZWR_SFX
+/* BBR and BBS: the offset -> ERG_ADR, the byte -> r10 */
+#define ARD_ZPREL(OP) \
+	FETCH8_PP ;\
+	andi	0xFF, r10, r10 ;\
+	ld.b	1[r6], ERG_ADR ;\
+	ori	ZP_BASE, r10, r6 ;\
+	jal	zp_r8 ;\
+	OP
 /* ZPX PRIMS */
-#define ARD_ZPX(OP) ADDR_ZPX ; ARD_PFX ; OP ; ARD_SFX
-#define AWR_ZPX(OP) ADDR_ZPX ; AWR_PFX ; OP ; AWR_SFX
-#define ARW_ZPX(OP) ADDR_ZPX ; ARW_PFX ; OP ; ARW_SFX
+#define ARD_ZPX(OP) ADDR_ZPX ; ZRD_PFX ; OP
+#define AWR_ZPX(OP) ADDR_ZPX ; OP ; ZWR_SFX
+#define ARW_ZPX(OP) ADDR_ZPX ; ZRD_PFX ; OP ; ZWR_SFX
 /* ZPY PRIMS */
-#define ARD_ZPY(OP) ADDR_ZPY ; ARD_PFX ; OP ; ARD_SFX
-#define AWR_ZPY(OP) ADDR_ZPY ; AWR_PFX ; OP ; AWR_SFX
-#define ARW_ZPY(OP) ADDR_ZPY ; ARW_PFX ; OP ; ARW_SFX
+#define ARD_ZPY(OP) ADDR_ZPY ; ZRD_PFX ; OP
+#define AWR_ZPY(OP) ADDR_ZPY ; OP ; ZWR_SFX
+#define ARW_ZPY(OP) ADDR_ZPY ; ZRD_PFX ; OP ; ZWR_SFX
 /* ZPIND PRIMS */
 #define ARD_ZPIND(OP) ADDR_ZPIND ; ARD_PFX ; OP ; ARD_SFX
 #define AWR_ZPIND(OP) ADDR_ZPIND ; AWR_PFX ; OP ; AWR_SFX
@@ -251,9 +230,9 @@
 #define AWR_IY(OP) ADDR_IY ; AWR_PFX ; OP ; AWR_SFX
 #define ARW_IY(OP) ADDR_IY ; ARW_PFX ; OP ; ARW_SFX
 /* IMZP PRIMS */
-#define ARD_IMZP(OP)  PRD_TST_NN ; ADDR_ZP ; ARD_PFX ; OP ; ARD_SFX
+#define ARD_IMZP(OP)  PRD_TST_NN ; ADDR_ZP ; ZRD_PFX ; OP ; ARD_SFX
 /* IMZPX PRIMS */
-#define ARD_IMZPX(OP) PRD_TST_NN ; ADDR_ZPX ; ARD_PFX ; OP ; ARD_SFX
+#define ARD_IMZPX(OP) PRD_TST_NN ; ADDR_ZPX ; ZRD_PFX ; OP ; ARD_SFX
 /* IMAB PRIMS */
 #define ARD_IMAB(OP)  PRD_TST_NN ; ADDR_AB ; ARD_PFX ; OP ; ARD_SFX
 /* IMABX PRIMS */
@@ -481,18 +460,13 @@
 	PRIM_ZN(ERG_PARAM)
 
 #define OP_BBR(I) \
-	mov	ERG_PC, r6 ;\
-	add	1, ERG_PC ;\
-	andi	0xFFFF, ERG_PC, ERG_PC ;\
-	andi	1 << I, ERG_PARAM, r0 ;\
-	bne	1f ;\
-	jal	_mem_fetch8 ;\
-	shl	24, r10 ;\
-	sar	24, r10 ;\
-	add	r10, ERG_PC ;\
-	andi	0xFFFF, ERG_PC, ERG_PC ;\
+	andi	1 << I, r10, r0 ;\
+	movea	1, ERG_PC, ERG_PC ;\
 	mov	-2, r11 ;\
+	bne	1f ;\
+	add	ERG_ADR, ERG_PC ;\
 	shl	ERG_SHIFT, r11 ;\
+	andi	0xFFFF, ERG_PC, ERG_PC ;\
 	add	r11, ERG_LEFT ;\
 1:
 #define OP_BBR0 OP_BBR(0)
@@ -505,18 +479,13 @@
 #define OP_BBR7 OP_BBR(7)
 
 #define OP_BBS(I) \
-	mov	ERG_PC, r6 ;\
-	add	1, ERG_PC ;\
-	andi	0xFFFF, ERG_PC, ERG_PC ;\
-	andi	1 << I, ERG_PARAM, r0 ;\
-	be	1f ;\
-	jal	_mem_fetch8 ;\
-	shl	24, r10 ;\
-	sar	24, r10 ;\
-	add	r10, ERG_PC ;\
-	andi	0xFFFF, ERG_PC, ERG_PC ;\
+	andi	1 << I, r10, r0 ;\
+	movea	1, ERG_PC, ERG_PC ;\
 	mov	-2, r11 ;\
+	be	1f ;\
+	add	ERG_ADR, ERG_PC ;\
 	shl	ERG_SHIFT, r11 ;\
+	andi	0xFFFF, ERG_PC, ERG_PC ;\
 	add	r11, ERG_LEFT ;\
 1:
 #define OP_BBS0 OP_BBS(0)
@@ -528,46 +497,21 @@
 #define OP_BBS6 OP_BBS(6)
 #define OP_BBS7 OP_BBS(7)
 
-#define OP_BVC \
-	andi	PFLG_V, ERG_P, r0 ;\
-	bne	1f ;\
+/* Conditional branches. The offset fills the stall of the test. */
+#define BRANCH(FLAG, NOT) \
+	andi	FLAG, ERG_P, r0 ;\
+	ld.b	1[r6], r10 ;\
+	NOT	1f ;\
 	jr	branch_taken ;\
-1:
-#define OP_BVS \
-	andi	PFLG_V, ERG_P, r0 ;\
-	be	1f ;\
-	jr	branch_taken ;\
-1:
-#define OP_BCC \
-	andi	PFLG_C, ERG_P, r0 ;\
-	bne	1f ;\
-	jr	branch_taken ;\
-1:
-#define OP_BCS \
-	andi	PFLG_C, ERG_P, r0 ;\
-	be	1f ;\
-	jr	branch_taken ;\
-1:
-#define OP_BNE \
-	andi	PFLG_Z, ERG_P, r0 ;\
-	bne	1f ;\
-	jr	branch_taken ;\
-1:
-#define OP_BEQ \
-	andi	PFLG_Z, ERG_P, r0 ;\
-	be	1f ;\
-	jr	branch_taken ;\
-1:
-#define OP_BPL \
-	andi	PFLG_N, ERG_P, r0 ;\
-	bne	1f ;\
-	jr	branch_taken ;\
-1:
-#define OP_BMI \
-	andi	PFLG_N, ERG_P, r0 ;\
-	be	1f ;\
-	jr	branch_taken ;\
-1:
+1:	add	1, ERG_PC
+#define OP_BVC BRANCH(PFLG_V, bne)
+#define OP_BVS BRANCH(PFLG_V, be)
+#define OP_BCC BRANCH(PFLG_C, bne)
+#define OP_BCS BRANCH(PFLG_C, be)
+#define OP_BNE BRANCH(PFLG_Z, bne)
+#define OP_BEQ BRANCH(PFLG_Z, be)
+#define OP_BPL BRANCH(PFLG_N, bne)
+#define OP_BMI BRANCH(PFLG_N, be)
 
 #define OP_BRA \
 	mov	0, r11 ;\

@@ -46,6 +46,11 @@
 #define LOW_JCODE	0x12D0	/* like LOW_JRD: code_map of a protected bank less page base / 8, or 0 */
 #define LOW_DET		0x1300	/* deterministic test mode state */
 
+/* The table of the interpreter, see cpu_tbl_base: in the same page of the DRAM (2 KiB) as the bank pointers above, as
+ * going from one page to another takes 3 clocks */
+#define LOW_OPS		0x1400	/* 256 words */
+#define LOW_FETCH	0x1800	/* 12 bytes: an instruction that is not all in one bank, see fetch_slow */
+
 /* Bank F8 sits at its usual logical address, so a guest address in
  * $2000-$3FFF is also its host address. */
 #define LOW_CPURAM	0x2000
