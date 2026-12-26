@@ -164,6 +164,19 @@ All 22 tests of `interrupts` and all 14 of `raster` pass now. What they needed:
 Speed, old and new: Fray loses 115.7 instead of 109.2 fields of 2900 (12 runs, two layouts), 0.2% of its speed. No single one of these rules costs that much. Asuka loses
 400 instead of 387 fields of 13600 (four runs that vary by more than that), Valis 62 in both, Dracula X 80 instead of 84. The cards in `tests/speed.py` are within 0.6% either way.
 
+All 15 tests of `vdc` pass too:
+
+- Bit 6 of the status says that a write still waits in VRAM access mode 3. ST1 and ST2 then set it in `LOW_VDC` (`_cpuop_st1_wait`), and a read that finds it
+  compares the clock with `vram_free` (`_vdc_busy`). Other modes never set it.
+- A write to the low byte of MARR alone changes the address of the next word, but not the word that the VDC has read already. The 7up cannot do that,
+  so the write waits until the guest has taken that word (`_vdc_marr_low`). Bit 15 of the stored MARR says so, which costs a read of a word one branch. TAI from the
+  port does not look at it (`tests/marr.py` checks the rest).
+
+The new code is in `late.S`, and what games run often stays where it was in the instruction cache. Lost fields, old and new, mean of two layouts: Valis 62.5 and 63.5, Asuka 248.5 and 246.5,
+Fray 128 and 125, Dracula X 24.5 and 25, all within what the layout changes.
+
+With `CPU_CORE=asm`, test 14 of `raster` depends on where the display is when the guest starts: it failed for 5 of 12 start times before this and for 3 of 12 after it. The translator passes for all of them.
+
 ## Sprites
 
 The VDC copies its table of sprites from VRAM at the VBlank, if the guest wrote to DVSSR or, with bit 4 of DCR, every time. The
@@ -832,6 +845,7 @@ instruction there also looks for translated code.
 | Command | Checks |
 | --- | --- |
 | `tests/turbo.py` | Results of the turbo-tests in `rom_tests`, which compare with a real console, against the list of known failures. The known ones do not depend on where the code is (four `JIT_PAD`) |
+| `tests/marr.py` | After a write to the low byte of MARR alone, reads and copies give the same words as a model on both cores |
 | `tests/lockstep.py` | Both cores compute the same registers, RAM and VDC state on every card in `tests/roms` |
 | `tests/opcodes.py OLDTREE` | Each instruction of the interpreter does the same as in another version of the source, from random states, also with decimal mode and T, which the translator leaves to the interpreter |
 | `tests/jitfuzz.py` | The same for random programs in ROM and CD RAM that also patch themselves and cross banks. Odd seeds use the memory layout of NES ports. Try `--defs=-DJIT_FLUSH_EVERY=37`, and `--memory 2 --defs=-DJIT_TABLES=5` for the Arcade build |
