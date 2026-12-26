@@ -417,7 +417,8 @@ enum {
   ST0, ST1, ST2, TMA, TAM, TII, TIA,
   CALL, RET	/* JSR or BSR and RTS of a subroutine inside the block, see leaf */
 };
-enum { IMP, IM, ZP, ZPX, ZPY, IND, IX, IY, REL, AB, ABX, ABY, ZPREL, IMZP, IMZPX, IMAB, IMABX, BLK };
+enum { IMP, IM, ZP, ZPX, ZPY, IND, IX, IY, REL, AB, ABX, ABY, ZPREL, IMZP, IMZPX, IMAB, IMABX, BLK,
+  LAB, LABX, LABY /* like AB, ABX and ABY, but the guest keeps changing the address, see live_operand */ };
 
 #define O(k,m) {k, m}
 static const u8 optab[256][2] = {
@@ -519,7 +520,7 @@ static const u8 opflags[][2] = {
   [TAM] = {F_A, 0}
 };
 
-static const u8 modelen[] = {1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 7};
+static const u8 modelen[] = {1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 7, 3, 3, 3};
 
 /* The first two words come from a table, see init_tables. */
 typedef struct {
@@ -1041,6 +1042,19 @@ static void address(const Ins *i)
     break;
   case ABX: case IMABX: r3(MOVEA, i->arg, X, 10); break;
   case ABY: r3(MOVEA, i->arg, Y, 10); break;
+  case LAB: case LABX: case LABY: {	/* sign-extended, as the others */
+    u32 h = (u32)block_code + ((i->pc + 1) & 0x1FFF);
+    r3(MOVHI, (h + 0x8000) >> 16, 0, 11);
+    if(h & 1) {
+      r3(LDB, h + 1, 11, 10);
+      r3(LDB, h, 11, 11);
+      r2(SHLI, 8, 10);
+      andi(0xFF, 11, 11);
+      r2(ORR, 11, 10);
+    } else r3(LDH, h, 11, 10);
+    if(i->mode != LAB) r2(ADD, i->mode == LABX ? X : Y, 10);
+    break;
+  }
   default: li(i->arg, 10); break;
   }
 }
@@ -2287,7 +2301,19 @@ static int live_operand(Ins *i, int ofs, int len)
   int n = 0;
   for(int k = 0; k < len; ++k) n += patched(ofs + k);
   if(!n) return 1;
-  if(i->mode != IM || patched(ofs)) return 0;
+  if(patched(ofs)) return 0;
+  if(i->mode == AB || i->mode == ABX || i->mode == ABY) switch(i->kind) {
+  case JMP:	/* through its own operand */
+    i->kind = JMI;
+    i->arg = i->pc + 1;
+    return 1;
+  case ORA: case AND: case EOR: case ADC: case SBC: case LDA: case CMP: case BIT:
+  case LDX: case LDY: case CPX: case CPY:
+  case STA: case STX: case STY: case STZ:
+    i->mode += LAB - AB;
+    return 1;
+  }
+  if(i->mode != IM) return 0;
   switch(i->kind) {
   case ORA: case AND: case EOR: case ADC: case SBC: case LDA: case CMP:
   case LDX: case LDY: case CPX: case CPY:
@@ -2637,7 +2663,7 @@ static int idle_loop(const Ins *i)
       if(!cost) return 0;
       idle_cost = cost;
       /* Pointers can change. */
-      for(; j < i; ++j) if(j->mode == IND) idle_cost = 0;
+      for(; j < i; ++j) if(j->mode == IND || j->mode >= LAB) idle_cost = 0;
       return 1;
     }
   return 0;
@@ -3296,7 +3322,8 @@ static void new_chunk(int t, u16 pc)
 #if JIT_SPARSE
 /* Jumps to blocks that are dropped before the one with the jump. _rt_exit writes them down, and
  * does not make any if there is no room. */
-u32 old_links[JIT_LINKS];
+#define old_links ((u32*)LOW_OLD_LINKS)	/* also in rt.S */
+_Static_assert(LOW_OLD_LINKS + JIT_LINKS * 4 <= LOW_KEEP, "no room for old_links");
 int old_link_count;
 
 /* The blocks between two host addresses are dropped: undo the jumps there. */

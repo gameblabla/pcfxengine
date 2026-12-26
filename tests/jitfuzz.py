@@ -299,6 +299,40 @@ class Gen:
             for _ in range(r.randrange(3)):
                 self.simple()
 
+    def patch_address(self):
+        """Overwrite the address of an instruction a little further on, or where a jump goes."""
+        r, n = self.r, len(self.code)
+        k = r.choice(("low", "low", "high", "jump"))
+        if k == "jump":
+            self.emit(0xA5, r.randrange(0x80), 0x4A, 0xA9, 0, 0xA2, 0, 0xB0, 4, 0xA9, 0, 0xA2, 0)
+            self.emit(0x8D, 0, 0, 0x8E, 0, 0)
+            for _ in range(r.randrange(3)):
+                self.simple()
+            jump = self.pc()
+            self.emit(0x4C, 0, 0)
+            at = []
+            for _ in range(2):
+                at.append(self.pc())
+                for _ in range(r.randrange(1, 4)):
+                    self.simple()
+            for ofs, to in ((4, at[0]), (10, at[1])):
+                self.code[n+ofs], self.code[n+ofs+2] = W16(to)
+            self.code[n+14:n+16] = bytes(W16(jump + 1))
+            self.code[n+17:n+19] = bytes(W16(jump + 2))
+            return
+        if k == "low":
+            self.emit(0x8D, 0, 0)
+        else:	# $60 or $61, which is RAM
+            self.emit(0xA5, r.randrange(0x80), 0x29, 1, 0x09, 0x60, 0x8D, 0, 0)
+        at = len(self.code) - 2
+        for _ in range(r.randrange(4)):
+            self.simple()
+        self.code[at:at+2] = bytes(W16(self.pc() + (1 if k == "low" else 2)))
+        self.emit(r.choice((0x0D, 0x1D, 0x19, 0x2D, 0x3D, 0x39, 0x4D, 0x5D, 0x59, 0x6D, 0x7D, 0x79, 0xAD, 0xBD, 0xB9, 0xCD, 0xDD, 0xD9,
+                            0xED, 0xFD, 0xF9, 0x8D, 0x9D, 0x99, 0xAE, 0xBE, 0xAC, 0xBC, 0xEC, 0xCC, 0x2C, 0x3C, 0x8E, 0x8C, 0x9C, 0x9E,
+                            0xBD, 0xBD, 0x0E, 0xFE)),
+                  *W16(self.data() if k == "low" else 0x6000 + r.randrange(256)))
+
     def simple(self):
         if self.r.random() < .5:
             self.alu()
@@ -350,7 +384,8 @@ class Gen:
             if k < .35: self.alu()
             elif k < .5: self.emit(self.r.choice(IMPLIED))
             elif k < .6: self.rmw()
-            elif k < .74: self.misc()
+            elif k < .71 or (k < .74 and not self.ram): self.misc()
+            elif k < .74: self.patch_address()
             elif k < .79: self.pair()
             elif k < .82: self.carries()
             elif k < .84: self.vdc_pair()

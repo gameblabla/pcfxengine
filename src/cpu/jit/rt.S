@@ -452,8 +452,7 @@ _rt_exit:
 	shl	2, r12
 	add	1, r11
 	st.w	r11, lo(_old_link_count)[r10]
-	movhi	hi(_old_links), r12, r12
-	st.w	r19, lo(_old_links)[r12]
+	st.w	r19, LOW_OLD_LINKS[r12]
 	br	4f
 5:	jmp	[r13]
 4:
