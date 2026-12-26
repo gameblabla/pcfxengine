@@ -110,8 +110,17 @@ static s32 top(void)
   return lines - (height > 243 ? 243 : height);
 }
 
+int vram_mode;
+#if JIT
+extern u8 jit_retry;
+void jit_close(u16 pc);
+#endif
 static u32 timing_from = ~0u;	/* the registers that set_timing used last */
 static void set_timing(void) __attribute__((noinline));	/* at the end of this file, which leaves the others where they were */
+
+static int burst;	/* neither background nor sprites in this frame, or -1 before that is decided */
+static u8 sprites_new;	/* the VDC copied its sprites since the last frame started */
+static void burst_check(s32 pos) __attribute__((noinline));
 
 /* Schedule the next raster interrupt more than margin cycles after guest cycle pos of the frame. */
 static inline __attribute__((always_inline)) void schedule(s32 pos, int margin)
@@ -132,6 +141,9 @@ void vdc_line_reset(void)
   FRAME = LINES * LINE;
   phase = 355;
   LOW8(LOW_VCE_CR) = LOW8(LOW_BLANK_WAS) = 0;
+  *(volatile s32*)LOW_VRAM_REQ = 0x80000000;
+  *(volatile s32*)LOW_VRAM_MAX = 9;
+  vram_mode = 0;
   u32 psw = irq_off();
   for(int i = 0; i < 3; ++i) {
     splits[i][0] = (Split){FIRST, 0, 0, 0};
@@ -340,6 +352,7 @@ static void show_sprites(void)
 {
   if(!(vdc_regbuf[15] & 0x10) && !LOW8(LOW_SAT)) return;
   LOW8(LOW_SAT) = 0;
+  sprites_new = 1;
   u32 from = vdc_regbuf[19];
   if(!g_cpu.frame_ready) from = copy_sprites(from);
   u32 psw = irq_off();
@@ -467,6 +480,7 @@ int vdc_line_write(int reg, s32 left, s32 late, u32 from)
     static const u8 steps[4] = {1, 32, 64, 128};
     if(reg == 5) {
       STEP = steps[(CR >> 11) & 3];
+      if(burst < 0 && !over) burst_check(pos);
       if((CR ^ cr_now) & 8) blank_written(!over && cr_now >= 0 && g_cpu.frame_left <= elapsed - late);
       cr_now = CR;
     }
@@ -637,11 +651,19 @@ int vdc_line_rows(int line, int n, const u8 *table, int high)
 }
 #endif
 
-/* The VRAM access mode 3 leaves the CPU no access while the background is read. The second one in a row then waits for
- * most of a line. Only ST1 and ST2 in the interpreter do so (_cpuop_st1_wait): hardly any game uses this mode. */
-static int waits;
-s32 vram_free;	/* clock of the frame from which on the next access can end */
-extern void cpuop_st1_im(void), cpuop_st2_im(void), cpuop_st1_wait(void), cpuop_st2_wait(void);
+/* The CPU waits for the VRAM. The VDC does an access in the next slot that the background and the sprites leave
+ * free, and the CPU can end the one after that only when it is done. The turbo-tests (docs/huc6270.md, section 9) describe the
+ * slots. Only the interpreter waits, see _vdc_w_wait in late.S: loops that fill VRAM are translated.
+ * In the access modes 0 to 2 the time that the sprites take is left out. */
+int vram_mode;		/* of this frame, jit.c reads it too */
+static int phase_rest;	/* clocks that phase leaves out */
+static s32 vram_free;	/* mode 3: clock of the frame from which on the next access can end */
+u16 mwr_late;		/* $100 + the old MWR, if the guest wrote it with the end of the frame */
+static struct { u16 y, end; u8 cells; } sprite_at[64];	/* lines of the sprites, for mode 3 */
+
+#define VRAM_REQ (*(volatile s32*)LOW_VRAM_REQ)
+#define VRAM_MAX (*(volatile s32*)LOW_VRAM_MAX)
+#define LINE_CLOCKS (3 * LINE)
 
 static int dot_clocks(void)
 {
@@ -649,42 +671,189 @@ static int dot_clocks(void)
   return d == 0 ? 4 : d == 1 ? 3 : 2;
 }
 
-static void set_waits(int on)
+/* The dot where the display part of a line starts */
+static inline int display_dot(int d)
 {
-  u32 *op = (u32*)LOW_OPS;
-  waits = on;
-  vram_free = 0;
-  op[0x13] = (op[0x13] & 0xFF000000) | (u32)(on ? cpuop_st1_wait : cpuop_st1_im);
-  op[0x23] = (op[0x23] & 0xFF000000) | (u32)(on ? cpuop_st2_wait : cpuop_st2_im);
+  return (d == 3 ? 18 : 10) + 8 * ((vdc_regbuf[10] & 0x7F) + 1);
 }
 
-/* After ST1 or ST2 to port, with left cycles on the countdown. Returns how many more it takes. */
-int vdc_wait(s32 left, int port)
+/* The clock of the line in the middle of dot n */
+static inline int dot_clock(int n, int d)
 {
-  int reg = SELECT, d = dot_clocks(), wait = 0;
-  if(reg > 2) return 0;
-  s32 z = (POS + g_cpu.span - left) * 3;
-  if(vram_free > z) {
-    wait = (vram_free - z + 2) / 3;
-    if(!g_cpu.speed) wait = (wait + 3) & ~3;
-    z += wait * 3;
+  return 2 + n * d + (d + 1) / 2;
+}
+
+/* The clock of the line where the frame of the guest starts: that of the VBlank interrupt. But what a guest can see is how far the
+ * raster interrupt is, and that is a third or two of a cycle early (phase). It is taken up to a cycle later. */
+static inline int frame_clock(int l, int d)
+{
+  return dot_clock(l + 6, d) + phase_rest + 1;
+}
+
+/* A frame without background and sprites, which is decided in the line before the vertical display start. */
+static int is_burst(s32 z, u16 cr)
+{
+  if(burst < 0) {
+    int d = dot_clocks(), l = display_dot(d);
+    s32 at = (top() - (vdc_regbuf[12] >> 8) - 3) * LINE_CLOCKS + 2 + (l - 1) * d + (d == 3) - 2;
+    if(z + frame_clock(l, d) <= at) return 0;
+    burst = !(cr & DISP);
   }
-  if(port == 3 && reg) {
-    /* The VBlank interrupt comes 6 dots after the start of the display part. */
-    s32 u = z + 6 * d, line = u / (3 * LINE), v = u % (3 * LINE);
-    s32 end = (8 * ((vdc_regbuf[11] & 0x7F) + 1) + 18) * d, step = 4 * d;
-    if(line >= top() && line < lines && (CR & DISP) && v < end) v = end;
-    else v = (v + 3 + step - 1) / step * step;
-    vram_free = line * (3 * LINE) + v + (reg == 2 ? 1 : 3) * d + 3;	/* 7 or 9 dots, less those 6 */
+  return burst;
+}
+
+/* CR changes at guest cycle pos. */
+static void burst_check(s32 pos)
+{
+  is_burst(3 * pos, cr_now);
+}
+
+/* Dots that the VDC reads sprites for in a line, for the row that comes next */
+static int sprite_dots(int line, int free)
+{
+  static const u8 dots[4] = {4, 4, 8, 16};
+  int row = line - top() + 1 + 64, cells = 0, cost = dots[(vdc_regbuf[9] >> 2) & 3];
+  if(row < 64 || line >= lines - 1) return 0;
+  for(int i = 0; i < 64 && cells < 16; ++i)
+    if(row >= sprite_at[i].y && row < sprite_at[i].end) cells += sprite_at[i].cells;
+  if(cells > 16) cells = 16;
+  cells *= cost;
+  return cells < free ? cells : free;
+}
+
+/* When can the CPU go on after an access that ended in clock z of the frame? The VDC does not count some dots
+ * after the sync. Without them the slots are in the same dots of every character, across lines. */
+static s32 vram_done(s32 z, int kind)
+{
+  int d = dot_clocks();
+  int skip = d == 4 ? 5 : d == 3 ? 7 : 2, all = d == 4 ? 336 : d == 3 ? 448 : 680;
+  int l = display_dot(d), width = 8 * ((vdc_regbuf[11] & 0x7F) + 1);
+  int origin = frame_clock(l, d);
+  int from = l + 2 - skip, to = l + width + 18 - skip;	/* the background: after the first dot, up to the second */
+  int first = top(), rows = !is_burst(z, CR), mode = vram_mode, ahead = mode == 3 ? 4 : 0;
+  z += origin - (kind == 3) - (g_cpu.speed ? 0 : 3);
+  int line = z / LINE_CLOCKS, n = (z % LINE_CLOCKS + 3 - dot_clock(0, d) + d - 1) / d;
+  int t = n < 2 ? n : n < skip + 2 ? 2 : n - skip;
+  for(;;) {
+    int c = t + skip - 2;
+    t += mode == 3 ? (2 - c) & 3 : c & 1;
+    while(t >= all) {
+      t -= all;
+      ++line;
+    }
+    if(!mode || !rows) break;
+    int x = t + ahead;
+    if(line >= first && line < lines && x > from && x <= to) {
+      if(mode == 3) {
+        t = to + 1 - ahead;
+        continue;
+      }
+      c = (6 - (t + skip - 2)) & 7;
+      if(!c) break;
+      t += c;
+      continue;
+    }
+    if(mode != 3) break;
+    int free = all - width - 16;
+    if(free < 0) free = 0;
+    int end = to + sprite_dots(line, free);
+    if(x > to && x <= end) {
+      t = end + 1 - ahead;
+      continue;
+    }
+    end = to + sprite_dots(line - 1, free) - all;
+    if(x > end) break;
+    t = end + 1 - ahead;
   }
-  return wait;
+  t += kind == 2 ? mode == 3 ? 7 : 3 : mode == 3 ? 9 : mode ? 5 : 4;
+  if(t >= all) {
+    t -= all;
+    ++line;
+  }
+  return line * LINE_CLOCKS + dot_clock(t < 2 ? t : t + skip, d) + 3 - origin;
+}
+
+/* The countdown is left. */
+static s32 vram_until(s32 now, s32 left)
+{
+  return vram_mode == 3 ? vram_free : vram_done(now - 3 * (VRAM_REQ - left), LOW8(LOW_VRAM_KIND));
+}
+
+#if JIT
+#define CLOSE(pc) jit_close(pc)
+#else
+#define CLOSE(pc)
+#endif
+
+/* Before an access ends. pc is that of the next instruction. Returns how many cycles more it takes. */
+int vdc_wait(s32 left, u16 pc)
+{
+  CLOSE(pc);
+  s32 now = 3 * (POS + g_cpu.span - left), wait = vram_until(now, left) - now;
+  if(wait <= 0) return 0;
+  wait = (wait + 2) / 3;
+  return g_cpu.speed ? wait : (wait + 3) & ~3;
+}
+
+/* The status is read a bit before the access ends. */
+int vdc_busy(s32 left, u16 pc)
+{
+  CLOSE(pc);
+  s32 now = 3 * (POS + g_cpu.span - left);
+  return now - (g_cpu.speed ? 1 : 16) < vram_until(now, left) ? 0x40 : 0;
+}
+
+/* After an access in mode 3 */
+void vdc_request(s32 left, u16 pc)
+{
+  CLOSE(pc);
+  vram_free = vram_done(3 * (POS + g_cpu.span - left), LOW8(LOW_VRAM_KIND));
+}
+
+/* The sprites that the VDC copies now, see show_sprites */
+static void find_sprites(void)
+{
+  u8 select = SELECT;
+  for(int i = 0; i < 64; ++i) {
+    u16 word[2];
+    for(int k = 0; k < 2; ++k) {
+      SELECT = 1;
+      out16(VDC_PORT, 1);
+      out16(VDC_PORT+4, vdc_regbuf[19] + 4 * i + 3 * k);
+      SELECT = 2;
+      out16(VDC_PORT, 2);
+      word[k] = in16(VDC_PORT+4);
+    }
+    int size = (word[1] >> 12) & 3;
+    sprite_at[i].y = word[0] & 0x3FF;
+    sprite_at[i].end = sprite_at[i].y + (size == 0 ? 16 : size == 1 ? 32 : 64);
+    sprite_at[i].cells = word[1] & 0x100 ? 2 : 1;
+  }
+  SELECT = 1;
+  out16(VDC_PORT, 1);
+  out16(VDC_PORT+4, vdc_regbuf[1] - STEP);
+  SELECT = select;
+  out16(VDC_PORT, select);
 }
 
 /* What a frame takes over from the registers when it starts */
 static void set_timing(void)
 {
-  vram_free = 0;
-  u32 from = LOW8(LOW_VCE_CR) | (vdc_regbuf[11] & 0x7F) << 8 | (vdc_regbuf[9] & 3) << 16;
+  int mwr = mwr_late ? mwr_late : vdc_regbuf[9];
+  mwr_late = 0;
+  burst = -1;
+  mwr &= 3;
+  if(mwr == 3 && (vram_mode != 3 || sprites_new)) find_sprites();
+  sprites_new = 0;
+  if(vram_mode == 3) vram_free = mwr == 3 && vram_free > 3 * FRAME ? vram_free - 3 * FRAME : 0;
+  if(mwr != vram_mode) {
+#if JIT
+    if(mwr == 3 || vram_mode == 3) jit_retry = 1;
+#endif
+    vram_mode = mwr;
+    VRAM_MAX = mwr == 3 ? -1 : mwr ? 28 : 9;	/* in mode 0 it can be more right after the sync, which is left out */
+  }
+  u32 from = LOW8(LOW_VCE_CR) | (vdc_regbuf[11] & 0x7F) << 8;
   if(from == timing_from) return;
   timing_from = from;
   int n = LOW8(LOW_VCE_CR) & 4 ? 263 : 262;
@@ -696,7 +865,6 @@ static void set_timing(void)
   /* The raster interrupt comes 17 dots after the display part of a line, and the VBlank 6 after its start. */
   int d = dot_clocks(), clocks = (8 * ((vdc_regbuf[11] & 0x7F) + 1) + 11) * d - d / 2;
   phase = clocks < 600 ? 200 : clocks > 1320 ? 440 : clocks * 21846 >> 16;
-  int on = (vdc_regbuf[9] & 3) == 3;
-  if(on != waits) set_waits(on);
+  phase_rest = clocks % 3;
 }
 #endif

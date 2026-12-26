@@ -21,6 +21,7 @@ FAILS = {
     "interrupts": set(),
     "raster": set(),
     "vdc": set(),
+    "vram": set(),
 }
 STATES = "-", "pass", "FAIL", "SYNC"
 

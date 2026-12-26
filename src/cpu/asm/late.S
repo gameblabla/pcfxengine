@@ -158,79 +158,190 @@ _bail_frame:
 #endif
 
 #if !DET
-/* ST1 and ST2 while the VDC makes the CPU wait, see vdc_wait. r6 is the operand cursor. */
-	.global	_cpuop_st1_wait, _cpuop_st2_wait
+/* The CPU waits for the VRAM: accesses of the interpreter to the data port of the VDC. Each may have to wait until the VDC has done the
+ * one before (vdc_wait in vdcline.c). Usually that was long ago, which the countdown tells. Translated code goes to vdc.S directly
+ * and never waits, nor do block transfers. r20 is the countdown, and _kick_ranges has this part. */
+	.global	_vdc_wait_live, _vdc_wait_live_end, _vdc_w_wait, _vdc_io_r_wait
 	.balign	4
-_cpuop_st1_wait:
-	ld.b	1[r6], r7
-	mov	2, r6
-	br	1f
-	.balign	4
-_cpuop_st2_wait:
-	ld.b	1[r6], r7
-	mov	3, r6
-1:	add	1, ERG_PC
-	add	-4, sp
-	st.w	r6, 0[sp]
-	jal	_vdc_io_w
-	mov	ERG_LEFT, r6
-	ld.w	0[sp], r7
-	jal	_vdc_wait
-	add	4, sp
-	/* Have the next read of the status look whether the VDC is busy. */
-	stsr	psw, r12
-	ori	0x1000, r12, r11
-	ldsr	r11, psw
-	ld.b	LOW_VDC[r0], r11
-	ori	0x40, r11, r11
-	st.b	r11, LOW_VDC[r0]
-	ldsr	r12, psw
-	cmp	0, r10
-	be	2f
-	/* The CPU decided before it waited. */
-	mov	ERG_LEFT, r11
-	sub	r10, ERG_LEFT
-	bgt	2f
-	cmp	0, r11
+_vdc_wait_live:
+/* From _vdc_io_w: r7 = byte, Z for the low one */
+_vdc_w_wait:
+	ld.b	LOW_VDC+1[r0], r10	/* register */
+	be	5f
+	cmp	2, r10
+	bh	4f
+	ld.w	LOW_VRAM_REQ[r0], r11
+	ld.w	LOW_VRAM_MAX[r0], r12
+	sub	r20, r11
+	cmp	r12, r11
+	bnh	3f
+1:	cmp	0, r10
+	be	4f
+	st.b	r10, LOW_VRAM_KIND[r0]
+	st.w	r20, LOW_VRAM_REQ[r0]
+	cmp	0, r12
 	blt	2f
+4:	jr	_vdc_w_hi
+2:	add	-8, sp
+	st.w	lp, 0[sp]
+	st.w	r7, 4[sp]
+	jal	vram_request
+	ld.w	4[sp], r7
+	ld.w	0[sp], lp
+	add	8, sp
+	br	4b
+3:	add	-8, sp
+	st.w	lp, 0[sp]
+	st.w	r7, 4[sp]
+	jal	vram_wait
+	ld.w	4[sp], r7
+	ld.w	0[sp], lp
+	add	8, sp
+	ld.b	LOW_VDC+1[r0], r10
+	ld.w	LOW_VRAM_MAX[r0], r12
+	br	1b
+/* The low byte */
+5:	cmp	2, r10
+	bh	7f
+	ld.w	LOW_VRAM_REQ[r0], r11
+	ld.w	LOW_VRAM_MAX[r0], r12
+	sub	r20, r11
+	cmp	r12, r11
+	bnh	8f
+6:	jr	_vdc_w_lo
+7:	addi	-9, r10, r0
+	bne	6b
+	/* MWR: the next frame takes it, unless that has begun. */
+	ld.w	LOW_CPU+32[r0], r11	/* span */
+	ld.w	LOW_CPU+28[r0], r12	/* frame_left */
+	sub	r20, r11
+	cmp	r12, r11
+	ble	6b
+	ld.b	LOW_VDC+4+18[r0], r11
+	ori	0x100, r11, r11
+	andi	0x1FF, r11, r11
+	movhi	hi(_mwr_late), r0, r12
+	st.h	r11, lo(_mwr_late)[r12]
+	br	6b
+8:	add	-8, sp
+	st.w	lp, 0[sp]
+	st.w	r7, 4[sp]
+	jal	vram_wait
+	ld.w	4[sp], r7
+	ld.w	0[sp], lp
+	add	8, sp
+	br	6b
+
+/* Reads through g_iormap */
+	.balign	4
+_vdc_io_r_wait:
+	andi	3, r6, r12
+	cmp	2, r12
+	bl	3f
+	ld.b	LOW_VDC+1[r0], r10
+	cmp	2, r10
+	bne	2f
+	ld.w	LOW_VRAM_REQ[r0], r11
+	ld.w	LOW_VRAM_MAX[r0], r12
+	sub	r20, r11
+	cmp	r12, r11
+	bnh	4f
+1:	andi	1, r6, r0
+	be	2f
+	mov	3, r10			/* it asks for the next word */
+	st.b	r10, LOW_VRAM_KIND[r0]
+	st.w	r20, LOW_VRAM_REQ[r0]
+	cmp	0, r12
+	blt	5f
+2:	jr	_vdc_io_r
+3:	cmp	0, r12
+	bne	2b
+	/* The status: bit 6 while the VDC is still at it */
+	ld.w	LOW_VRAM_REQ[r0], r11
+	ld.w	LOW_VRAM_MAX[r0], r12
+	sub	r20, r11
+	cmp	r12, r11
+	bh	2b
+	add	-8, sp
+	st.w	lp, 0[sp]
+	jal	_vdc_io_r
+	st.w	r10, 4[sp]
+	mov	r20, r6
+	mov	ERG_PC, r7
+	jal	_vdc_busy
+	ld.w	4[sp], r6
+	or	r6, r10
+	jal	_cpu_kick_check
+	br	6f
+4:	add	-8, sp
+	st.w	lp, 0[sp]
+	st.w	r6, 4[sp]
+	jal	vram_wait
+	ld.w	4[sp], r6
+	ld.w	0[sp], lp
+	add	8, sp
+	ld.w	LOW_VRAM_MAX[r0], r12
+	br	1b
+5:	add	-8, sp
+	st.w	lp, 0[sp]
+	st.w	r6, 4[sp]
+	jal	vram_request
+	ld.w	4[sp], r6
+	ld.w	0[sp], lp
+	add	8, sp
+	br	2b
+6:	ld.w	0[sp], lp
+	add	8, sp
+	jmp	[lp]
+_vdc_wait_live_end:
+
+/* With the return address of the access at 0[sp]: only for routines of the interpreter that are no block transfers */
+vram_wait:
+	add	-4, sp
+	st.w	lp, 0[sp]
+	ld.w	4[sp], lp
+	movhi	hi(cpuops), r0, r10
+	movea	lo(cpuops), r10, r10
+	movhi	hi(cpuops_end), r0, r11
+	movea	lo(cpuops_end), r11, r11
+	cmp	r10, lp
+	bl	9f
+	cmp	r11, lp
+	bnl	9f
+	LATE_RANGE cpuop_tai_blk, cpuop_tam_im, 9f
+	LATE_RANGE cpuop_tdd_blk, cpuop_tma_im, 9f
+	mov	r20, r6
+	mov	ERG_PC, r7
+	jal	_vdc_wait
+	mov	r20, r11
+	cmp	0, r10
+	be	8f
+	/* The CPU decides about an interrupt before it waits. */
+	sub	r10, r20
+	bgt	8f
+	cmp	0, r11
+	blt	8f
+	andi	PFLG_I, ERG_P, r0
+	bne	8f
 	ld.b	LOW_IRQ_STEP[r0], r10
 	cmp	0, r10
-	bne	2f
+	bne	8f
 	mov	2, r10
 	st.b	r10, LOW_IRQ_STEP[r0]
-2:	jal	_cpu_kick_check
-	jr	opcode_end
-#endif
+8:	jal	_cpu_kick_check
+9:	ld.w	0[sp], lp
+	add	4, sp
+	jmp	[lp]
 
-#if !DET
-/* From a read of the status, interrupts off, r13 = the old PSW, r10 = the flags with bit 6: there was a write in the VRAM
- * access mode 3. Is it still waiting? Reading does not clear that. r20 is the countdown, vram_free counts thirds of a cycle. */
-	.global	_vdc_busy
-_vdc_busy:
-	ld.w	LOW_FRAME[r0], r12
-	ld.w	LOW_CPU+28[r0], r11	/* frame_left */
-	sub	r11, r12
-	ld.w	LOW_RP_SKEW[r0], r11
-	add	r11, r12
-	ld.w	LOW_CPU+32[r0], r11	/* span */
-	add	r11, r12
-	sub	r20, r12
-	mov	r12, r11
-	shl	1, r11
-	add	r11, r12
-	movhi	hi(_vram_free), r0, r11
-	ld.w	lo(_vram_free)[r11], r11
-	cmp	r12, r11
-	mov	0, r12
-	ble	1f
-	movea	0x40, r0, r12
-1:	andi	0x3F, r10, r10
-	or	r12, r10
-	st.b	r12, LOW_VDC[r0]
-	ld.b	LOW_CPU+0x11[r0], r12
-	andi	~2, r12, r12		/* IRQ_IRQ1 */
-	st.b	r12, LOW_CPU+0x11[r0]
-	ldsr	r13, psw
+vram_request:
+	add	-4, sp
+	st.w	lp, 0[sp]
+	mov	r20, r6
+	mov	ERG_PC, r7
+	jal	_vdc_request
+	jal	_cpu_kick_check
+	ld.w	0[sp], lp
+	add	4, sp
 	jmp	[lp]
 #endif
 

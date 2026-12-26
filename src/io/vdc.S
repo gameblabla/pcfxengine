@@ -18,6 +18,7 @@ vdc_start:
 	.global	_vdc_init
 	.global	_vdc_io_r
 	.global	_vdc_io_w
+	.global	_vdc_io_w_now
 	.global	_vdc_w_sel, _vdc_w_lo, _vdc_w_hi, _vdc_w_pair, _vdc_w_both
 	.global	_vdc_text, _vdc_text_end
 	.global	_vdc_flags, _vdc_regbuf
@@ -53,6 +54,7 @@ _kick_ranges:
 #endif
 #if !DET
 	.long	vdc_w_line_end, _vdc_text_end
+	.long	_vdc_wait_live, _vdc_wait_live_end
 #endif
 	.long	0
 
@@ -355,8 +357,6 @@ _vdc_io_r:
 	ldsr	r12, psw
 	ld.b	FLAGS[r0], r10
 vdc_status:
-	andi	0x40, r10, r0
-	bne	vdc_busy_far
 	st.b	r0, FLAGS[r0]
 	ld.b	LOW_CPU+0x11[r0], r12
 	andi	0x7F, r10, r10		/* bit 7 is for vdc_status_late */
@@ -374,6 +374,19 @@ vdc_status:
 _vdc_io_w:
 	shl	31, r6
 	bnc	1f
+#if DET
+	be	_vdc_w_lo
+	br	_vdc_w_hi
+#else
+	jr	_vdc_w_wait
+#endif
+1:	be	_vdc_w_sel
+	jmp	[lp]
+
+/* The same without a wait, for the BIOS */
+_vdc_io_w_now:
+	shl	31, r6
+	bnc	1f
 	be	_vdc_w_lo
 	br	_vdc_w_hi
 1:	be	_vdc_w_sel
@@ -384,10 +397,6 @@ vdc_marr_far:
 	jr	_vdc_marr_new
 vdc_marr_low_far:
 	jr	_vdc_marr_low
-#if !DET
-vdc_busy_far:
-	jr	_vdc_busy
-#endif
 
 /* Loops that copy to VRAM run through all of this up to _vdc_hot_end. It has to
  * stay together: jit.c keeps such loops out of the same cache lines. */

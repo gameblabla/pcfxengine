@@ -38,6 +38,9 @@
 #define LOW_LINES	0x119C	/* lines in a frame of the guest */
 #define LOW_PHASE	0x11A0	/* RASTER_PHASE of vdcline.c */
 #define LOW_MARR_NEW	0x11A4	/* MARR after a write of its low byte only, see _vdc_marr_low */
+#define LOW_VRAM_KIND	0x11A6	/* the last access of the interpreter to VRAM that keeps the VDC busy: 1 MARR, 2 VWR, 3 a read */
+#define LOW_VRAM_REQ	0x11A8	/* and the countdown after it. cpu_event forgets it. */
+#define LOW_VRAM_MAX	0x11AC	/* cycles that it may take, or -1 in access mode 3, see vram_done in vdcline.c */
 #define LOW_IDLE_NEG	0x1200	/* 64 branches known not to be wait loops */
 /* Replay of raster effects, see io/vdcline.c */
 #define LOW_RP_NEXT	0x1280	/* entry for the next 7up raster interrupt */

@@ -1,8 +1,5 @@
-/* For late.S and vdc_wait */
+/* For late.S */
 	.global	cpuops, cpuops_end, cpuop_sei, cpuop_tai_blk, cpuop_tam_im, cpuop_tdd_blk, cpuop_tma_im, cpuop_tst_imzp, cpuop_tsx
-	.global	_cpuop_st1_im, _cpuop_st2_im
-	.set	_cpuop_st1_im, cpuop_st1_im
-	.set	_cpuop_st2_im, cpuop_st2_im
 cpuops:
 
 /**** adc ****/

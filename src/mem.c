@@ -96,7 +96,11 @@ void mem_reset(void)
   }
 
   /* I/O mapping */
+  #if DET
   g_iormap[0] = vdc_io_r;
+#else
+  g_iormap[0] = vdc_io_r_wait;
+#endif
   g_iormap[1] = vce_io_r;
   g_iormap[2] = psg_io_r;
   g_iormap[3] = tmr_io_r;

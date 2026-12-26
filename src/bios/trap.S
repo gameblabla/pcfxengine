@@ -28,9 +28,23 @@
 	GUEST	_bios_io_w, io_w
 	GUEST	_bios_status, _vdc_io_r
 	GUEST	_bios_pads, _ioprt_pads
-io_r:	mov	r6, r10
+/* The VDC at once, without the look at whether an access has to wait (_vdc_w_wait in late.S): the countdown stands still
+ * here. VIDEO_CYCLE as in memintf.S. */
+	.macro	TO_VDC target
+	andi	0x1C00, r6, r0
+	mov	r6, r10
+	bne	2f
+	ld.b	LOW_CPU+14[r0], r1	/* speed */
+	add	-1, r20
+	cmp	0, r1
+	bne	1f
+	add	-3, r20
+1:	jr	\target
+2:
+	.endm
+io_r:	TO_VDC	_vdc_io_r
 	jr	_mem_r8_io
-io_w:	mov	r6, r10
+io_w:	TO_VDC	_vdc_io_w_now
 	jr	_mem_w8_io
 	GUEST	_bios_w8, _mem_w8_hw
 	GUEST	_bios_store, _mem_w8
