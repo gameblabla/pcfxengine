@@ -127,6 +127,12 @@ After that, single lines of the status bar still flashed up at the split, and ra
 instead of 260 and Dracula X 148 instead of 147. In the stage of Fray, where the code ends up matters more: 16 runs of 600 fields lost 450 fields before, 539 with
 this and 449 with 32 unused bytes in `vdcline.c`, while such bytes made the old code up to 20% worse.
 
+Whenever a voice of Fray started or stopped, the status bar was at the top of the picture for a field. All commands to the drive but reads took the guest a
+whole frame at once (`DRIVE_CYCLES`), from the time when they held up the V810. That jumped over its raster interrupts: one frame had no split,
+and the next started with the scroll of the status bar. Commands for audio run in the background by now, so they take no time of their own any more, and
+neither do the few that still wait. Only `CD_BLOCKING` needs it. A replay of a boss scene with its dialogue had this 6 times in 3500 fields, and has it no more.
+`tests/adpcm.c` checks that starting audio takes no time.
+
 ## Sprites
 
 The VDC copies its table of sprites from VRAM at the VBlank, if the guest wrote to DVSSR or, with bit 4 of DCR, every time. The
