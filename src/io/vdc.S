@@ -244,6 +244,8 @@ _vdc_irq_handler:
 	st.b	r12, LOW_CPU+37[r0] /* frame_restart */
 	/* The guest may not want to know. */
 	ld.b	REGBUF+10[r0], r13
+	ld.b	LOW_BLANK_WAS[r0], r12
+	xor	r12, r13
 	andi	8, r13, r0
 	bne	1f
 	andi	0x1F, r10, r10
@@ -360,16 +362,23 @@ _vdc_io_r:
 #else
 	/* The 7up's own status belongs to the handler, which passes on what
 	 * the guest should see. */
+	ld.b	FLAGS[r0], r10
+	cmp	0, r20
+	blt	vdc_status_late
+	cmp	0, r10
+	be	2f
 	stsr	psw, r13
 	ori	0x1000, r13, r12
 	ldsr	r12, psw
 	ld.b	FLAGS[r0], r10
+vdc_status:
 	st.b	r0, FLAGS[r0]
 	ld.b	LOW_CPU+0x11[r0], r12
+	andi	0x7F, r10, r10		/* bit 7 is for vdc_status_late */
 	andi	~2, r12, r12 /* IRQ_IRQ1 */
 	st.b	r12, LOW_CPU+0x11[r0]
 	ldsr	r13, psw
-	jmp	[lp]
+2:	jmp	[lp]
 #endif
 /* Zero */
 1:
@@ -595,6 +604,7 @@ vdc_w_line:
 	mov	r20, r7
 	ld.h	LOW_JIT_LATE[r0], r8
 	st.h	r0, LOW_JIT_LATE[r0]
+	mov	lp, r9			/* for jit_late_sites */
 	jal	_vdc_line_write
 	ld.w	0[sp], lp
 	add	4, sp
@@ -661,6 +671,46 @@ _vdc_try_tia:
 	st.h	r10, 8[r12]
 	mov	1, r10
 9:	jmp	[lp]
+
+#if !DET
+/* A read of the status with an event due in the same instruction. If it is a raster interrupt, the read takes the
+ * flag. At high speed the CPU has already decided to take the interrupt by then, and the handler finds
+ * no flag. So the request stays, with a bit that no read shows. At low speed the decision is after the read. */
+vdc_status_late:
+	stsr	psw, r13
+	ori	0x1000, r13, r12
+	ldsr	r12, psw
+	ld.w	LOW_CPU+32[r0], r11	/* span */
+	sub	r20, r11
+	ld.w	LOW_CPU+44[r0], r12	/* raster_left */
+	sub	r12, r11		/* cycles since it was due */
+	ld.b	LOW_CPU+14[r0], r1	/* speed */
+	ld.b	FLAGS[r0], r10
+	cmp	0, r1
+	mov	1, r1
+	bne	1f
+	mov	7, r1
+1:	cmp	r1, r11
+	blt	vdc_status
+	ori	4, r10, r10
+	movhi	0x4000, r12, r12	/* as cpu_event does */
+	st.w	r12, LOW_CPU+44[r0]
+	cmp	1, r1
+	bne	vdc_status
+	andi	4, r27, r0		/* I */
+	bne	vdc_status
+	ld.b	LOW_CPU+0x10[r0], r12
+	andi	2, r12, r0
+	bne	vdc_status
+	movea	0x80, r0, r12
+	st.b	r12, FLAGS[r0]
+	ld.b	LOW_CPU+0x11[r0], r12
+	ori	2, r12, r12
+	st.b	r12, LOW_CPU+0x11[r0]
+	andi	0x7F, r10, r10
+	ldsr	r13, psw
+	jmp	[lp]
+#endif
 _vdc_text_end:
 
 /* void vdc_init(void); */

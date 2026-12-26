@@ -16,10 +16,10 @@ import games
 
 FAILS = {
     "cpu": {19, 20, 21},	# the cycle of the access within an instruction
-    "timer": {20},	# the request of a stop comes at once
+    "timer": {20},	# after a stop, one more instruction runs at high speed instead of two
     "bus": set(),
-    "interrupts": {12, 13, 14, 16, 17, 18, 19, 20, 21, 22},	# the exact cycle of the decision
-    "raster": {2, 3, 7, 8, 9, 10, 11, 12, 13, 14},	# all frames have 263 lines, and the last cycles of a line
+    "interrupts": set(),
+    "raster": set(),
     "vdc": {12, 13, 15},	# transfers run on the time of the display
 }
 STATES = "-", "pass", "FAIL", "SYNC"

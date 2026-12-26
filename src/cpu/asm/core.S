@@ -92,6 +92,7 @@ _cpu_run:
 	st.b	r10, LOW_RUN[r0]
 	jr	cpu_event
 
+	.global	event_go, event_mask, event_take, event_step, event_grant, cpu_event, opcode_end
 	.global	_cpu_live, _cpu_live_end, _cpu_live2, _cpu_live2_end
 _cpu_live:
 opcode_end:
@@ -262,6 +263,10 @@ timer_charge:
  * be tested with interrupts off or before returning to live code. */
 _cpu_live_end:
 cpu_event:
+	/* Before the interrupts go off: that may not take long, or the 7up handler sets the scroll of a line too late. */
+	addi	8, ERG_LEFT, r0
+	bgt	event_late_far
+event_go:
 	/* Interrupts stay off up to event_done, except around C code. Each
 	 * LDSR to PSW takes 11 clocks. */
 	stsr	psw, r14
@@ -284,7 +289,9 @@ cpu_event:
 	ld.w	20[ERG_CPU], r13
 	sub	r10, r13
 	bgt	3f
-	ld.w	24[ERG_CPU], r12
+	jr	_event_timer
+	.global	event_timer_go
+event_timer_go:
 2:	add	r12, r13
 	ble	2b
 	ld.b	17[ERG_CPU], r12
@@ -395,9 +402,12 @@ event_frame:	/* r10 = elapsed cycles */
 	ld.w	CPU_FRAMES[ERG_CPU], r13
 	add	1, r13
 	st.w	r13, CPU_FRAMES[ERG_CPU]
-	movhi	hi(FRAME_CYCLES), r0, r13
-	movea	lo(FRAME_CYCLES), r13, r13
-	st.w	r13, 28[ERG_CPU]
+	ld.w	28[ERG_CPU], r12	/* the last instruction may have gone past the end */
+	ld.w	LOW_FRAME[r0], r13
+	addi	64, r12, r0
+	ble	5f
+	add	r12, r13
+5:	st.w	r13, 28[ERG_CPU]
 	mov	1, r15
 	br	4f
 1:	ld.w	28[ERG_CPU], r13
@@ -432,6 +442,8 @@ event_frame:	/* r10 = elapsed cycles */
 	st.w	r12, CPU_FRAMES[ERG_CPU]
 	mov	1, r15
 	ld.b	LOW_VDC+4+10[r0], r12	/* CR */
+	ld.b	LOW_BLANK_WAS[r0], r11
+	xor	r11, r12
 	andi	8, r12, r0
 	be	5f
 	ld.b	17[ERG_CPU], r12
@@ -441,15 +453,13 @@ event_frame:	/* r10 = elapsed cycles */
 	ori	0x20, r11, r11
 	st.b	r11, LOW_VDC[r0]
 5:
-	movhi	hi(FRAME_CYCLES), r0, r12
-	movea	lo(FRAME_CYCLES), r12, r12
+	ld.w	LOW_FRAME[r0], r12
 	add	r12, r13
 	bgt	3f
 	mov	1, r13
 	br	3f
 2:	mov	1, r12
 	st.b	r12, CPU_FRAME_READY[ERG_CPU]
-	mov	0, r13
 	mov	-1, r15
 3:	st.w	r13, 28[ERG_CPU]
 4:	cmp	0, r15
@@ -481,10 +491,10 @@ event_irq:
 	ld.b	LOW_IRQ_STEP[r0], r12
 	st.b	r0, LOW_IRQ_STEP[r0]
 	cmp	1, r12
-	be	3f
+	bge	event_stepped_far
 	andi	PFLG_I, ERG_P, r0
 	bne	1f
-3:
+event_mask:
 	/* Mask and pending bits share one aligned little-endian halfword. */
 	ld.h	0x10[ERG_CPU], r11
 	not	r11, r10
@@ -492,8 +502,7 @@ event_irq:
 	and	r11, r10
 	andi	7, r10, r10
 	be	1f
-	cmp	2, r12
-	be	event_step
+event_take:
 #if QUIET_TIMER
 	cmp	4, r10
 	bne	4f
@@ -543,6 +552,7 @@ event_irq:
 #endif
 2:	jal	_cpu_irq_int
 1:
+event_grant:
 	/* Grant time up to the nearest deadline. */
 	ld.w	0[ERG_CPU], r11
 	ld.w	28[ERG_CPU], r12
@@ -581,6 +591,10 @@ event_irq:
 1:	st.w	r11, CPU_SPAN[ERG_CPU]
 	add	r11, ERG_LEFT
 	br	event_done
+event_late_far:
+	jr	_event_late
+event_stepped_far:
+	jr	_event_stepped
 
 /* Make the current instruction the last one before an event. Only
  * valid inside cpu_run (asm I/O handlers reached from the core). Only

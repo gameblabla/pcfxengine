@@ -173,6 +173,7 @@ _vce_io_w_null:
 
 _vce_w_ctrl:
 _vce_io_w_0:
+	st.b	r7, LOW_VCE_CR[r0]
 	andi	3, r7, r7
 	out.h	r0, VCE_BASE+0[r0]
 	/* Use the faster TETSU clock for both higher PCE modes. */

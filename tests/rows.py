@@ -30,6 +30,7 @@ ROUTINE = bytes.fromhex("""
     2269008d1322e6c368534060
 """)
 START, FRAMES = 2300, (10, 11, 20, 40)
+STEADY = *range(10, 40), 40	# the native version: one late line in 20 frames is an error
 
 
 def program(seed):
@@ -100,7 +101,7 @@ def build(path, defs):
     subprocess.run(["pcfx-cdlink", "cdlink.txt", "boot"], cwd=path, check=True, stdout=subprocess.DEVNULL)
 
 
-def run(boot, disc):
+def run(boot, disc, samples=FRAMES):
     """Picture, notes of the routine, what the main program counted and guest frames, at each of FRAMES"""
     out = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -108,7 +109,7 @@ def run(boot, disc):
         (path / "pad").write_text(cdboot.menu_pad())
         emu = lambda *a: subprocess.run([EMU, "--save-dir", ".", *map(str, a)], cwd=path, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         emu(boot / "boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", 1400, disc / "game.cue", "--frames", START, "--state-out", "state")
-        for frames in FRAMES:
+        for frames in samples:
             emu(disc / "game.cue", "--state-in", "state", "--frames", frames, "--dump", "ram", "ram", "--screenshot", "shot.png")
             ram = (path / "ram").read_bytes()
             out.append(((path / "shot.png").read_bytes(), ram[0x3400:0x3406], *(int.from_bytes(ram[x:y], "little") for x, y in ((0x2011, 0x2014), (0x1028, 0x102C)))))
@@ -124,7 +125,7 @@ def check(seed, builds):
         track[2048:2048+13] = bytes.fromhex("00 00 02 04 00 40 00 40 00 01 02 03 04")
         track[4096:4096+len(code)] = code
         (disc / "game.bin").write_bytes(track)
-        a, b = (run(x, disc) for x in builds)
+        a, b = run(builds[0], disc, STEADY), run(builds[1], disc)
     # The guest code is so slow that a line of its picture may be late in some frames.
     return seed, len({x[0] for x in a}) == 1 and a[0][0] in {x[0] for x in b}, a[-1][1], b[-1][1], a[-1][2] - a[0][2] & 0xFFFFFF, b[-1][2] - b[0][2] & 0xFFFFFF, a[-1][3] - a[0][3], b[-1][3] - b[0][3]
 

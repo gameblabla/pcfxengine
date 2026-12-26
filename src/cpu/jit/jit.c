@@ -327,6 +327,13 @@ static void update_tables(void)
 
 static void jit_flush(void);
 
+/* Calls that write to a VDC register that was not known when they were translated, and the cycles charged for what comes
+ * after them, see vdc_late. vdc_line_write looks here. */
+struct LateSite { u32 at; s32 late; } jit_late_sites[64];
+#if !DET
+static int late_known;
+#endif
+
 /* Forget all entries of table t, which belongs to this page. */
 static void clear_table(int t, int page)
 {
@@ -363,6 +370,7 @@ static void jit_flush(void)
   fill32(chunk_of, 0, JIT_CHUNKS);
 #endif
   line_handlers = 0;
+  fill32(jit_late_sites, 0, sizeof(jit_late_sites));
 #if WORK_CHAIN
   fill32(work_map, 0, sizeof(work_map));
   fill32(work_stores, 0, sizeof(work_stores));
@@ -1424,16 +1432,33 @@ static void vdc_late(const Ins *i)
 {
 #if !DET
   int late = block_cost - i->before - i->cyc;
-  if(late <= 0) return;
+  if(late < 0) late = 0;
+  late_known = 0;
   for(const Ins *j = i; j-- > ins;)
     if(j->kind == ST0) {
-      if(j->arg < 5 || j->arg > 8) return;
+      if(!late || j->arg < 5 || j->arg > 8) return;
       li(late, 10);
       r3(STH, LOW_JIT_LATE, 0, 10);
       return;
     }
+  /* The register was selected elsewhere. Most such loops write to VRAM, so this costs them nothing:
+   * vdc_line_write finds the call in a table, if it is one of those registers. */
+  late_known = late;
 #endif
 }
+
+#if !DET
+/* The call that vdc_late was for has just been emitted and returns to out. */
+static void vdc_late_note(void)
+{
+  u32 at = (u32)out;
+  struct LateSite *s = &jit_late_sites[(at >> 1) & 63];
+  s->at = at;
+  s->late = late_known;
+}
+#else
+#define vdc_late_note()
+#endif
 
 /* Return address less 1 if i is in a subroutine that became part of the block
  * without pushing it, else 0 */
@@ -1470,6 +1495,7 @@ static void store(const Ins *i, int reg)
         mov(reg, 7);
         if(a & 2) vdc_late(i);
         jump(JAL, i == both ? vdc_w_both : vdc[a & 3]);
+        if(a & 2) vdc_late_note();
       } else if(a < 0x800) {
         static void (*const vce[])(void) = {vce_w_ctrl, NULL, vce_w_alo, vce_w_ahi, vce_w_dlo, vce_w_dhi, NULL, NULL};
         if(!vce[a & 7]) return;
@@ -2460,16 +2486,19 @@ static int emit(const Ins *i, int n)
       r3(ORI, i->arg | (i[1].arg << 8), 0, 7);
       vdc_late(i + 1);
       jump(JAL, vdc_w_pair);
+      vdc_late_note();
       return 1;
     }
     li(i->arg, 7);
     vdc_late(i);
     jump(JAL, vdc_w_lo);
+    vdc_late_note();
     break;
-  case ST2: li(i->arg, 7); vdc_late(i); jump(JAL, vdc_w_hi); break;
+  case ST2: li(i->arg, 7); vdc_late(i); jump(JAL, vdc_w_hi); vdc_late_note(); break;
   case TII: if(vram_word(i)) {
     vdc_late(i);
     jump(JAL, vdc_copy);
+    vdc_late_note();
     break;
   }
   if(!is_io(i->target)) {
@@ -2493,6 +2522,7 @@ static int emit(const Ins *i, int n)
     } else r3(LDH, from, 0, 7);
     vdc_late(i);
     jump(JAL, vdc_w_pair);
+    vdc_late_note();
     break;
   }
   case TMA:
@@ -4451,16 +4481,16 @@ s32 jit_lines(s32 left, int n)
     left -= cost + late;
     break;
 #else
-    s32 cut = vdc_line_write(6, at_rcr, 0);
+    s32 cut = vdc_line_write(6, at_rcr, 0, 0);
     if(cut < 0) {	/* the next one is due already */
-      vdc_line_write(7, left - l->cost_bxr - late, 0);
+      vdc_line_write(7, left - l->cost_bxr - late, 0, 0);
       left -= cost + late;
       g_cpu.span -= left;
       left = 0;
       break;
     }
     left -= cut;
-    vdc_line_write(7, left - l->cost_bxr - late, 0);
+    vdc_line_write(7, left - l->cost_bxr - late, 0, 0);
     left -= cost + late;
     if(!waiting || LOW8(LOW_KICK) || g_cpu.span != g_cpu.raster_left) break;
     s32 next = span - g_cpu.raster_left;	/* countdown at the next interrupt */

@@ -694,6 +694,7 @@
 #define OP_SED \
 	ori	PFLG_D, ERG_P, ERG_P
 #define OP_SEI \
+	mov	ERG_P, r15	/* for event_class */ ;\
 	ori	PFLG_I, ERG_P, ERG_P
 #define OP_SET \
 	ori	PFLG_T, ERG_P, ERG_P

@@ -120,9 +120,16 @@ _intctrl_io_w:
 /* 0x2: Enables */
 2:
 	andi	0x7, r7, r10
+	ld.b	0x10[r1], r11
 	st.b	r10, 0x10[r1] /* g_cpu.irq_mask */
 	/* Notice a newly unmasked source after the next instruction. */
 	mov	2, r10
+	cmp	0, r20
+	bgt	3f
+	/* A request that came during this instruction still finds the old mask. */
+	st.b	r11, LOW_OLD_MASK[r0]
+	mov	3, r10
+3:
 	st.b	r10, LOW_IRQ_STEP[r0]
 	jr	_cpu_force_event
 /* 0x0,0x01: Unmapped, just stores to io_buf */

@@ -13,11 +13,11 @@ After CLI, PLP and a write to $1402 one more instruction runs before a pending i
 (`LOW_IRQ_STEP`), even if it is SEI. Block transfers read zeros from $0800-$17FF.
 7up still generates DMA and VBlank events on the PC-FX clock. Raster
 interrupts follow guest time, see below.
-The bridge coalesces VBlank IRQs within 119665 fast CPU clocks, assuming
-263 lines. This prevents a slow guest from receiving many frame IRQs
+The bridge coalesces VBlank IRQs within a guest frame of 262 or 263 lines of 455 fast CPU clocks (`LOW_FRAME`), as bit 2 of the
+VCE's control register says. The display always has 263. This prevents a slow guest from receiving many frame IRQs
 during one update. A VBlank that arrives while the guest is still inside
-its frame is latched and delivered at the frame deadline. The 262-line mode and PSG sample
-timing are approximate. TETSU uses its faster clock for both higher
+its frame is latched and delivered at the frame deadline. The PSG sample
+timing is approximate. TETSU uses its faster clock for both higher
 PC Engine pixel rates. The C core does not implement the assembly
 interpreter's timer accounting.
 
@@ -144,6 +144,25 @@ The turbo-tests (`tests/turbo.py`) showed three more errors in the timing of ras
 
 The games lose as many fields as before. When Fray closes a dialogue, its status bar is 16 lines too high for one frame. That is the game: its raster interrupt
 routine ($4111) writes the new scroll first, and only then works out the new line of the split for the next frame.
+
+All 22 tests of `interrupts` and all 14 of `raster` pass now. What they needed:
+
+- The CPU decides about an interrupt shortly before the end of an instruction, so before the extra cycle of an access to the VDC or the VCE, and
+  with the I flag and the mask in $1402 from before the instruction. `_event_late` in `src/cpu/asm/late.S` looks at `lp`, which still tells which
+  routine of the interpreter ran last. So this costs nothing until an event is due. It runs before `cpu_event` turns the interrupts
+  off: when it ran after that, the 7up handler came too late now and then, and one line of a picture that scrolls every line was wrong (`tests/rows.py`).
+- A guest frame has 262 lines unless the VCE is set to 263. The distance from a raster interrupt to the VBlank depends on the
+  dot clock and the width of the picture (`set_timing` in `vdcline.c`). What an instruction takes past the end of a frame counts for the next one.
+- A new RCR counts for a line if it is written more than 2 cycles before the interrupt, the enable bits in CR until right before it. If the write to CR falls
+  in the instruction in which the frame ends, the old value decides about the VBlank interrupt (`LOW_BLANK_WAS`).
+- Writes to the VDC in translated code that do not know which register is selected leave the cycles charged ahead in `jit_late_sites`. `vdc_line_write` looks there.
+- A read of the status in the cycle in which a raster interrupt is due takes the flag, but at high speed the interrupt still comes (`vdc_status_late`).
+- The timer starts 2 cycles after the write (`TIMER_START`). After a stop that requests an interrupt one more instruction runs. On a PC Engine it is two at high
+  speed, which is what is left of test 20 of `timer`.
+- In VRAM access mode 3 a second write waits for most of a line. Only ST1 and ST2 in the interpreter do this (`vdc_wait`), and only while a game uses that mode.
+
+Speed, old and new: Fray loses 115.7 instead of 109.2 fields of 2900 (12 runs, two layouts), 0.2% of its speed. No single one of these rules costs that much. Asuka loses
+400 instead of 387 fields of 13600 (four runs that vary by more than that), Valis 62 in both, Dracula X 80 instead of 84. The cards in `tests/speed.py` are within 0.6% either way.
 
 ## Sprites
 
@@ -681,7 +700,7 @@ the reasoning behind the design. What was built differs in a few points:
   leaves to the interpreter, which takes it at the exact instruction. A block
   or wait loop finishes before any other event, so a timer interrupt can come
   up to 120 cycles late. With a timer period of `TIMER_EXACT` (2048) cycles or more it is exact too,
-  since the turbo-tests count cycles that way. Uwol has a faster one and would lose a fifth of its speed. The test mode (`DET=1`) is exact for all of them.
+  since the turbo-tests count cycles that way. So is the first expiry after a start, whatever the period. Uwol has a faster one and would lose a fifth of its speed. The test mode (`DET=1`) is exact for all of them.
 - Translated code runs in fast mode with work RAM in page 1. It is specialized
   for the pages that hold I/O. If a guest settles on another layout, as NES
   ports with work RAM in page 0 do, all code is dropped and translated again
@@ -801,7 +820,7 @@ instruction there also looks for translated code.
 | `tests/unpack.py` | The native decompressor for Valis leaves the same state as the guest code, on random data with interrupts in between |
 | `tests/kernels.py` | The same for the loops in `kernel_at` and `loops.c` |
 | `tests/lines.py` | The native raster interrupt handler leaves the same state as the guest code, and the lines it does together show the same picture |
-| `tests/rows.py` | The native version of Sapphire's raster interrupt routine shows the same picture and leaves the same variables as the guest code, and is faster |
+| `tests/rows.py` | The native version of Sapphire's raster interrupt routine shows the same picture and leaves the same variables as the guest code, and is faster. No line may be wrong in any of 31 frames in a row |
 | `tests/cdcopy.py` | The BIOS calls that copy move the right data between the disc, RAM, VRAM and ADPCM RAM |
 | `tests/bios.py` | About 200 calls leave the same registers, variables, VRAM, colors and ADPCM RAM with the native BIOS as the System Card did, of which `tests/bios.json.gz` is a recording. What the card's loops leave behind by chance is listed there and skipped |
 | `tests/onedisc.py` | The disc with two programs starts the right one, also if a game looks for the Arcade Card late, with sound and interrupts running |

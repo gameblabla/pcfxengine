@@ -582,12 +582,15 @@ _rt_bail:
 	sub	r12, r13		/* left to the raster interrupt */
 	cmp	r10, r13
 	ble	_rt_interp
+	ld.w	LOW_CPU+28[r0], r13
 	ld.b	LOW_CPU+18[r0], r11
-	cmp	0, r11
-	be	1f
-	ld.w	LOW_CPU+24[r0], r11
-	addi	-TIMER_EXACT, r11, r0
-	blt	1f
+	sub	r12, r13		/* left to the end of the frame */
+	cmp	r10, r13
+	ble	bail_frame_far
+	.global	bail_timer
+bail_timer:
+	cmp	1, r11
+	ble	1f
 	ld.w	LOW_CPU+20[r0], r13
 	sub	r12, r13		/* left to the timer */
 	cmp	r10, r13
@@ -596,6 +599,8 @@ _rt_bail:
 	add	8, lp
 	cmp	0, r10			/* pass the test this time */
 	jmp	[lp]
+bail_frame_far:
+	jr	_bail_frame
 #endif
 /* The interpreter handles this one: PC. */
 	.global	_rt_interp
@@ -614,7 +619,7 @@ jit_leave_slow:
 	JIT_FOLD
 	cmp	0, ERG_LEFT
 	bgt	1f
-	jr	cpu_event
+	jr	_event_jit
 1:	jr	cpu_fetch
 
 /* CLI: next PC. The I flag is already clear. */

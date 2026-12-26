@@ -153,7 +153,7 @@ def run(boot, slow, arcade):
     (path / "pad").write_text(cdboot.menu_pad(*keys))
     words = [x for a in (0x1028, STAGE) for x in ("--ram-word", hex(a))]
     subprocess.run([EMU, "--save-dir", ".", "../boot.cue", "--auto-run", "--commands", "pad", "--swap-disc", "1400", "game.cue",
-                    "--frames", "3600", "--ram-csv", "log.csv", *words, "--dump", "ram", "ram",
+                    "--frames", "4000", "--ram-csv", "log.csv", *words, "--dump", "ram", "ram",
                     "--screenshot", "end.png"], cwd=path, check=True, stdout=subprocess.DEVNULL)
     ram = (path / "ram").read_bytes()
     rows = [[int(x, 0) for x in r[-2:]] for r in list(csv.reader(open(path / "log.csv")))[1:]]
