@@ -160,7 +160,11 @@ u8 bank_protected[256];
  * change drops the bank, see drop_blocks. */
 #define FAR_MAP ((u8*)LOW_JIT_FAR)
 #ifndef FAR_NOTES
+#if PCE_CD_MEMORY == 2
 #define FAR_NOTES 448
+#else	/* A fight of Asuka 120% has more than 1000. */
+#define FAR_NOTES 4096
+#endif
 #endif
 static u32 far_notes[FAR_NOTES];
 static int far_count, far_first;	/* first of the current block */
@@ -3706,6 +3710,9 @@ void jit_ahead(void)
     if(page == 7 && g_mprmap_val[7] != bank) continue;
     if(n ? jit_tables[n - 1][pc & 0x1FFF] > 0 || jit_tables[n - 1][pc & 0x1FFF] == -9
          : tables_used > JIT_TABLES - 4) continue;
+    /* Free memory is no code: $FF is a branch, and following it to the next ones filled half of the cache in Valis. */
+    const u8 *code = g_hwmap[bank] + (pc & 0x1FFF);
+    if((op_class[*code] & OP_LEN) > 1 && (pc & 0x1FFF) < 0x1FFE && code[1] == *code && code[2] == *code) continue;
     /* Those of the pages with I/O stay */
     for(int i = 2; i < 7; ++i)
       if(c.bank[i - 2] != NO_BANK && g_mprmap_val[i] != 0xFF) map_page(i, c.bank[i - 2]);
