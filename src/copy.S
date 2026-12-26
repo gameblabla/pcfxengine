@@ -16,7 +16,7 @@ _copy_up:
 	mov	r6, r9
 	sub	r7, r9
 	addi	-32, r9, r0
-	bnc	copy_bytes		/* the target is less than 32 bytes further on */
+	bnc	copy_near		/* the target is less than 32 bytes further on */
 	br	2f
 1:	ld.b	0[r7], r10
 	add	-1, r8
@@ -68,6 +68,54 @@ copy_bytes:
 	add	1, r6
 	cmp	0, r8
 	bne	8b
+9:	jmp	[lp]
+
+/* One or two bytes further on: that fills memory with them. */
+copy_near:
+	cmp	1, r9
+	ld.b	0[r7], r10
+	be	1f
+	cmp	2, r9
+	bne	copy_bytes
+	ld.b	1[r7], r11
+	br	2f
+1:	mov	r10, r11
+2:	andi	0xFF, r10, r10
+	shl	8, r11
+	andi	0xFFFF, r11, r11
+	or	r11, r10
+	mov	r10, r11
+	shl	16, r11
+	or	r11, r10
+	br	4f
+3:	st.b	r10, 0[r6]
+	add	1, r6
+	mov	r10, r11
+	shr	8, r10
+	shl	24, r11
+	or	r11, r10
+	add	-1, r8
+4:	andi	3, r6, r0
+	bne	3b
+	addi	-16, r8, r8
+	blt	6f
+5:	st.w	r10, 0[r6]
+	st.w	r10, 4[r6]
+	st.w	r10, 8[r6]
+	st.w	r10, 12[r6]
+	addi	16, r6, r6
+	addi	-16, r8, r8
+	bge	5b
+6:	addi	16, r8, r8
+	be	9f
+7:	st.b	r10, 0[r6]
+	add	1, r6
+	mov	r10, r11
+	shr	8, r10
+	shl	24, r11
+	or	r11, r10
+	add	-1, r8
+	bne	7b
 9:	jmp	[lp]
 
 /* The source is not at the same place in its words. Loads ignore the lowest bits of the address, and shifts

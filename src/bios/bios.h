@@ -41,16 +41,18 @@ int cd_end(void);
 int cd_waiting(void);
 int cd_busy(void);
 void cd_finish_command(void);
+u32 adpcm_get(u8 *to, u32 n);
+void adpcm_put(const u8 *from, u32 n);
+extern u32 cd_cycles;
+#endif
+
+/* cdrom.c, also in test builds with a HuCard */
 #if PCE_CD_MEMORY == 2
 /* Sapphire gains nothing from a look at the new bytes, and is slower if the code behind it moves. */
 u32 cd_writable(u32 to, u32 n, u8 **host);
 #define cd_writable(to, from, n, host) cd_writable(to, n, host)
 #else
 u32 cd_writable(u32 to, const u8 *from, u32 n, u8 **host);
-#endif
-u32 adpcm_get(u8 *to, u32 n);
-void adpcm_put(const u8 *from, u32 n);
-extern u32 cd_cycles;
 #endif
 
 #endif

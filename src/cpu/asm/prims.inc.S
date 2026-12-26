@@ -932,6 +932,7 @@
 	bne	1b ;\
 9:
 #define OP_TDD \
+	WHOLE_BLOCK(4) \
 1:	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	addi	-1, r6, r10 ;\
 	andi	0xFFFF, r10, r10 ;\
@@ -946,7 +947,8 @@
 	ld.w	ESTK_BLKLEN[sp], r6 ;\
 	add	-1, r6 ;\
 	st.h	r6, ESTK_BLKLEN[sp] ;\
-	bne	1b
+	bne	1b ;\
+9:
 #define OP_TIA \
 	ld.w	ESTK_BLKSRC[sp], r6 ;\
 	ld.w	ESTK_BLKDST[sp], r7 ;\

@@ -1,6 +1,7 @@
 #include "top.h"
 #include "cdmem.h"
 #include "low.h"
+#include "bios/bios.h"	/* cd_writable */
 
 #define EMURAM_SIZE 0x2000
 
@@ -128,7 +129,7 @@ void mem_reset(void)
  * Do not call the routines in memintf.S and vdc.S for this: in those, interrupts take R20 for the cycles
  * that the guest has left. */
 typedef u32 __attribute__((may_alias)) Word;
-enum { TIA, TII, TIN, TAI };	/* as in cpu/asm/prims.inc.S */
+enum { TIA, TII, TIN, TAI, TDD };	/* as in cpu/asm/prims.inc.S */
 
 static int all_mapped(u8 *const *map, u32 a, u32 n)
 {
@@ -140,6 +141,81 @@ static int all_mapped(u8 *const *map, u32 a, u32 n)
 static inline u8 *host(u8 *const *map, u32 a) { return map[a >> 13] + a % 0x2000; }
 /* Up to n bytes that are left in the bank */
 static inline u32 piece(u32 a, u32 n) { return n < 0x2000 - a % 0x2000 ? n : 0x2000 - a % 0x2000; }
+
+#if JIT && PCE_CD_MEMORY
+extern u8 bank_protected[];	/* see jit.c */
+extern void jit_store(u16, u8);
+#define PROTECTED(page) (g_mprmap[page] && bank_protected[g_mprmap_val[page]])
+#else
+#define PROTECTED(page) 0
+#endif
+
+/* Is all of it memory that store() can write? */
+static int storable(u32 to, u32 n)
+{
+  if(to + n > 0x10000) return 0;
+  for(u32 page = to >> 13; page <= (to + n - 1) >> 13; ++page) if(!g_mpr_write[page] && !PROTECTED(page)) return 0;
+  return 1;
+}
+
+/* Also to a bank with translated code. The translator only gets to know the bytes of that which change. Must
+ * not overlap. */
+static void store(u32 to, const u8 *from, u32 n)
+{
+  for(u32 k; n; to += k, from += k, n -= k) {
+    k = piece(to, n);
+    if(g_mpr_write[to >> 13]) copy_up(host(g_mpr_write, to), from, k);
+#if JIT && PCE_CD_MEMORY
+    else {
+      u8 *target;
+      if((k = cd_writable(to, from, k, &target))) copy_up(target, from, k);
+      else {
+        jit_store(to, *from);
+        k = 1;
+      }
+    }
+#endif
+  }
+}
+
+/* TII. Programs clear memory with one from an address to the next, so what it wrote may be read again. */
+static void copy_blocks(u32 from, u32 to, u32 n)
+{
+  u32 part[16];
+  u8 *bytes = (u8*)part;
+  for(u32 k; n; from += k, to += k, n -= k) {
+    const u8 *source = host(g_mprmap, from);
+    u32 ahead = host(g_mprmap, to) - source;
+    k = piece(to, piece(from, n));
+    if(!ahead) continue;
+    if(g_mpr_write[to >> 13]) copy_up(host(g_mpr_write, to), source, k);
+    else if(ahead >= k && -ahead >= k) store(to, source, k);
+    else {
+      if(k > sizeof(part)) k = sizeof(part);
+      for(u32 i = 0; i < k; ++i) bytes[i] = i < ahead ? source[i] : bytes[i - ahead];
+      store(to, bytes, k);
+    }
+  }
+}
+
+/* TAI from the data port of the VDC or VCE: words of VRAM, or colors */
+static void read_port(int colors, u32 to, u32 n)
+{
+  extern u16 vce_palcache[512];
+  u32 part[16], k;
+  u16 *words = (u16*)part, *vdc = (u16*)LOW_VDC, *color = (u16*)LOW_VCE_ADR;
+  for(; n; to += k, n -= k) {
+    k = n < sizeof(part) ? n : sizeof(part);
+    if(colors) for(u32 i = 0; i < k / 2; ++i) {
+      words[i] = vce_palcache[*color] | 0xFE00;
+      *color = (*color + 1) & 0x1FF;
+    } else {
+      for(u32 i = 0; i < k / 2; ++i) words[i] = in16(0x404);
+      vdc[3] += vdc[1] * (k / 2);	/* MARR */
+    }
+    store(to, (u8*)part, k);
+  }
+}
 
 void to_vram(const u8 *from, u32 n)
 {
@@ -186,13 +262,29 @@ int mem_block(u32 from, u32 to, u32 n, int kind)
     for(done = 0; done < n; done += k) to_vram(host(g_mprmap, from + done), k = piece(from + done, n - done));
     return 1;
   case TII:
-    if(!all_mapped(g_mprmap, from, n) || !all_mapped(g_mpr_write, to, n)) break;
-    for(done = 0; done < n; done += k) {
-      k = piece(to + done, piece(from + done, n - done));
-      copy_up(host(g_mpr_write, to + done), host(g_mprmap, from + done), k);
+    if(!all_mapped(g_mprmap, from, n) || !storable(to, n)) break;
+    copy_blocks(from, to, n);
+    return 1;
+  case TDD:
+    if(n > from + 1 || n > to + 1 || !all_mapped(g_mprmap, from + 1 - n, n) || !all_mapped(g_mpr_write, to + 1 - n, n)) return 0;
+    for(; n; n -= k) {
+      const u8 *a = host(g_mprmap, from) + 1;
+      u8 *b = host(g_mpr_write, to) + 1;
+      k = n;
+      if(k > from % 0x2000 + 1) k = from % 0x2000 + 1;
+      if(k > to % 0x2000 + 1) k = to % 0x2000 + 1;
+      from -= k;
+      to -= k;
+      for(u32 i = k; i; --i) *--b = *--a;
     }
     return 1;
   case TAI:
+    if(g_mprmap_val[from >> 13] == 0xFF && !(n & 1) && storable(to, n)) {
+      if((from & 0x1C07) == 0x404) read_port(1, to, n);
+      else if((from & 0x1C03) == 2 && LOW8(LOW_VDC + 1) == 2) read_port(0, to, n);
+      else break;
+      return 1;
+    }
     if(!all_mapped(g_mprmap, from, 2) || !all_mapped(g_mpr_write, to, n)) break;
     const u8 *a = host(g_mprmap, from), *b = host(g_mprmap, from + 1);
     /* What it writes must not be what it reads. */
