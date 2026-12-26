@@ -35,6 +35,8 @@ static u8 shift, rotate;
 static const struct { u32 from, to; } kram[] = {
   {0x80000000, 0x80040000}, {0x4000, ARCADE_SCRATCH}, {ARCADE_SCRATCH_END, ARCADE_ADPCM}};
 
+static void forget(void);
+
 void arcade_init(void)
 {
   int n = 0;
@@ -44,12 +46,14 @@ void arcade_init(void)
     for(u32 a = kram[i].from; a != kram[i].to; a += PAGE_SIZE / 2) arcade_pages[n++] = IN_KRAM | a;
   for(u32 a = 0; a < 0x10000; a += PAGE_SIZE / 2) arcade_pages[n++] = IN_7UP | a;
   /* n is PAGES now, see ARCADE_MAIN. */
+  forget();
 }
 
 void arcade_reset(void)
 {
   memset32(arcade_ports, 0, sizeof(arcade_ports));
   latch = shift = rotate = 0;
+  forget();
 }
 
 /* Interrupts must be off for these two, since the debugger uses the KING. */
@@ -84,16 +88,77 @@ static inline void write_word(u32 at, u32 v)
 #define MAIN(p) ((p) < IN_7UP)
 #define WORD_AT(p, a) ((p) + (((a) & (PAGE_SIZE - 1)) >> 1))
 
-u8 arcade_ram_read(u32 a)
+/* KRAM and 7up-B only take words, but games write and read bytes in a row. So the byte for an even address waits here for
+ * the next one, and the last word that was read stays. Everything that uses this memory has to call settle first, and all that
+ * writes to it forgets the word. */
+#define NOWHERE ~0u
+#define half_at (((u32*)LOW_AC_HALF)[0])	/* address and value of the byte, also in ext2.S */
+#define half (((u32*)LOW_AC_HALF)[1])
+#define seen_at (((u32*)LOW_AC_HALF)[2])	/* address of the word and its value */
+#define seen (((u32*)LOW_AC_HALF)[3])
+
+static u32 get_word(u32 a)
 {
-  u32 p = arcade_pages[a / PAGE_SIZE % PAGES];
-  if(MAIN(p)) return ((u8*)p)[a % PAGE_SIZE];
-  p = WORD_AT(p, a);
+  u32 p = WORD_AT(arcade_pages[a / PAGE_SIZE % PAGES], a);
   int irq = irq_disable();
   read_from(p);
   u32 w = read_word(p);
   irq_restore(irq);
-  return a & 1 ? w >> 8 : w;
+  return w;
+}
+
+static void put_word(u32 a, u32 v)
+{
+  u32 p = WORD_AT(arcade_pages[a / PAGE_SIZE % PAGES], a);
+  int irq = irq_disable();
+  write_from(p);
+  write_word(p, v);
+  irq_restore(irq);
+}
+
+static void forget(void) { half_at = seen_at = NOWHERE; }
+
+static void settle(void)
+{
+  u32 a = half_at;
+  if(a == NOWHERE) return;
+  half_at = NOWHERE;
+  put_word(a, (get_word(a) & 0xFF00) | half);
+}
+
+/* The same as the next two for addresses that are not in main RAM. ext2.S calls them, too. */
+u8 arcade_far_read(u32 a)
+{
+  a &= 0x1FFFFF;
+  if((a & ~1) != seen_at) {
+    settle();
+    seen = get_word(a);
+    seen_at = a & ~1;
+  }
+  return a & 1 ? seen >> 8 : seen;
+}
+
+void arcade_far_write(u32 a, u8 v)
+{
+  a &= 0x1FFFFF;
+  seen_at = NOWHERE;
+  if(!(a & 1)) {
+    if(half_at != a) settle();
+    half_at = a;
+    half = v;
+  } else if(half_at == a - 1) {
+    half_at = NOWHERE;
+    put_word(a, half | v << 8);
+  } else {
+    settle();
+    put_word(a, (get_word(a) & 0xFF) | v << 8);
+  }
+}
+
+u8 arcade_ram_read(u32 a)
+{
+  u32 p = arcade_pages[a / PAGE_SIZE % PAGES];
+  return MAIN(p) ? ((u8*)p)[a % PAGE_SIZE] : arcade_far_read(a);
 }
 
 void arcade_ram_write(u32 a, u8 v)
@@ -103,13 +168,7 @@ void arcade_ram_write(u32 a, u8 v)
     ((u8*)p)[a % PAGE_SIZE] = v;
     return;
   }
-  p = WORD_AT(p, a);
-  int irq = irq_disable();
-  read_from(p);
-  u32 w = read_word(p);
-  write_from(p);
-  write_word(p, a & 1 ? (w & 0xFF) | v << 8 : (w & 0xFF00) | v);
-  irq_restore(irq);
+  arcade_far_write(a, v);
 }
 
 static inline u32 address(const Port *p)
@@ -254,6 +313,7 @@ static void get(Port *p, u8 *to, u32 n)
     } else {
       k = (k > 2 * BURST ? 2 * BURST : k) & ~1;
       host = WORD_AT(host, a);
+      settle();
       int irq = irq_disable();
       read_from(host);
       for(u32 i = 0; i < k; i += 2) {
@@ -281,6 +341,8 @@ static void put(Port *p, const u8 *from, u32 n)
     } else {
       k = (k > 2 * BURST ? 2 * BURST : k) & ~1;
       host = WORD_AT(host, a);
+      settle();
+      seen_at = NOWHERE;
       int irq = irq_disable();
       write_from(host);
       for(u32 i = 0; i < k; i += 2) write_word(host, from[i] | from[i+1] << 8);

@@ -25,7 +25,7 @@
 #define JIT_TABLES 24
 #endif
 #ifndef JIT_CHUNKS
-#define JIT_CHUNKS 160
+#define JIT_CHUNKS 156
 #endif
 /* Jumps from a block to an older one, see unlink_old */
 #ifndef JIT_LINKS

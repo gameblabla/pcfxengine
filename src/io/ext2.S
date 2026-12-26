@@ -28,7 +28,7 @@ _ext2_io_w:
 #if PCE_CD_MEMORY == 2
 /* Arcade Card for translated code, r6 = address, r7 = data. The usual things are done here, the
  * rest in arcade.c. Struct Port: base, offset (+4), step (+6), control (+8) */
-	.macro	ARCADE_ADDRESS slow	/* r11 = port, r12 = control, r14 = host address */
+	.macro	ARCADE_ADDRESS slow, far	/* r11 = port, r12 = control, r14 = host address, or r10 = that on the card if far */
 	andi	0x8E, r6, r0
 	bne	\slow
 	andi	0x30, r6, r11
@@ -55,7 +55,7 @@ _ext2_io_w:
 	ld.w	LOW_AC_PAGES[r14], r14
 	mov	r14, r1
 	shr	29, r1
-	bne	\slow			/* not in main RAM */
+	bne	\far			/* not in main RAM */
 	andi	0x1FFF, r10, r10
 	add	r10, r14
 	.endm
@@ -76,14 +76,31 @@ _ext2_io_w:
 1:	ld.h	4[r11], r1
 	add	r14, r1
 	st.h	r1, 4[r11]
-2:	jr	_cpu_kick_check
+2:	ld.b	LOW_KICK[r0], r1	/* _cpu_kick_check, without the way there */
+	cmp	0, r1
+	bne	7f
+	jmp	[lp]
+7:	jr	_cpu_kick_check
 	.endm
 
 	.global	_arcade_io_r, _arcade_io_w
 _arcade_io_r:
-	ARCADE_ADDRESS 9f
+	ARCADE_ADDRESS 9f, 8f
 	ld.b	0[r14], r10
 	andi	0xFF, r10, r10
+	ARCADE_ADVANCE
+8:	/* C code outside of _kick_ranges, so an interrupt leaves a note */
+	addi	-12, sp, sp
+	st.w	lp, 0[sp]
+	st.w	r11, 4[sp]
+	st.w	r12, 8[sp]
+	mov	r10, r6
+	jal	_arcade_far_read
+	andi	0xFF, r10, r10
+	ld.w	8[sp], r12
+	ld.w	4[sp], r11
+	ld.w	0[sp], lp
+	addi	12, sp, sp
 	ARCADE_ADVANCE
 9:	andi	0xFF, r6, r6
 	ori	0x200, r6, r6
@@ -100,7 +117,7 @@ _rt_card_words:
 	ld.b	LOW_VDC+1[r0], r10
 	cmp	2, r10
 	bne	card_words_slow		/* not to VRAM */
-	ARCADE_ADDRESS card_words_slow
+	ARCADE_ADDRESS card_words_slow, card_words_slow
 	andi	1, r12, r0
 	be	card_words_slow
 	ld.h	6[r11], r1
@@ -177,10 +194,35 @@ card_words_slow:
 	jr	_cpu_kick_check
 
 _arcade_io_w:
-	ARCADE_ADDRESS 3f
+	ARCADE_ADDRESS arcade_register, 8f
 	st.b	r7, 0[r14]
 	ARCADE_ADVANCE
-3:	andi	0x80, r6, r0
+8:	andi	1, r10, r0		/* arcade_far_write: the first half of a word waits */
+	bne	4f
+	ld.w	LOW_AC_HALF[r0], r1
+	cmp	-1, r1
+	bne	4f
+	shl	11, r10
+	shr	11, r10
+	andi	0xFF, r7, r7
+	st.w	r10, LOW_AC_HALF[r0]
+	st.w	r7, LOW_AC_HALF+4[r0]
+	st.w	r1, LOW_AC_HALF+8[r0]	/* no word was read */
+	ARCADE_ADVANCE
+4:	addi	-12, sp, sp
+	st.w	lp, 0[sp]
+	st.w	r11, 4[sp]
+	st.w	r12, 8[sp]
+	mov	r10, r6
+	andi	0xFF, r7, r7
+	jal	_arcade_far_write
+	ld.w	8[sp], r12
+	ld.w	4[sp], r11
+	ld.w	0[sp], lp
+	addi	12, sp, sp
+	ARCADE_ADVANCE
+arcade_register:
+	andi	0x80, r6, r0
 	bne	9f
 	andi	15, r6, r10
 	add	-2, r10
