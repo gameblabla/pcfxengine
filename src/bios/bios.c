@@ -30,7 +30,9 @@
 #define LEFT (*(volatile s32*)LOW_BIOS_LEFT)
 #define Z(a) g_cpuram[a]		/* zero page */
 #define R(a) g_cpuram[(a) & 0x1FFF]	/* $2000-$3FFF */
-#define W(a) (R(a) | R((a) + 1) << 8)
+typedef u16 __attribute__((may_alias)) Half;
+/* One load if the address is known to be even */
+#define W(a) (__builtin_constant_p(a) && !((a) & 1) ? *(Half*)&R(a) : R(a) | R((a) + 1) << 8)
 #define A g_cpu.a
 #define X g_cpu.x
 #define Y g_cpu.y
@@ -196,8 +198,12 @@ static void pull_registers(void)
 
 static u32 least(u32 a, u32 b) { return a < b ? a : b; }
 
-static void set_word(u16 at, u32 v)
+static inline __attribute__((always_inline)) void set_word(u16 at, u32 v)
 {
+  if (__builtin_constant_p(at) && !(at & 1)) {
+    *(Half*)&R(at) = v;
+    return;
+  }
   R(at) = v;
   R(at + 1) = v >> 8;
 }
@@ -1836,10 +1842,10 @@ static void mul16(void)
   Z(DH) = p >> 24;
 }
 
-/* CX by $EC, the quotient in CX and the rest in DX. CX and the carry are twice the number. */
-static void div16(void)
+/* The quotient to CX and the rest to DX. d is at $EC as well. */
+static void divide(u32 n, u32 d)
 {
-  u32 n = (P & PFLG_C) << 15 | Z(CH) << 7 | Z(CL) >> 1, d = Z(0xEC) | Z(0xED) << 8, q, r;
+  u32 q, r;
   if (d - 1 < 0x8000) {
     q = n / d;
     r = n - q * d;
@@ -1932,27 +1938,17 @@ static void __attribute__((noinline)) math(int n)
     charge(200);
     break;
   case MA_MUL8S: {
-    LD(A, Z(AL));
-    Y = 0;
-    bit80();
-    if (A & 0x80) {
-      set_nz(A = -A);
-      set_nz(++Y);
-    }
-    LD(X, A);
-    LD(A, Z(BL));
-    bit80();
-    if (A & 0x80) {
-      set_nz(A = -A);
-      set_nz(++Y);
-    }
-    SWAP();
-    u8 signs = Y;
+    u8 a = Z(AL), b = Z(BL), odd = (a ^ b) >> 7, signs = (a >> 7) + (b >> 7);
+    A = a & 0x80 ? -a : a;
+    X = b & 0x80 ? -b : b;
+    P &= ~PFLG_V;
     mul8();
-    A = op_ror(LD(A, signs));
-    if (P & PFLG_C) {
-      A = 0;
+    if (odd)
       negate(CL, 2);
+    else {
+      A = signs >> 1 | (P & PFLG_C) << 7;
+      set_nz(A);
+      P &= ~PFLG_C;
     }
     charge(250);
     break;
@@ -1995,38 +1991,22 @@ static void __attribute__((noinline)) math(int n)
     Z(DL) = X;
     charge(250);
     break;
-  case MA_DIV16S: {
-    u8 p1 = (LD(A, Z(AH)), P);
-    Z(CH) = A;
-    set_nz(A ^= Z(BH));
-    u8 p2 = P;
-    Z(CL) = LD(A, Z(AL));
-    if (LD(A, Z(AH)) & 0x80) {
-      A = 0;
-      set_c(1);
-      A = Z(CL) = op_sbc(0, Z(AL));
-      A = Z(CH) = op_sbc(0, Z(AH));
-    }
-    Z(0xEC) = LD(A, Z(BL));
-    Z(0xED) = LD(A, Z(BH));
-    if (A & 0x80) {
-      set_c(1);
-      A = Z(0xEC) = op_sbc(0, Z(BL));
-      A = Z(0xED) = op_sbc(0, Z(BH));
-    }
-    Z(CL) = op_asl(Z(CL));
-    Z(CH) = op_rol(Z(CH));
-    div16();
-    P = p2;
-    if (P & PFLG_N) {
-      A = 0;
+  case MA_DIV16S: {	/* The flags are those of the number, or of its negated rest. */
+    u8 p = P, high = Z(AH), sign = high ^ Z(BH);
+    u32 n = Z(AL) | high << 8, d = Z(BL) | Z(BH) << 8;
+    if (high & 0x80)
+      n = -n & 0xFFFF;
+    if (d & 0x8000)
+      d = -d & 0xFFFF;
+    Z(0xEC) = d;
+    Z(0xED) = d >> 8;
+    divide(n, d);
+    if (sign & 0x80)
       negate(CL, 2);
-    }
-    P = p1;
-    if (P & PFLG_N) {
-      A = 0;
+    P = p;
+    set_nz(high);
+    if (high & 0x80)
       negate(DL, 2);
-    }
     charge(800);
     break;
   }
@@ -2038,9 +2018,7 @@ static void __attribute__((noinline)) math(int n)
     }
     Z(0xEC) = LD(A, Z(BL));
     Z(0xED) = LD(A, Z(BH));
-    Z(CL) = A = op_asl(LD(A, Z(AL)));
-    Z(CH) = A = op_rol(LD(A, Z(AH)));
-    div16();
+    divide(Z(AL) | Z(AH) << 8, Z(BL) | Z(BH) << 8);
     charge(800);
     break;
   case MA_SQRT:

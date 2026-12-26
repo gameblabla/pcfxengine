@@ -22,6 +22,7 @@
  */
 #include "top.h"
 #include "low.h"
+#include "io/vdc.h"
 #include "jit.h"
 #include "cdmem.h"
 
@@ -3984,7 +3985,6 @@ static void map_page(int page, int bank)
  * block can take past it. */
 void jit_ahead(void)
 {
-  extern u16 vdc_regbuf[];
   int end = *(volatile s16*)LOW_RP_BASE + 0x40 + (vdc_regbuf[13] & 0x1FF);
   u8 mapped[8];
   if(!mode_ok || coming_in == coming_out) return;

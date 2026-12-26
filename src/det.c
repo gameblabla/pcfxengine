@@ -4,6 +4,7 @@
  * det_log once per guest frame, and the core stops after DET_FRAMES. */
 #include "top.h"
 #include "low.h"
+#include "io/vdc.h"
 
 #if DET
 #ifndef DET_FRAMES
@@ -26,7 +27,6 @@
 #define FRAME 119665
 #define LINE 455
 
-extern u16 vdc_regbuf[32];
 u32 det_log[DET_FRAMES];
 /* Registers at each event of the frame DET_TRACE. */
 u32 det_trace[2048][4];

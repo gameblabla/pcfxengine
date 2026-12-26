@@ -264,7 +264,9 @@ Fields without progress of the guest for two `JIT_PAD` (0 and 264):
   instead of 398 (mean of 11 `JIT_PAD`), Dracula X 92 instead of 94 (4 `JIT_PAD`), and Valis and Fray as many as before. Only the Super CD build has this. `chains` in `tests/jitfuzz.py` tests it.
 - Means over fewer than about 8 `JIT_PAD` do not show differences below 5 fields for Asuka: one run varies by 15. Moving the translator in the instruction cache by steps of 128 bytes
   changed Valis and Fray by 3 fields at most.
-- A faster division for `MA_DIV16U` did not help Asuka, and moved the code behind it so that Sapphire lost 12% more fields.
+- A faster division for `MA_DIV16U` alone did not help Asuka, and moved the code behind it so that Sapphire lost 12% more fields. Together with the
+  changes to the BIOS calls below, that is no longer so.
+- The drive may take up to 1.5 million cycles to answer when it is selected. The guest runs on meanwhile (`SELECTING` in `disc.c`).
 
 ### The native CD BIOS
 
@@ -275,6 +277,28 @@ guest in `g_cpu`. The variables stay where the card has them, as games
 use them directly. Reads from the disc and copies to and from ADPCM RAM stop for each
 event and go on after it, so games still get their VBlanks. They are charged about
 a fifth of the time that the card takes, plus the time of the drive.
+
+BIOS code runs at 5 to 6 cycles per instruction, mostly because it is not in the instruction cache (1 KiB, about 26 cycles per
+line of 32 bytes). So what matters is how many lines a call touches:
+
+- `bios_trap` does interrupts itself and leaves the rest to `call`, which is many times the size of the cache. Arithmetic is on its own as well (`math`).
+- Products and quotients come from `MULU` and `DIVU`. The registers, flags and zero page that the loops of the card leave are computed.
+- `trap.S` has short ways to the VDC status and the pads, and to other ports without looking up the bank.
+- What is in low RAM (`low.h`) has a constant address in C too, which takes one instruction instead of two. That made the program 7 KB smaller.
+- `copy_up` (`copy.S`) does the copies of the BIOS, the disc, ADPCM RAM and block transfers. Each change of the 2 KiB page of the DRAM takes 3 clocks, so it loads eight words before it
+  stores them. It is ascending also if both overlap, since the guest repeats patterns that way.
+- `color_command` sends whole runs with `vce_tia`, which leaves out colors that did not change. Fray sends all 512 in every frame of a scene, which took 70% of the time.
+
+Fields without progress of the guest before and after these changes, the selection of the drive above, and smaller ones to the interpreter and to the comparison of
+code in work RAM. Two `JIT_PAD` (0 and 136), for Sapphire the mean of four:
+
+| Game | Fields | Before | Now |
+| --- | ---: | ---: | ---: |
+| Valis | 7000 | 103, 106 | 92, 98 |
+| Asuka 120% | 7000 | 377, 386 | 317, 335 |
+| Fray | 5000 | 226, 240 | 170, 189 |
+| Akumajou Dracula X | 11000 | 97, 98 | 78, 74 |
+| Sapphire (demo) | | 226 | 186 |
 
 - Kanji come from the ROM of the PC-FX. Of the 16x16 characters that both have at $8140-$98FF, 76% are the same as
   on the card, the rest and most of the 12x12 ones are drawn a little differently. Codes
@@ -313,7 +337,7 @@ sub-Q. Audio that ends with an interrupt keeps the drive busy until then.
 
 ADPCM RAM is a byte-exact 64 KiB circular buffer with independent
 cursors, a delayed CPU read latch and a saturating 17-bit length
-counter. CD-to-ADPCM DMA copies aligned words when possible and splits
+counter. CD-to-ADPCM DMA copies words (`copy_up`) and splits
 at wraparound. It never interprets the bytes as audio. CPU transfers
 are synchronous, so busy bits and IRQ timing are approximate.
 
@@ -408,6 +432,7 @@ these are the load of the next section.
 Those within one bank have been fast for long. `mem_block` in `mem.c` does the ones through several banks and fills with `TAI`, in all builds. Sapphire sets up a
 stage with transfers of 30 KB to VRAM, which took 200 cycles for each byte, half a second in all. C code must not call the
 routines in `vdc.S` and `memintf.S` for this: if an interrupt comes there, `irq_kick` takes R20 for the guest's cycles and changes it.
+`copy_up` is outside of the range that `irq_kick` looks at, so C code may use it. Assembly with a live countdown has to call `_cpu_kick_check` after it.
 
 ## Regression test
 

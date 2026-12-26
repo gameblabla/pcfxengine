@@ -15,8 +15,9 @@ int vdc_line_write(int reg, s32 left, s32 late);
 int vdc_line_rows(int line, int n, const u8 *table, int high);
 int vdc_line_run(s32 elapsed, int rcr, int want, const u8 *table, volatile u8 *index, int size, int base);
 
-extern volatile u8 vdc_flags;
-extern u16 vdc_regbuf[32];
+#include "low.h"
+#define vdc_flags (*(volatile u8*)LOW_VDC)
+#define vdc_regbuf (*(u16 (*)[32])(LOW_VDC + 4))
 #define vdc_vblank_enabled() (vdc_regbuf[5] & 8)
 
 #endif
