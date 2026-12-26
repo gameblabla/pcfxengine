@@ -66,6 +66,7 @@
 #define LOW_AC_PAGES	0x7120	/* Arcade build: 256 pointers, see io/arcade.c */
 #define LOW_OLD_LINKS	0x7520	/* JIT_LINKS pointers, up to 384, see jit.c */
 #define LOW_JIT_TWICE	0x7B20	/* CD builds: 33 words, see marked_twice in jit.c */
+#define LOW_AC_HALF	0x7BB0	/* Arcade build: 4 words, see io/arcade.c */
 
 /* What the menu set, for both programs of the disc, and after a return to the menu. The startup code clears
  * what is below. It also copies something to $7C00-$7DFF if the first halfword there is 0. */
