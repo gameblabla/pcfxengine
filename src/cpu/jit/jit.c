@@ -161,7 +161,7 @@ u8 bank_protected[256];
 #define FAR_MAP ((u8*)LOW_JIT_FAR)
 #ifndef FAR_NOTES
 #if PCE_CD_MEMORY == 2
-#define FAR_NOTES 448
+#define FAR_NOTES 1024
 #else	/* A fight of Asuka 120% has more than 1000. */
 #define FAR_NOTES 4096
 #endif
