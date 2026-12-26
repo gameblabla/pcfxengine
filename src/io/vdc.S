@@ -16,7 +16,6 @@ vdc_start:
 #define RCR_FIRST (0x40 + 259)	/* FIRST in vdcline.c */
 
 	.global	_vdc_init
-	.global	_vdc_reset
 	.global	_vdc_io_r
 	.global	_vdc_io_w
 	.global	_vdc_w_sel, _vdc_w_lo, _vdc_w_hi, _vdc_w_pair, _vdc_w_both
@@ -301,26 +300,9 @@ irq_kick:
 	addi	16, sp, sp
 	reti
 
-/* void vdc_reset(void); */
-_vdc_reset:
-	movea	LOW_VDC, r0, r10
-	st.h	r0, 0[r10]
-	mov	1, r11
-	st.h	r11, 2[r10]
-	mov	-16, r11
-1:	st.w	r0, 4[r10]
-	add	4, r10
-	add	1, r11
-	bne	1b
-	out.h	r0, VDC_BASE[r0]
-#if DET
-	jmp	[lp]
-#else
-	jr	_vdc_line_reset
-#endif
-
 /* Reading the word port only advances VRR when register 2 is
  * selected. Peek under selector 0 for low bytes, then restore it. */
+	.org	vdc_start + 0x306	/* ends where _vdc_hot starts */
 _vdc_text:
 _vdc_io_r:
 	shl	31, r6
@@ -346,6 +328,7 @@ _vdc_io_r:
 	ld.h	STEP[r0], r12
 	add	r12, r11
 	st.h	r11, REGBUF+2[r0]
+	bn	vdc_marr_far		/* bit 15: see _vdc_marr_low */
 3:	jmp	[lp]
 
 /* Status/zero */
@@ -372,6 +355,8 @@ _vdc_io_r:
 	ldsr	r12, psw
 	ld.b	FLAGS[r0], r10
 vdc_status:
+	andi	0x40, r10, r0
+	bne	vdc_busy_far
 	st.b	r0, FLAGS[r0]
 	ld.b	LOW_CPU+0x11[r0], r12
 	andi	0x7F, r10, r10		/* bit 7 is for vdc_status_late */
@@ -393,6 +378,16 @@ _vdc_io_w:
 	br	_vdc_w_hi
 1:	be	_vdc_w_sel
 	jmp	[lp]
+
+/* Rare cases, in late.S */
+vdc_marr_far:
+	jr	_vdc_marr_new
+vdc_marr_low_far:
+	jr	_vdc_marr_low
+#if !DET
+vdc_busy_far:
+	jr	_vdc_busy
+#endif
 
 /* Loops that copy to VRAM run through all of this up to _vdc_hot_end. It has to
  * stay together: jit.c keeps such loops out of the same cache lines. */
@@ -480,7 +475,7 @@ _vdc_w_lo:
 	st.b	r7, REGBUF[r10]
 	be	3f		/* MAWR */
 	cmp	2, r10
-	be	2f
+	be	vdc_marr_low_far
 	xori	36, r10, r0
 	be	2f
 #if !DET
@@ -567,7 +562,6 @@ _vdc_hot_end:
 /* _vdc_w_pair after reading both bytes of the data port, which is a word of VRAM if VWR is
  * selected. Clobbers r11 too. */
 	.global	_vdc_copy
-	.balign	4
 _vdc_copy:
 	in.h	VDC_BASE+4[r0], r7
 	ld.b	REG[r0], r11
@@ -577,6 +571,7 @@ _vdc_copy:
 	ld.h	STEP[r0], r10
 	add	r10, r11
 	st.h	r11, REGBUF+2[r0]
+	bn	vdc_copy_marr_far
 1:	jr	_vdc_w_pair
 
 #if !DET
@@ -672,6 +667,9 @@ _vdc_try_tia:
 	mov	1, r10
 9:	jmp	[lp]
 
+vdc_copy_marr_far:
+	jr	_vdc_copy_marr
+
 #if !DET
 /* A read of the status with an event due in the same instruction. If it is a raster interrupt, the read takes the
  * flag. At high speed the CPU has already decided to take the interrupt by then, and the handler finds
@@ -707,7 +705,7 @@ vdc_status_late:
 	ld.b	LOW_CPU+0x11[r0], r12
 	ori	2, r12, r12
 	st.b	r12, LOW_CPU+0x11[r0]
-	andi	0x7F, r10, r10
+	andi	0x3F, r10, r10
 	ldsr	r13, psw
 	jmp	[lp]
 #endif
@@ -715,7 +713,7 @@ _vdc_text_end:
 
 /* void vdc_init(void); */
 _vdc_init:
-	addi	-4, sp, sp
+	add	-4, sp
 	st.w	lp, 0[sp]
 
 #if !DET
@@ -736,5 +734,5 @@ _vdc_init:
 #endif
 
 	ld.w	0[sp], lp
-	addi	4, sp, sp
+	add	4, sp
 	jmp	[lp]

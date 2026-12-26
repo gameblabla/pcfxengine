@@ -37,6 +37,7 @@
 #define LOW_OLD_MASK	0x119A	/* $1402 before the write, if LOW_IRQ_STEP is 3 */
 #define LOW_LINES	0x119C	/* lines in a frame of the guest */
 #define LOW_PHASE	0x11A0	/* RASTER_PHASE of vdcline.c */
+#define LOW_MARR_NEW	0x11A4	/* MARR after a write of its low byte only, see _vdc_marr_low */
 #define LOW_IDLE_NEG	0x1200	/* 64 branches known not to be wait loops */
 /* Replay of raster effects, see io/vdcline.c */
 #define LOW_RP_NEXT	0x1280	/* entry for the next 7up raster interrupt */

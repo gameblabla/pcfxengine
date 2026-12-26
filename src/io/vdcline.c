@@ -640,7 +640,7 @@ int vdc_line_rows(int line, int n, const u8 *table, int high)
 /* The VRAM access mode 3 leaves the CPU no access while the background is read. The second one in a row then waits for
  * most of a line. Only ST1 and ST2 in the interpreter do so (_cpuop_st1_wait): hardly any game uses this mode. */
 static int waits;
-static s32 vram_free;	/* clock of the frame from which on the next access can end */
+s32 vram_free;	/* clock of the frame from which on the next access can end */
 extern void cpuop_st1_im(void), cpuop_st2_im(void), cpuop_st1_wait(void), cpuop_st2_wait(void);
 
 static int dot_clocks(void)

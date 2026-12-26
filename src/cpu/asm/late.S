@@ -177,6 +177,14 @@ _cpuop_st2_wait:
 	ld.w	0[sp], r7
 	jal	_vdc_wait
 	add	4, sp
+	/* Have the next read of the status look whether the VDC is busy. */
+	stsr	psw, r12
+	ori	0x1000, r12, r11
+	ldsr	r11, psw
+	ld.b	LOW_VDC[r0], r11
+	ori	0x40, r11, r11
+	st.b	r11, LOW_VDC[r0]
+	ldsr	r12, psw
 	cmp	0, r10
 	be	2f
 	/* The CPU decided before it waited. */
@@ -192,4 +200,106 @@ _cpuop_st2_wait:
 	st.b	r10, LOW_IRQ_STEP[r0]
 2:	jal	_cpu_kick_check
 	jr	opcode_end
+#endif
+
+#if !DET
+/* From a read of the status, interrupts off, r13 = the old PSW, r10 = the flags with bit 6: there was a write in the VRAM
+ * access mode 3. Is it still waiting? Reading does not clear that. r20 is the countdown, vram_free counts thirds of a cycle. */
+	.global	_vdc_busy
+_vdc_busy:
+	ld.w	LOW_FRAME[r0], r12
+	ld.w	LOW_CPU+28[r0], r11	/* frame_left */
+	sub	r11, r12
+	ld.w	LOW_RP_SKEW[r0], r11
+	add	r11, r12
+	ld.w	LOW_CPU+32[r0], r11	/* span */
+	add	r11, r12
+	sub	r20, r12
+	mov	r12, r11
+	shl	1, r11
+	add	r11, r12
+	movhi	hi(_vram_free), r0, r11
+	ld.w	lo(_vram_free)[r11], r11
+	cmp	r12, r11
+	mov	0, r12
+	ble	1f
+	movea	0x40, r0, r12
+1:	andi	0x3F, r10, r10
+	or	r12, r10
+	st.b	r12, LOW_VDC[r0]
+	ld.b	LOW_CPU+0x11[r0], r12
+	andi	~2, r12, r12		/* IRQ_IRQ1 */
+	st.b	r12, LOW_CPU+0x11[r0]
+	ldsr	r13, psw
+	jmp	[lp]
+#endif
+
+/* The low byte of MARR alone changes the address of the next word, but the VDC keeps the one that it has read already. The 7up only
+ * takes both bytes, and reads at once. So this waits until the guest has taken that word: bit 15 of
+ * MARR, which a PC Engine has no memory for, sends the read to _vdc_marr_new. The high byte usually
+ * follows and clears it. Block transfers from the port do not look at it. */
+	.global	_vdc_marr_low
+_vdc_marr_low:	/* from _vdc_w_lo: clobbers r1, r7, r10 */
+	ld.h	LOW_VDC+4+2[r0], r7
+	ld.h	LOW_VDC+2[r0], r1	/* step */
+	shl	17, r7
+	shr	17, r7
+	movhi	1, r0, r10
+	add	r7, r1
+	addi	-0x8000, r10, r10
+	cmp	r10, r1
+	bge	1f			/* the step would clear the bit */
+	or	r10, r7
+	st.h	r7, LOW_MARR_NEW[r0]
+1:	st.h	r7, LOW_VDC+4+2[r0]
+	jmp	[lp]
+
+/* After a read of the high byte: r11 = MARR, with the step added. Clobbers r1 and r11. */
+	.global	_vdc_marr_new
+_vdc_marr_new:
+	ld.h	LOW_VDC+2[r0], r1
+	sub	r1, r11
+	ld.h	LOW_MARR_NEW[r0], r1
+	cmp	r1, r11
+	bne	1f			/* the guest set bit 15 */
+	st.h	r0, LOW_MARR_NEW[r0]
+	shl	17, r11
+	shr	17, r11
+	mov	1, r1
+	st.b	r1, LOW_VDC+1[r0]	/* first, for the 7up handler */
+	out.h	r1, 0x400[r0]
+	out.h	r11, 0x404[r0]
+	mov	2, r1
+	st.b	r1, LOW_VDC+1[r0]
+	out.h	r1, 0x400[r0]
+	ld.h	LOW_VDC+2[r0], r1
+	add	r1, r11
+	st.h	r11, LOW_VDC+4+2[r0]
+1:	jmp	[lp]
+
+/* The same from _vdc_copy, which goes on with the write */
+	.global	_vdc_copy_marr
+_vdc_copy_marr:
+	mov	lp, r10
+	jal	_vdc_marr_new
+	mov	r10, lp
+	jr	_vdc_w_pair
+
+/* void vdc_reset(void); */
+	.global	_vdc_reset
+_vdc_reset:
+	movea	LOW_VDC, r0, r10
+	st.h	r0, 0[r10]
+	mov	1, r11
+	st.h	r11, 2[r10]
+	mov	-16, r11
+1:	st.w	r0, 4[r10]
+	add	4, r10
+	add	1, r11
+	bne	1b
+	out.h	r0, 0x400[r0]
+#if DET
+	jmp	[lp]
+#else
+	jr	_vdc_line_reset
 #endif

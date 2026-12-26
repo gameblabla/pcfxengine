@@ -20,7 +20,7 @@ FAILS = {
     "bus": set(),
     "interrupts": set(),
     "raster": set(),
-    "vdc": {12, 13, 15},	# transfers run on the time of the display
+    "vdc": set(),
 }
 STATES = "-", "pass", "FAIL", "SYNC"
 
