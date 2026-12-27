@@ -71,6 +71,12 @@ def main():
     # The parts do not depend on each other, so run them at the same time: button, frames, first test
     parts = ((2, 5000, "A01"), (4, 9000, "D01"), (16, 13000, "D30"), (32, 13000, "D37"))
     names = [i for i, _, _ in tests()]
+    # The program has room for as many results as that file has.
+    old = dict(re.findall(r"^\s+0x\w+,\s+/\* ((\w+) .*) \*/", REF.read_text(), re.M))
+    if [i for i in old.values()] != names:
+        if "--write" in sys.argv:
+            REF.write_text("static const u32 ref[] = {\n" + "".join(f"  0x00000000,	/* {i} {name} */\n" for i, name, _ in tests()) + "};\n")
+        raise SystemExit("ref.h is not for these tests. " + ("It has room for them now: build" if "--write" in sys.argv else "Run with --write, build") + " and run --write again")
     got = [0] * len(names)
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(len(parts)) as pool:
         for button, _, _ in parts:
