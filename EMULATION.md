@@ -562,6 +562,19 @@ stage with transfers of 30 KB to VRAM, which took 200 cycles for each byte, half
 routines in `vdc.S` and `memintf.S` for this: if an interrupt comes there, `irq_kick` takes R20 for the guest's cycles and changes it.
 `copy_up` is outside of the range that `irq_kick` looks at, so C code may use it. Assembly with a live countdown has to call `_cpu_kick_check` after it.
 
+## Hardware tests and the stop screen
+
+The first screens show the date and hash of the commit, with a + if the source was changed since.
+
+"Hardware tests" in the menu loads a separate program from sector 200 of the boot disc (`src/hwtest`). It tests what the emulator
+asks of 7up-A and B, TETSU, KING, the timer, the interrupts, the cache and the drive, the last also with `disc.c` and the
+commands of the games. Next to each result is that of pcfxemu, from `src/hwtest/ref.h`. After a change of the tests or of
+pcfxemu run `tests/hwtest.py --write` and build again. Without the option it compares.
+
+An exception, an NMI, or a main loop that stands still for 32 seconds shows the registers, the lines of the SCSI bus and the last
+eight commands to the drive (`src/stop.c`). III, VI and SELECT for two seconds do the same. That needs the VBlank interrupt, except
+for exceptions.
+
 ## Regression test
 
 Run `python3 tests/headless.py` with the toolchain set up as above

@@ -12,3 +12,4 @@ obj/
 .toolchain
 build-prof/
 tests/roms/
+/revision.h

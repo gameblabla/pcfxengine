@@ -4,6 +4,9 @@
 void ui_boot(int again);	/* again: back from a game */
 void ui_init(void);
 void ui_tetsu_set_mode(int bg0disp);
+void ui_text(void);
+void printch(u32 sjis, u32 kram, int tall);
+void printstr(char *str, int x, int y, int tall);
 #if DEBUGGER
 int ui_debugging(void);
 #else

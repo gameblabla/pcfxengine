@@ -4,6 +4,7 @@
 #include "adpcm.h"
 #include "disc.h"
 #include "save.h"
+#include "stop.h"
 #include <eris/cd.h>
 #include <eris/scsi.h>
 #include <pcfx/sound.h>
@@ -56,6 +57,8 @@ static u8 behind;	/* the drive of the PC-FX is later than that */
 
 /* Guest time in fast clocks, as of the last event */
 static u32 now(void) { return g_cpu.frames * DRIVE_CYCLES - g_cpu.frame_left; }
+
+u32 cd_state(void) { return phase << 24 | ordered << 20 | asked << 16 | cmd[0] << 8 | port[3]; }
 
 int cd_waiting(void) { return phase == WAIT; }
 
@@ -255,6 +258,7 @@ static void read_chunk(void)
 static int drive(u8 *cdb, int size, int count)
 {
   disc_free_bus();
+  stop_command(cdb);
   eris_scsi_command(cdb, size);
   int got = 0;
   for (int tries = 0; tries < DRIVE_TRIES; ++tries) {
@@ -264,8 +268,11 @@ static int drive(u8 *cdb, int size, int count)
       if (got < count)	/* it waits for seconds itself */
         break;
     }
-    if (p == SCSI_PHASE_STATUS)
-      return eris_scsi_status() == 0 && got == count;
+    if (p == SCSI_PHASE_STATUS) {
+      int good = eris_scsi_status() == 0 && got == count;
+      stop_result(good ? 1 : 2);
+      return good;
+    }
     if (p == SCSI_PHASE_BUS_FREE)
       break;
   }
@@ -411,8 +418,10 @@ static void note_written(u32 from, u32 n)
 
 static void king_write(u16 reg, u32 value)
 {
+  int irq = irq_disable();	/* see disc.c */
   out16(0x600, reg);
   out32(0x604, value);
+  irq_restore(irq);
 }
 
 static u16 sample_address(void) { return port[8] | (port[9] << 8); }
@@ -558,8 +567,10 @@ static int filling_head;
 static u16 king_status;
 static void read_status(void)
 {
+  int irq = irq_disable();
   out16(0x600, 0x53);
   king_status |= in16(0x604);
+  irq_restore(irq);
 }
 
 /* Multiples of 32 bytes end on a whole KING word at any rate. */
@@ -766,6 +777,7 @@ static void where_audio(int ok)
 
 void cd_poll(void)
 {
+  ++g_alive;
   if (ordered) {
     int state = disc_poll();
     if (state && ordered == LATER) {
