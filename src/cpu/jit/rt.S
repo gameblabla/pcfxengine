@@ -26,7 +26,8 @@ _jit_cache_end:
  * r11, and jumps to \none if the page has no table (r11 <= 2). */
 	.macro	JIT_LOOKUP none
 	mov	r29, r10
-	sar	11, r10		/* loads ignore the low address bits */
+	sar	13, r10
+	shl	2, r10
 	ld.w	LOW_JTAB[r10], r11
 	cmp	2, r11
 	bnh	\none
@@ -285,7 +286,8 @@ _rt_st:
 	mov	0, r9
 rt_store:
 	mov	r10, r6
-	sar	11, r6
+	sar	13, r6
+	shl	2, r6
 	mov	r10, r12
 	ld.w	LOW_JWR[r6], r11
 	add	r11, r10
@@ -298,12 +300,13 @@ rt_store:
  * host address is loaded in between. */
 	.macro	STORE_PROTECTED slow
 	ld.w	LOW_JCODE[r6], r11
-	sar	3, r10
+	sar	5, r10
+	shl	2, r10
 	add	r11, r10
 	cmp	0, r11
 	ld.w	LOW_JRD[r6], r6
 	be	\slow			/* I/O */
-	ld.w	0[r10], r11		/* ignores the lower 2 bits of the address */
+	ld.w	0[r10], r11
 	shr	r12, r11		/* by the lower 5 */
 	add	r12, r6
 	andi	1, r11, r0
@@ -325,7 +328,8 @@ rt_store:
 	.balign	4
 _rt_stx:
 	mov	r10, r6
-	sar	11, r6
+	sar	13, r6
+	shl	2, r6
 	add	6, lp
 	mov	r10, r12
 	ld.w	LOW_JWR[r6], r11
@@ -378,7 +382,8 @@ _rt_dispatch:
 #else
 	/* JIT_LOOKUP and JIT_ADDR with the stalls filled */
 	mov	r29, r10
-	sar	11, r10
+	sar	13, r10
+	shl	2, r10
 	mov	r29, r12
 	shl	1, r12
 	ld.w	LOW_JTAB[r10], r11
@@ -960,7 +965,8 @@ _rt_lz:
 	be	lz_not
 1:	add	-1, r8
 	mov	r8, r10
-	sar	11, r10
+	sar	13, r10
+	shl	2, r10
 	ld.w	LOW_JCODE[r10], r1
 	cmp	0, r1
 	be	lz_not
@@ -1005,7 +1011,8 @@ lz_token:
 	addi	-0x1FFD, r10, r0
 	bge	lz_token_end
 	mov	r14, r10
-	sar	11, r10
+	sar	13, r10
+	shl	2, r10
 	ld.w	LOW_JRD[r10], r11
 	andi	1, r11, r0
 	bne	lz_token_end
@@ -1195,9 +1202,12 @@ _rt_mask:
 	mov	r6, r10
 	mov	r7, r11
 	mov	r8, r12
-	sar	11, r10
-	sar	11, r11
-	sar	11, r12
+	sar	13, r10
+	shl	2, r10
+	sar	13, r11
+	shl	2, r11
+	sar	13, r12
+	shl	2, r12
 	ld.w	LOW_JRD[r10], r10
 	ld.w	LOW_JRD[r11], r11
 	ld.w	LOW_JWR[r12], r12
@@ -1369,7 +1379,8 @@ _rt_words:
 	addi	-0x1F00, r10, r0
 	bgt	words_not
 	mov	r6, r10
-	sar	11, r10
+	sar	13, r10
+	shl	2, r10
 	ld.w	LOW_JRD[r10], r11
 	andi	1, r11, r0
 	bne	words_not

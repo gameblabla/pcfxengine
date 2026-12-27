@@ -81,7 +81,8 @@
 	.macro	JIT_CHUNK pc
 #if JIT_SPARSE
 	mov	\pc, r10
-	shr	JIT_CHUNK_BITS - 2, r10		/* the load ignores the lowest bits */
+	shr	JIT_CHUNK_BITS, r10
+	shl	2, r10
 	add	r10, r11
 	ld.w	0[r11], r11
 #endif

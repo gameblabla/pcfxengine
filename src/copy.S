@@ -118,10 +118,10 @@ copy_near:
 	bne	7b
 9:	jmp	[lp]
 
-/* The source is not at the same place in its words. Loads ignore the lowest bits of the address, and shifts
- * take the count modulo 32. */
+/* The source is not at the same place in its words. Shifts take the count modulo 32. */
 	.balign	4
 copy_shifted:
+	sub	r9, r7			/* only load from aligned addresses, see EMULATION.md on NMIs */
 	shl	3, r9
 	mov	0, r12
 	sub	r9, r12
@@ -158,6 +158,8 @@ copy_shifted:
 	addi	-16, r8, r8
 	bge	1b
 2:	addi	16, r8, r8
+	shr	3, r9
+	add	r9, r7
 	br	copy_bytes
 
 /* The end of mem_try_tii for more than a few bytes: r6 = from, r7 = to */
