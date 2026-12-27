@@ -1278,14 +1278,14 @@ int main(void)
       drive_endless();
     else {
       ink = 1;
-      printstr("Done. Different:", 0, 224, 0);
-      printhex(differ, 4, 17, 224);
+      printstr("Done. Different:", 0, 208, 0);
+      printhex(differ, 4, 17, 208);
       /* All NMIs so far; the test after which there were no interrupts, PSW, mask and requests */
-      printstr("NMI      IRQ", 0, 232, 0);
-      printhex(LOW32(LOW_NMI), 4, 4, 232);
-      printhex(dead.test, 4, 13, 232);
-      printhex(dead.psw, 8, 18, 232);
-      printhex(dead.ports, 4, 27, 232);
+      printstr("NMI      IRQ", 0, 220, 0);
+      printhex(LOW32(LOW_NMI), 4, 4, 220);
+      printhex(dead.test, 4, 13, 220);
+      printhex(dead.psw, 8, 18, 220);
+      printhex(dead.ports, 4, 27, 220);
       g_done = chip_count + drive_count;
     }
     pressed();
