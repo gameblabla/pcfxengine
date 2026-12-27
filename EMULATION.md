@@ -225,7 +225,7 @@ that never happens on a PC Engine. Now it is held at the end of its frame (`cpu_
 
 ### Transfers, contacts and too many sprites
 
-All tests of `satb` (18), `dma` (22) and `sprites` (22) pass, with the translator from three code layouts and `satb` and `dma` also with `CPU_CORE=asm`. Before, it was 2, 8 and 14. The 7up did
+All tests of `satb` (18), `dma` (22) and `sprites` (22) pass, with the translator and with `CPU_CORE=asm`, where `sprites` takes 12000 fields. Before, it was 2, 8 and 14. The 7up did
 the transfers and looked for contacts on the time of the display, and the guest is seldom exactly there. Now `vdcline.c` does all this on guest time:
 
 - The 7up never gets DCR, SOUR, DESR or LENR, nor the bits of CR for contacts and too many sprites. `vdc_line_write` passes the writes to DCR to DVSSR on to `dma_write`.
