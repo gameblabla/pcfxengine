@@ -245,8 +245,14 @@ before does so too if it gets a `nop` in the same places, so it is a matter of t
 - Only the high byte of DVSSR asks for the table. A write to it counts for this VBlank up to its first clocks, and so does one to the table.
 - For contacts, `next_contact` compares the patterns of sprite 0 with those near it, from the table as it was at the VBlank. `next_over` counts cells. They run at the
   start of the picture, after CR changes and after the guest has read the flag, and only if the guest has turned these interrupts on. Of the five games only Valis did, for 18 frames.
-- A guest that did so in the last 255 frames (`exact`) starts its frames exactly on time: the warning of `LOW_RP_LATE` and `LATE_START` are off for it. If such a game is
-  late, its splits may be on screen a frame late. No game to check this with yet.
+- A guest that did so in the last 255 frames (`exact`) starts its frames exactly on time: the warning of `LOW_RP_LATE` and `LATE_START` are off for it, unless
+  it has had a split that scrolls for some frames (`STEADY`), as for a status bar. Valis has this interrupt on in all of its stages. Without the two its bar was 16 lines or dots off, or the
+  end of the map showed in it, for a field whenever the guest was late: 25 times in 12 fights of 1500 fields. Now there are none in 56 (four layouts). `tests/valisbar.py` checks this.
+  One such write alone does not count, since the turbo-tests set BYR in the middle of the picture when they reset the screen.
+- `load_sprites` counts the cells in each 16 lines as it reads the table. If they fit, `next_over` has nothing to look for in this frame (`calm`). A late guest's copy for the 7up comes from there too, so
+  the table is read once. The fights of Valis lose 35 fields of 18000 instead of 76.
+- Test 20 of `sprites` depends on how long the emulator takes for a frame, not only on what it does: with a loop of 100 to 1200 `nop` in `vdc_frame_end`, the code
+  before this failed in 7 of 24 cases, always with SYNC, and this code does in 4 of 22 layouts. Test 7 and 13 of `vram` can fail in the same way in a few. The reason is not known.
 
 The end of the table's transfer can set its flag a second time on a PC Engine, if the guest reads the status right then. That is left out.
 
@@ -957,6 +963,7 @@ instruction there also looks for translated code.
 | `tests/raster.py` | A split screen stays in place on both cores while the guest is busy, a picture that scrolls every line on its own is right, and interrupts do not change pad reads |
 | `tests/sprites.py` | No sprites drop out when the guest is too slow for the display |
 | `tests/blocks.py` | Block transfers through several banks, with any overlap and to VRAM, move the same bytes as a model |
+| `tests/valisbar.py CUE [DISC]` | The status bar of Valis stays in place in random fights, where the guest is late. Prints lost fields too |
 | `tests/border.py` | The border and the area behind a small picture have their own colors |
 | `tests/palette.py` | Block transfers of colors give the same palette as a model |
 | `tests/waitloop.py` | Skipping wait loops with subroutine calls leaves the same state as running them |

@@ -141,7 +141,15 @@ static void load_sprites(u16 from);
 static u8 sprite_mode;	/* of this frame */
 static int sat_asked(void);
 static u16 sat_from(void);
-static u8 exact;	/* frames for which writes next to the VBlank count exactly */
+static u8 exact;	/* frames for which the guest may want to know of its sprites */
+static u8 scrolls;	/* frames of the guest with a split that scrolls, less those without, up to 2 * STEADY */
+/* Writes next to the VBlank count exactly, and frames start exactly on time. But a guest that is late needs an early raster
+ * interrupt and a late start to keep its status bar in place. Valis asks for the interrupt for too many sprites in every
+ * frame, and does not care when it comes. The split has to be there for some frames: a program that sets up the screen
+ * may write BYR once in the middle of the picture. */
+#define STEADY 4
+#define BAR (scrolls >= STEADY)
+#define EXACT (exact && !BAR)
 static u8 sat_now;	/* the VDC copies the table in this VBlank */
 static u8 sat_shot;	/* and the 7up has got a copy already */
 
@@ -367,16 +375,28 @@ SMALL static void vram_close(u16 cr, u8 select)
   out16(VDC_PORT, select);
 }
 
+static const u16 *loaded(void);
+
 static u32 copy_sprites(u32 from)
 {
   static u8 other;
   u32 to = SPRITES + (other ^= 1) * 256;
   u8 select = SELECT;
   u16 cr = vram_open();
+  const u16 *s = loaded();
   vram_reg(0, to);
-  vram_reg(1, from);
+  if(!s) vram_reg(1, from);
   vram_data();
-  for(int i = 256 / 8; i; --i) {
+  if(s) for(int i = 256 / 8; i; --i, s += 8) {	/* reading it once is enough */
+    out16(VDC_PORT+4, s[0]);
+    out16(VDC_PORT+4, s[1]);
+    out16(VDC_PORT+4, s[2]);
+    out16(VDC_PORT+4, s[3]);
+    out16(VDC_PORT+4, s[4]);
+    out16(VDC_PORT+4, s[5]);
+    out16(VDC_PORT+4, s[6]);
+    out16(VDC_PORT+4, s[7]);
+  } else for(int i = 256 / 8; i; --i) {
     out16(VDC_PORT+4, in16(VDC_PORT+4));
     out16(VDC_PORT+4, in16(VDC_PORT+4));
     out16(VDC_PORT+4, in16(VDC_PORT+4));
@@ -420,6 +440,10 @@ void vdc_frame_end(void)
   if(!count) return;
   show_sprites();
   rec[count].rcr = END;
+  int i = 1;
+  while(i < count && still(&rec[i])) ++i;
+  if(i == count) scrolls -= scrolls != 0;
+  else if(scrolls < 2 * STEADY) ++scrolls;
   count = held = 0;
   Split *done = rec;
   u32 psw = irq_off();
@@ -538,7 +562,10 @@ int vdc_line_write(int reg, s32 left, s32 late, u32 from)
       cr_old = cr_now;
       if((CR ^ cr_now) & 8) blank_written(!over && cr_now >= 0 && g_cpu.frame_left <= elapsed - late);
       cr_now = CR;
-      if(CR & 3) LOW8(LOW_HOLD) = exact = 255;
+      if(CR & 3) {
+        exact = 255;
+        if(!BAR) LOW8(LOW_HOLD) = 255;
+      }
       LOW8(LOW_SYNC) = CR & 3;
     }
     due_raster();
@@ -1103,9 +1130,22 @@ SMALL static void sat_arm(void)
  * picture, when the patterns are ready. Only what comes next is needed, as a flag stays until the guest reads it. */
 static u16 table[256];
 static u8 table_ready;
+static u8 most_cells;	/* no row has more sprite cells than this */
 static u16 table_at;	/* where the VDC copied it from */
 static int layer_row;	/* a row that began before CR changed */
 static u16 layer_was;	/* CR then */
+
+static inline int sprite_height(const u16 *s)
+{
+  int size = (s[3] >> 12) & 3;
+  return size == 0 ? 16 : size == 1 ? 32 : 64;
+}
+
+/* The table that load_sprites read right before, if it did */
+static const u16 *loaded(void)
+{
+  return table_ready ? table : 0;
+}
 
 SMALL static void load_sprites(u16 from)
 {
@@ -1116,14 +1156,25 @@ SMALL static void load_sprites(u16 from)
   u16 cr = vram_open();
   vram_reg(1, from);
   vram_data();
-  for(int i = 0; i < 256; ++i) table[i] = in16(VDC_PORT+4);
+  static u8 cells[LINES / 16 + 1];	/* that touch each 16 lines of the picture */
+  int most = 0;
+  for(int k = 0; k <= LINES / 16; ++k) cells[k] = 0;
+  for(u16 *s = table; s < table + 256; s += 4) {
+    s[0] = in16(VDC_PORT+4);
+    s[1] = in16(VDC_PORT+4);
+    s[2] = in16(VDC_PORT+4);
+    s[3] = in16(VDC_PORT+4);
+    int first = (s[0] & 0x3FF) - 64, last = first + sprite_height(s) - 1;
+    if(last < 0 || first >= LINES) continue;
+    if(first < 0) first = 0;
+    if(last >= LINES) last = LINES - 1;
+    for(int k = first >> 4; k <= last >> 4; ++k) {
+      cells[k] += 1 + ((s[3] >> 8) & 1);
+      if(cells[k] > most) most = cells[k];
+    }
+  }
+  most_cells = most;
   vram_close(cr, select);
-}
-
-static inline int sprite_height(const u16 *s)
-{
-  int size = (s[3] >> 12) & 3;
-  return size == 0 ? 16 : size == 1 ? 32 : 64;
 }
 
 /* The opaque dots of a sprite in a line of it, from the left in bit 31 on. Only so many cells are drawn. */
@@ -1251,11 +1302,18 @@ SMALL static s32 next_over(s32 z)
   return NEVER;
 }
 
+/* Is there nothing to look for in this frame? Usually so, and looking takes long. */
+SMALL static int calm(void)
+{
+  return !(CR & 1) && table_ready && most_cells <= cell_limit();
+}
+
 /* In clock z, dots is set. This takes a while, so let the 7up handler in. */
 SMALL static void contact_look(s32 z)
 {
   s32 start = (top() - 1) * LINE;
-  contact_due = over_due = NEVER;
+  look_due = contact_due = over_due = NEVER;
+  if(calm()) return;
   if(z < 3 * start) {
     look_due = start;
     return;
@@ -1323,8 +1381,8 @@ SMALL void vdc_dma_event(s32 elapsed)
 /* Has the next VBlank something that the guest can see in its time? */
 SMALL static void hold(void)
 {
-  LOW8(LOW_HOLD) = exact || copy_waits || (DCR & 1);
-  LOW8(LOW_WARN) = !exact;
+  LOW8(LOW_HOLD) = EXACT || copy_waits || (DCR & 1);
+  LOW8(LOW_WARN) = !EXACT;
 }
 
 SMALL static void dma_reset(void)
@@ -1336,7 +1394,7 @@ SMALL static void dma_reset(void)
   LOW8(LOW_HOLD) = LOW8(LOW_SYNC) = 0;
   LOW8(LOW_WARN) = 1;
   sat_f = sat_m = copy_f = copy_m = 0;
-  copy.words = copy_waits = sat_armed = sat_shot = sat_now = addr_fixed = exact = 0;
+  copy.words = copy_waits = sat_armed = sat_shot = sat_now = addr_fixed = exact = scrolls = 0;
   sat_fixed = -1;
   dcr_was = dvssr_was = 0;
 }
@@ -1517,14 +1575,15 @@ SMALL static void dma_frame(s32 cycles, int all)
   sat_now = 0;
   if(exact) {
     --exact;
-    arm_due = FRAME - ARM;
+    if(!BAR) arm_due = FRAME - ARM;
   }
   hold();
   layer_row = -1;
   look_due = contact_due = over_due = NEVER;
   if(CR & 3) {
     exact = 255;
-    look_due = (top() - 1) * LINE;
+    set_dots();
+    if(!calm()) look_due = (top() - 1) * LINE;
   }
   for(int i = 0; i < 3; ++i) copy_reg_was[i] = vdc_regbuf[16 + i];
   due_next();
@@ -1618,7 +1677,7 @@ SMALL static int dma_write(int reg, s32 pos, s32 elapsed)
       }
       dcr_was = DCR;
     }
-    if(exact && pos > FRAME - ARM) sat_arm();
+    if(EXACT && pos > FRAME - ARM) sat_arm();
   } else {
     if(!(bytes & 1) && (vdc_regbuf[reg] ^ copy_reg_was[reg - 16]) & 0xFF) bytes |= 1;	/* both at once */
     if(!copy_change(reg, bytes, z) && reg == 18 && (bytes & 2)) {
