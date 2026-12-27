@@ -2,6 +2,9 @@
 #include "low.h"
 #include "cdmem.h"
 #include "save.h"
+#include "stop.h"
+#include "revision.h"
+#include "io/disc.h"
 
 void ui_king_setup(void)
 {
@@ -74,12 +77,15 @@ void ui_vdc_irq_handler(void)
   out16(0, 7);
   pad_asked = 1;
   if(booting) boot_pad = pad;
-  else ui_update(pad);
+  else {
+    ui_update(pad);
+    stop_watch(pad);
+  }
 }
 
 void ui_7upb_setup(void)
 {
-  irq_set_handler(LVL_7UPB, ui_vdc_irq_handler);
+  irq_set_raw_handler(LVL_7UPB, stop_vblank);	/* calls ui_vdc_irq_handler */
   irq_level_enable(LVL_7UPB);
 
   /* Clears VRAM. Then only the timing matters, for a VBlank interrupt. */
@@ -114,6 +120,17 @@ void ui_tetsu_set_pal(void)
 	tetsu_set_palette(KING_PAL_BASE+5, 0xC422);
 	tetsu_set_palette(KING_PAL_BASE+6, 0x9999);
 	tetsu_set_palette(KING_PAL_BASE+7, 0x1234);
+}
+
+/* The layer with text in the colors of the menu */
+void ui_text(void)
+{
+  ui_king_setup();
+  ui_tetsu_set_pal();
+  tetsu_set_palette(0, 0x18a7);
+  tetsu_set_palette(KING_PAL_BASE+2, 0xd0b3);
+  tetsu_set_palette(KING_PAL_BASE+3, 0x8988);
+  ui_tetsu_set_mode(1);
 }
 
 void ui_tetsu_setup(void)
@@ -177,6 +194,7 @@ void ui_init(void)
   booting = 1;	/* initialized data is not loaded again after a game */
   ink = 1;
   contrlr_pad_init(0);
+  stop_init();
   /* Setup KING */
   ui_king_setup();
   /* Setup VCE */
@@ -381,7 +399,8 @@ static const struct { char *name; u8 cd, card; } items[] = {
 #endif
 };
 /* Below the games */
-enum { SPEED = sizeof(items) / sizeof(items[0]), SAVE_TO, BOOT_DISC, ENTRIES = BOOT_DISC + (DISC_PART == 2) };
+enum { SPEED = sizeof(items) / sizeof(items[0]), SAVE_TO, BOOT_DISC, TESTS = BOOT_DISC };
+#define ENTRIES (int)(BOOT_DISC + (DISC_PART == 2 || (DISC_PART == 1 && !again)))
 /* The Arcade Card took the memory of the HuCard. */
 #define FIRST(again) (CD_OR_HUCARD && PCE_CD_MEMORY == 2 && (again))
 
@@ -408,7 +427,8 @@ static void title(void)
   printstr("P C   E N G I N E", 7, 36, 1);
   ink = 3;
   printstr("------------------------", 4, 59, 0);
-  printstr("By gameblabla", 9, 218, 0);
+  printstr("By gameblabla", 9, 216, 0);
+  printstr(REVISION, 4, 225, 0);
 }
 
 #define ROW(i) (72 + (i) * 20)
@@ -481,6 +501,29 @@ static int ask_disc(char *one, char *two)
   return wait_button(BUTTON_I | BUTTON_II) & BUTTON_I;
 }
 
+#if DISC_PART == 1
+/* Put the hardware tests in place of the second program and start them. They end with a reset. */
+static void tests(void)
+{
+  title();
+  ink = 1;
+  printstr("Loading the tests...", 5, 88, 1);
+  disc_free_bus();
+  disc_start(HWTEST_LBA, HWTEST_SECTORS);
+  if(disc_wait() > 0) {
+    disc_copy((u8*)KEPT, 0, HWTEST_SECTORS);
+    if(((volatile u32*)KEPT)[1] == HWTEST_MAGIC) {
+      irq_disable();
+      cache_clear(0, 128);
+      ((void (*)(void))KEPT)();
+    }
+  }
+  printstr("They are not on this disc.", 3, 108, 1);
+  help("I  Back");
+  wait_button(BUTTON_I);
+}
+#endif
+
 static int menu(int again)
 {
   static char *const places[] = {"Saves: nowhere", "Saves: internal", "Saves: FX-BMP"};
@@ -491,7 +534,7 @@ static int menu(int again)
     for(int i = FIRST(again); i < SPEED; ++i) entry(i, at, items[i].name);
     entry(SPEED, at, LOW8(LOW_CD_1X) ? "CD speed: 1X original" : "CD speed: 2X fast");
     entry(SAVE_TO, at, places[LOW8(LOW_SAVE_TO)]);
-    if(DISC_PART == 2) entry(BOOT_DISC, at, "Back to the boot disc");
+    if(ENTRIES > BOOT_DISC) entry(BOOT_DISC, at, DISC_PART == 2 ? "Back to the boot disc" : "Hardware tests");
     help(at == SPEED || at == SAVE_TO ? "Up/Down  Move   I  Change" : "Up/Down  Move   I  Select");
     u32 down = wait_button(at == SPEED ? UP | DOWN | LEFT | RIGHT | BUTTON_I : UP | DOWN | BUTTON_I);
     if(down & (UP | DOWN)) {
@@ -500,6 +543,14 @@ static int menu(int again)
       if(at < FIRST(again)) at = ENTRIES - 1;
     } else if(at == SPEED) LOW8(LOW_CD_1X) ^= 1;
     else if(at == SAVE_TO) ask_place(0);
+#if DISC_PART == 1
+    else if(at == TESTS) {
+      /* The next menu would go on with the program that this replaced. */
+      tests();
+      irq_disable();
+      ((void (*)(void))0xFFFFFFF0)();
+    }
+#endif
     else if(at == BOOT_DISC) {
       /* The program that is better for other games is only there. */
       if(ask_disc("Insert the boot disc.", "The console restarts.")) {
@@ -517,11 +568,7 @@ void ui_boot(int again)
 {
 #if CD_GAMES
   if(DISC_PART != 2 || again) {
-    ui_tetsu_set_pal();
-    tetsu_set_palette(0, 0x18a7);
-    tetsu_set_palette(KING_PAL_BASE+2, 0xd0b3);
-    tetsu_set_palette(KING_PAL_BASE+3, 0x8988);
-    ui_tetsu_set_mode(1);
+    ui_text();
     int item = menu(again);
     while(boot_pad & 1) {}
 #if CD_OR_HUCARD

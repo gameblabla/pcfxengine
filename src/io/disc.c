@@ -9,6 +9,7 @@
 #include "top.h"
 #include "cdmem.h"
 #include "disc.h"
+#include "stop.h"
 #include <eris/cd.h>
 #include <eris/scsi.h>
 
@@ -162,6 +163,7 @@ static void no_answer(void)
   king(1, 0);
   disc_free_bus();
   attempt += 3;		/* each of them may have taken TOO_LONG */
+  stop_result(3);
   since = g_fields;
   state = PAUSED;
 }
@@ -169,6 +171,7 @@ static void no_answer(void)
 static void done(void)
 {
   was_reset = 0;
+  stop_result(1);
   state = OVER;
 }
 
@@ -186,6 +189,7 @@ static void selecting(void)
 static void command(void)
 {
   since = g_fields;
+  stop_command(cdb);
   state = SELECTING;
   if (select_drive())
     selecting();
@@ -227,10 +231,13 @@ void disc_query(const u8 *c, u8 *to, u32 n)
   command();
 }
 
+u32 disc_state(void) { return state << 24 | attempt << 16 | reads << 8 | was_reset; }
+
 int disc_busy(void) { return state != OVER && state != FAILED; }
 
 static void again(void)
 {
+  stop_result(3);
   disc_free_bus();
   since = g_fields;
   state = PAUSED;
@@ -249,6 +256,7 @@ static void take_reply(void)
       ;
     if (!(l & BSY)) {
       state = reply_status == 0 && reply_got == reply_size ? OVER : FAILED;
+      stop_result(state == OVER ? 1 : 2);
       return;
     }
     if (!(l & REQ)) {

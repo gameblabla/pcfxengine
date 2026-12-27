@@ -51,6 +51,11 @@ extern int g_cd_mode;
 #define ARCADE_ADPCM 0x20000
 #endif
 
+/* The hardware tests (src/hwtest) are on the boot disc behind the program, which the BIOS does not load. See "cd" in the Makefile. */
+#define HWTEST_LBA 200
+#define HWTEST_SECTORS 32
+#define HWTEST_MAGIC 0x31545748
+
 #if DISC_PART == 1 && !defined(__ASSEMBLER__)
 extern u8 g_card;	/* what the menu said */
 enum { CARD_ASK, CARD_NONE, CARD_USE };	/* CARD_ASK: use it if the game looks for it */

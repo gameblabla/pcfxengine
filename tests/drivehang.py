@@ -64,10 +64,11 @@ def play(tmp, phase, media, fields):
     name = f"{phase or 'no hang'}, {media}, next audio after {fields} fields"
     path = tmp / name.replace(" ", "_").replace(",", "")
     path.mkdir()
-    (path / "pad").write_text(cdboot.menu_pad())
+    # From a CD-R the menu may come later than menu_pad expects.
+    (path / "pad").write_text(cdboot.menu_pad() + "1560 0x01\n1580 NONE\n")
     env = dict(os.environ, PCFXEMU_CD_MEDIA=media, PCFXEMU_CD_TRACE="1", PCFX_CD_SUBQ_HANG=phase)
     out = subprocess.run([EMU, "--save-dir", ".", str(tmp / "boot.cue"), "--auto-run", "--commands", "pad", "--swap-disc", "1400",
-                          str(tmp / f"{fields}/game.cue"), "--frames", "2900", "--dump", "ram", "ram"], cwd=path, env=env,
+                          str(tmp / f"{fields}/game.cue"), "--frames", "3100", "--dump", "ram", "ram"], cwd=path, env=env,
                          check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True).stderr
     ram = (path / "ram").read_bytes()[0x3000:0x3040]
     _, hang, after = out.partition("injected hang")

@@ -54,7 +54,7 @@ CFLAGS        += $(DEFS)
 ASFLAGS       += $(DEFS)
 
 CD_OBJECTS     =
-OBJECTS        = src/main.o src/emu.o src/save.o src/det.o \
+OBJECTS        = src/main.o src/emu.o src/save.o src/det.o src/stop.o src/stopc.o \
 		src/mem.o src/memintf.o \
 		src/rom/hes.o src/rom/rom.o src/rom/tmprom.o \
 		src/cpu/cpu.o src/cpu/idle.o \
@@ -96,7 +96,7 @@ ELF_TARGET     = $(O)fxeng.elf
 BIN_TARGET     = $(O)fxeng.bin
 ADD_FILES      = 
 CDOUT          = fxeng_cd
-CFLAGS        += -Isrc/
+CFLAGS        += -Isrc/ -I$(or $(O),./)
 ASFLAGS       += -Isrc/
 
 TARGETS       += $(ELF_TARGET) $(BIN_TARGET)
@@ -173,8 +173,19 @@ $(O)src/cpu/jit/jit.o $(O)src/cpu/jit/loops.o: src/cpu/jit/jit.h
 $(O)src/rom/tmprom.o: .FORCE
 $(O)src/mem.o $(O)src/io/arcade.o: src/cdmem.h .FORCE
 $(O)src/save.o: src/save.h src/low.h
+$(O)src/ui/ui.o $(O)src/stopc.o: $(O)revision.h src/stop.h src/low.h
+$(O)src/stop.o: src/low.h
+$(O)src/stopc.o: src/stop.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $< -c -o $@
+# Shown by the menu: when the source is from, and a + if it was changed since
+REVISION := $(shell git log -1 --date=format:%Y-%m-%d --format='Rev %cd %h' -- . 2>/dev/null && { git diff --quiet HEAD -- src Makefile || echo +; })
+$(O)revision.h: .FORCE
+	@mkdir -p $(@D)
+	@echo '#define REVISION "$(or $(subst $() +,+,$(REVISION)),Rev unknown)"' > $@.new
+	@cmp -s $@.new $@ && rm $@.new || mv $@.new $@
 # Nothing here has to be fast, and the Arcade build needs the room.
-$(O)src/save.o $(O)src/ui/ui.o $(O)src/main.o $(O)src/io/disc.o $(O)src/bios/bios.o: CFLAGS += -Os
+$(O)src/save.o $(O)src/stopc.o $(O)src/ui/ui.o $(O)src/main.o $(O)src/io/disc.o $(O)src/bios/bios.o: CFLAGS += -Os
 $(O)src/mem.o: CFLAGS += -O2
 $(O)src/io/disc.o: src/io/disc.h src/cdmem.h
 $(O)src/io/cdrom.o: src/io/disc.h src/io/adpcm.h src/bios/bios.h
@@ -217,6 +228,33 @@ cd: $(TARGETS)
 	make all -C .
 	bincat out.bin lbas.h $(BIN_TARGET) $(ADD_FILES)
 	pcfx-cdlink cdlink.txt $(CDOUT)
+ifeq ($(CD_MEMORY),both)
+	$(MAKE) obj/hwtest.bin
+	@test $$(wc -c < out.bin) -le $$((198 * 2048)) || { echo "The program reaches the hardware tests on the disc"; exit 1; }
+	@test $$(wc -c < obj/hwtest.bin) -le $$((32 * 2048)) || { echo "The hardware tests are too large"; exit 1; }
+	dd if=obj/hwtest.bin of=$(CDOUT).bin bs=2048 seek=200 conv=notrunc status=none
+endif
+
+# The hardware tests, see src/hwtest/hwtest.c. They use the code for the drive that the games run on.
+HW_OBJECTS = $(addprefix obj/hw/,hwtest.o drive.o stop.o stopc.o disc.o)
+HW_CFLAGS  = $(filter-out -DDISC_PART=% -DPCE_CD_MEMORY=%,$(CFLAGS)) -DDISC_PART=0 -DPCE_CD_MEMORY=1 -DHWTEST=1 -Os
+obj/hw/hwtest.o: src/hwtest/hwtest.c
+obj/hw/drive.o: src/hwtest/drive.c
+obj/hw/disc.o: src/io/disc.c
+obj/hw/stopc.o: src/stop.c
+$(filter-out obj/hw/stop.o,$(HW_OBJECTS)): $(O)revision.h .FORCE
+	@mkdir -p $(@D)
+	$(CC) $(HW_CFLAGS) $(filter src/%.c,$^) -c -o $@
+obj/hw/stop.o: src/stop.S src/low.h
+	@mkdir -p $(@D)
+	$(AS) $(ASFLAGS) $< -c -o $@
+obj/hwtest.elf: $(HW_OBJECTS) $(GAMEFX_BUILD)/libgamefx.a
+	$(LD) $(LDFLAGS) $(HW_OBJECTS) $(LIBS) -o $@
+obj/hwtest.bin: obj/hwtest.elf src/hwtest/boot.S
+	$(OBJCOPY) -O binary $< obj/hw/program.bin
+	$(AS) $(ASFLAGS) -DPROGRAM='"obj/hw/program.bin"' src/hwtest/boot.S -c -o obj/hw/boot.o
+	$(LD) -T src/disc.ld obj/hw/boot.o -o obj/hw/boot.elf
+	$(OBJCOPY) -O binary obj/hw/boot.elf $@
 
 lbas.h:
 	bincat - lbas.h $(BIN_TARGET) $(ADD_FILES)
