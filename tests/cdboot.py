@@ -102,8 +102,13 @@ def check():
             windows = []
             for i in range(start, len(pcm)-hz//10, hz//10):
                 part = pcm[i:i+hz//10]
-                if max(part) - min(part) > 500:
-                    windows.append(sum(a < 0 <= b for a, b in zip(part, part[1:])))
+                # The output filter can decay by more than 500 after the tone
+                # stops, entirely below zero. Keep gaps inside the tone so
+                # a lost refill still fails the pitch check.
+                crossings = sum(a < 0 <= b for a, b in zip(part, part[1:]))
+                windows.append(crossings if max(part) - min(part) > 500 else 0)
+            while windows and not windows[-1]:
+                windows.pop()
             assert 15 <= len(windows) <= 17, windows
             assert all(15 <= n <= 18 for n in windows[1:-1]), windows
         print("CD boot and Super System Card RAM passed")
