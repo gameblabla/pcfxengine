@@ -332,6 +332,11 @@ read, seek or play audio wait in traps that go on after each event, so interrupt
   the guest takes these.
 - The place in the audio, which `cd_poll` asks for (sub-Q) to tell the guest of the end, comes the same way (`disc_query`): each poll
   takes the bytes that are there. Waiting for it took a tenth of a field each time.
+- The drive may stop in the middle of an answer. Dracula X stayed black on a console after the title, most likely because of that:
+  the game ordered its next audio, and we waited without end for our own query at the end of the title music. Now a query has
+  three seconds, a guest that orders audio meanwhile sees a busy drive (`LATER` in `cdrom.c`), and `disc_free_bus` waits for half a
+  second at most before it resets the bus. Commands after a reset are tried up to 12 times, as the drive reports the reset first and
+  then is not ready for a while. `tests/drivehang.py` does this with `PCFX_CD_SUBQ_HANG` of pcfxemu.
 - The table of contents, a sub-Q that the guest asks for and other commands with a reply still hold up the guest, for 10 to 20 fields.
 - `-DCD_BLOCKING=1`, the default with `DET=1`, waits as before.
 
@@ -876,6 +881,7 @@ instruction there also looks for translated code.
 | `tests/cdcopy.py` | The BIOS calls that copy move the right data between the disc, RAM, VRAM and ADPCM RAM |
 | `tests/bios.py` | About 200 calls leave the same registers, variables, VRAM, colors and ADPCM RAM with the native BIOS as the System Card did, of which `tests/bios.json.gz` is a recording. What the card's loops leave behind by chance is listed there and skipped |
 | `tests/onedisc.py` | The disc with two programs starts the right one, also if a game looks for the Arcade Card late, with sound and interrupts running |
+| `tests/drivehang.py` | Audio plays on after the drive stopped for good in the middle of an answer, in each phase of the bus. Needs a pcfxemu with `PCFX_CD_SUBQ_HANG` |
 | `tests/saves.py` | Saves get to the chosen place and back after the power was off, also with a full memory or no card. MODE switches lead back to the menu from both programs |
 | `tests/arcade.py` | Random use of the ports, registers and shifter of the Arcade Card gives the same as a model, with addresses around the borders between its kinds of memory, and so does Sapphire's multiplication |
 | `tests/speed.py` | Speed, and that no card froze |

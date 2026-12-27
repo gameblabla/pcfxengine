@@ -4,7 +4,8 @@
  * This does the same steps as cd.c of libgamefx, which work on a console: one READ(10), one DMA transfer
  * to KRAM without a count, and a mark in each sector of KRAM that has to be gone at the end, since the
  * status of the drive does not tell of data that got lost. Only the waits are gone: disc_poll looks where
- * the drive is, and goes on from there. Interrupt handlers leave the KING alone, so they can stay on. */
+ * the drive is, and goes on from there. Interrupt handlers leave the KING alone, so they can stay on, only not between
+ * the choice of a register and its access: on a console that spoiled reads (cd_timer_guard_begin in cd.c). */
 #include "top.h"
 #include "cdmem.h"
 #include "disc.h"
@@ -22,7 +23,14 @@ static int reply_status;
 
 #define ATTEMPTS 3
 #define PAUSE 20	/* fields between them */
-#define TOO_LONG 600	/* fields for one of them */
+#define TOO_LONG (reads == REPLIES ? 180 : 600)	/* fields for one of them */
+/* After a reset of the bus the drive first tells of it, and then is not ready for a second or more. */
+static u8 was_reset;
+#define RESET_ATTEMPTS 12
+static u32 attempts(void)
+{
+  return reads == REPLIES ? 1 : was_reset ? RESET_ATTEMPTS : reads ? ATTEMPTS : 1;
+}
 
 /* Lines of the SCSI bus */
 enum { SEL = 2, IO = 4, CD = 8, MSG = 0x10, REQ = 0x20, BSY = 0x40, PHASE = MSG | CD | IO };
@@ -38,8 +46,27 @@ static int wait_for(u32 mask, u32 want)
 
 static void king(u16 reg, u16 v)
 {
+  int irq = irq_disable();
   out16(0x600, reg);
   out16(0x604, v);
+  irq_restore(irq);
+}
+
+static u8 bus_byte(void)
+{
+  int irq = irq_disable();
+  out16(0x600, 0);
+  u8 v = in16(0x604);
+  irq_restore(irq);
+  return v;
+}
+
+static int acknowledge(void)
+{
+  king(1, 0x10);
+  int ok = wait_for(REQ, 0);
+  king(1, 0);
+  return ok;
 }
 
 static void settle(void)
@@ -96,14 +123,35 @@ static int send(void)
   return ok;
 }
 
+/* Take what the drive still has to say. eris_cd_bus_settle does that too, but waits seconds for each byte and starts
+ * over 131072 times: with a drive that stops in the middle of a reply it never came back, nor to the reset below.
+ * This gives up after about half a second without a byte in all. */
+static int drained(void)
+{
+  u32 bytes = 0x20000;
+  for (u32 n = 0x80000; n; --n) {
+    u32 l = lines();
+    if (!(l & (BSY | SEL)))
+      return 1;
+    if ((l & (BSY | REQ)) != (BSY | REQ))
+      continue;
+    if (!(l & IO) || !bytes--)	/* it wants something from us */
+      return 0;
+    bus_byte();
+    if (!acknowledge())
+      return 0;
+  }
+  return 0;
+}
+
 void disc_free_bus(void)
 {
-  eris_cd_bus_settle();
-  if (eris_scsi_get_phase() == SCSI_PHASE_BUS_FREE)
+  if (drained())
     return;
   /* A drive that is still at work takes no other command, and one sent anyway
    * leaves the bus hanging for good. */
   eris_scsi_reset();
+  was_reset = 1;
   for (int tries = 0; tries < 200000; ++tries)
     if (eris_scsi_get_phase() == SCSI_PHASE_BUS_FREE)
       break;
@@ -113,7 +161,15 @@ static void no_answer(void)
 {
   king(1, 0);
   disc_free_bus();
+  attempt += 3;		/* each of them may have taken TOO_LONG */
+  since = g_fields;
   state = PAUSED;
+}
+
+static void done(void)
+{
+  was_reset = 0;
+  state = OVER;
 }
 
 static void selecting(void)
@@ -153,7 +209,7 @@ void disc_command(const u8 *c)
 {
   for (int i = 0; i < 10; ++i)
     cdb[i] = c[i];
-  attempt = ATTEMPTS - 1;
+  attempt = 0;
   reads = 0;
   command();
 }
@@ -162,7 +218,7 @@ void disc_query(const u8 *c, u8 *to, u32 n)
 {
   for (int i = 0; i < 10; ++i)
     cdb[i] = c[i];
-  attempt = ATTEMPTS - 1;
+  attempt = 0;
   reads = REPLIES;
   reply_to = to;
   reply_size = n;
@@ -200,8 +256,7 @@ static void take_reply(void)
         break;
       return;
     }
-    out16(0x600, 0);
-    u8 v = in16(0x604);
+    u8 v = bus_byte();
     if ((l & PHASE) == IO) {
       if (reply_got < reply_size)
         reply_to[reply_got++] = v;
@@ -209,10 +264,7 @@ static void take_reply(void)
       reply_status = v;
     else if ((l & PHASE) != PHASE)
       break;
-    king(1, 0x10);	/* ACK */
-    int ok = wait_for(REQ, 0);
-    king(1, 0);
-    if (!ok)
+    if (!acknowledge())
       break;
   }
   disc_free_bus();
@@ -235,7 +287,7 @@ int disc_poll(void)
     if ((l & (BSY | REQ)) == (BSY | REQ)) {
       if (!reads) {
         if (eris_scsi_status() == 0)
-          state = OVER;
+          done();
         else
           again();
         break;
@@ -272,12 +324,12 @@ int disc_poll(void)
       good &= king_kram_read() != mark;
     }
     if (good)
-      state = OVER;
+      done();
     else
       again();
     break;
   case PAUSED:
-    if (attempt == ATTEMPTS - 1)
+    if (attempt + 1 >= attempts())
       state = FAILED;
     else if (g_fields - since > PAUSE) {
       ++attempt;

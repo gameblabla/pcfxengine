@@ -3,7 +3,7 @@
 
 /* Read n sectors, up to DISC_SECTORS, while the guest runs. The last read has to be over. */
 void disc_start(u32 lba, u32 n);
-/* The same for a command of 10 bytes without data. It is tried only once. */
+/* The same for a command of 10 bytes without data. It is tried only once, unless the bus had to be reset. */
 void disc_command(const u8 *cdb);
 /* A command of 10 bytes with a short reply, up to n bytes to "to". Tried only once, too. */
 void disc_query(const u8 *cdb, u8 *to, u32 n);

@@ -25,6 +25,7 @@ static u32 disc_lba, disc_count;
  * that is busy. need is how much of it the guest asked for, taken how much was copied. No sectors: nothing. */
 static struct { u32 lba, count, need, taken; } job;
 static u8 ordered;	/* a command for audio is under way */
+#define LATER 2		/* as soon as the drive has told where the audio is */
 static u8 asked, place[10];	/* where the audio is, see cd_poll. The answer is under way. */
 /* For tests that depend on the time of the guest: wait for the drive, as all reads once did. */
 #ifndef CD_BLOCKING
@@ -59,9 +60,14 @@ static u32 now(void) { return g_cpu.frames * DRIVE_CYCLES - g_cpu.frame_left; }
 int cd_waiting(void) { return phase == WAIT; }
 
 static void ordered_done(int error);
+static void order(void);
 /* Wait for that */
 void cd_finish_command(void)
 {
+  if (ordered == LATER) {
+    disc_wait();
+    order();
+  }
   if (ordered)
     ordered_done(disc_wait() < 0);
 }
@@ -163,7 +169,8 @@ static int fetch_sector(void)
     ordered = 0;
   }
   if (asked) {
-    disc_wait();
+    if (!(CD_BLOCKING ? disc_wait() : disc_poll()))
+      return 0;
     asked = 0;
   }
   while (lba - disc_lba >= disc_count) {
@@ -252,8 +259,11 @@ static int drive(u8 *cdb, int size, int count)
   int got = 0;
   for (int tries = 0; tries < DRIVE_TRIES; ++tries) {
     scsi_phase p = eris_scsi_get_phase();
-    if (p == SCSI_PHASE_DATA_IN && got < count)
+    if (p == SCSI_PHASE_DATA_IN && got < count) {
       got += eris_scsi_data_in(data + got, count - got);
+      if (got < count)	/* it waits for seconds itself */
+        break;
+    }
     if (p == SCSI_PHASE_STATUS)
       return eris_scsi_status() == 0 && got == count;
     if (p == SCSI_PHASE_BUS_FREE)
@@ -271,12 +281,22 @@ static u32 msf(const u8 *p)
   return n;
 }
 
+static void order(void)
+{
+  disc_command(cmd);
+  ordered = 1;
+}
+
 static void execute(void)
 {
   int n = 0;
+  /* The guest does not know that we asked the drive something, and if that takes long it must not stand still. */
+  int later = !CD_BLOCKING && asked && disc_busy() && cmd[0] >= 0xd8 && cmd[0] <= 0xda;
   sectors = 0;
   /* A read also stops audio, and the disc may have been changed. */
-  if (cmd[0] != 3 && cmd[0] != 8) {
+  if (later)
+    asked = disc_count = 0;	/* there is no job, or we would not have asked */
+  else if (cmd[0] != 3 && cmd[0] != 8) {
     stop_reading();
 #if CD_BLOCKING
     cd_cycles += DRIVE_CYCLES;
@@ -338,8 +358,10 @@ static void execute(void)
   }
   if (cmd[0] >= 0xd8 && cmd[0] <= 0xda) {
     /* A seek to a track can take a second. The guest runs on and sees a busy drive. */
-    disc_command(cmd);
-    ordered = 1;
+    if (later)
+      ordered = LATER;
+    else
+      order();
     phase = WAIT;
     if (CD_BLOCKING)
       cd_finish_command();
@@ -746,7 +768,12 @@ void cd_poll(void)
 {
   if (ordered) {
     int state = disc_poll();
-    if (state)
+    if (state && ordered == LATER) {
+      if (phase == WAIT)
+        order();
+      else
+        ordered = 0;	/* the guest reset the drive */
+    } else if (state)
       ordered_done(state < 0);
   } else if (phase == WAIT) {
     read_chunk();
