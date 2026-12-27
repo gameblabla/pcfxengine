@@ -44,7 +44,7 @@ extern u16 jit_cache[]; /* in rt.S */
 #if JIT_SPARSE
 #define CHUNK (1 << JIT_CHUNK_BITS)
 #define PARTS (0x2000 / CHUNK)	/* of a table */
-static s16 chunks[JIT_CHUNKS][CHUNK];
+static s16 chunks[JIT_CHUNKS][CHUNK] __attribute__((aligned(4)));
 s16 jit_no_chunk[CHUNK] __attribute__((aligned(4)));	/* always 0, where there is no code */
 #define chunk_of ((u8*)LOW_JIT_CHUNKS)	/* number of its table, + 1, or 0 */
 u32 jit_sparse[JIT_TABLES][PARTS];	/* where the entries of each chunk of the guest would start if they began at address 0 */
@@ -54,7 +54,7 @@ u32 jit_sparse[JIT_TABLES][PARTS];	/* where the entries of each chunk of the gue
 static inline s16 *entry_at(u32 tab, u16 pc) { return (s16*)(((u32*)tab)[pc >> JIT_CHUNK_BITS] + pc * 2); }
 #define NO_CHUNK(e) ((u32)(e) - (u32)jit_no_chunk < sizeof(jit_no_chunk))
 #else
-s16 jit_tables[JIT_TABLES][0x2000];
+s16 jit_tables[JIT_TABLES][0x2000] __attribute__((aligned(4)));
 #define TABLE_BASE(t, page) ((u32)jit_tables[t] - (page) * 0x4000)
 static inline s16 *entry_at(u32 tab, u16 pc) { return (s16*)(tab + pc * 2); }
 #define NO_CHUNK(e) 0
@@ -112,7 +112,7 @@ static u32 budget_frame;
 u8 code_map[RAM_BANKS][0x400] __attribute__((aligned(4)));	/* rt.S loads words */
 #if WORK_CHAIN
 /* The same for work RAM: compared by a block, and stored to by one that is chained, see chain */
-static u8 work_map[0x400], work_stores[0x400];
+static u8 work_map[0x400] __attribute__((aligned(4))), work_stores[0x400] __attribute__((aligned(4)));
 #endif
 /* Bytes that the guest changed once and more often after they had been
  * translated. The latter are operands of self-modifying code: blocks read
@@ -328,7 +328,7 @@ static struct Close {
   u16 pc, asked;	/* the access that waits, the one before it */
   u8 bank;
   u16 runs;
-} closes[128 + 4];
+} closes[128 + 4] __attribute__((aligned(4)));
 #endif
 
 /* Calls that write to a VDC register that was not known when they were translated, and the cycles charged for what comes
@@ -1338,7 +1338,8 @@ static int tight;	/* the block is a loop, which probably stays in the instructio
 static void load_inline(void)
 {
   mov(10, 11);
-  r2(SARI, 11, 11);
+  r2(SARI, 13, 11);
+  r2(SHLI, 2, 11);
   r3(LDW, LOW_JRD, 11, 11);
   r2(ADD, 11, 10);
   r2(CMPI, 1, 11);

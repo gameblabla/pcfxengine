@@ -59,8 +59,8 @@ _mem_r8_raw:
 #if PCE_CD_MEMORY == 2
 	mov	r6, r1
 #endif
-	shr	11, r6
-	/* r6 is automatically aligned by the CPU */
+	shr	13, r6
+	shl	2, r6
 	/* r6 is the segment offset, r10 is the address */
 	andi	0x1FFF, r10, r10
 	ld.w	LOW_MPRMAP[r6], r6
@@ -82,8 +82,8 @@ _mem_r8_raw:
 _mem_r8_hw:
 _mem_r8_hw_raw:
 	andi	0x1FFF, r6, r10
-	shr	11, r6
-	/* r6 is automatically aligned by the CPU */
+	shr	13, r6
+	shl	2, r6
 	/* r6 is the segment offset, r10 is the address */
 	movhi	hi(_g_hwmap), r6, r6
 	ld.w	lo(_g_hwmap)[r6], r6
@@ -126,7 +126,7 @@ _mem_r8_io:
 	andi	0x3FF, r10, r6
 	shr	8, r10
 	VIDEO_CYCLE
-	/* r10 is automatically aligned by the CPU */
+	andi	0x1C, r10, r10		/* aligned: see EMULATION.md on NMIs */
 	/* r6 is the address, r10 is the I/O device */
 	movhi	hi(_g_iormap), r10, r10
 	ld.w	lo(_g_iormap)[r10], r10
@@ -153,8 +153,10 @@ _mem_try_tii:
 	add	r8, r13
 	addi	-0x2000, r13, r0
 	bgt	9f
-	shr	11, r6
-	shr	11, r7
+	shr	13, r6
+	shl	2, r6
+	shr	13, r7
+	shl	2, r7
 	movhi	hi(_g_mprmap), r6, r6
 	ld.w	lo(_g_mprmap)[r6], r6
 	movhi	hi(_g_mpr_write), r7, r7
@@ -183,8 +185,8 @@ _mem_w8:
 	andi	0xFFFF, r6, r6
 #endif
 	mov	r6, r11
-	shr	11, r6
-	/* r6 is automatically aligned by the CPU */
+	shr	13, r6
+	shl	2, r6
 	/* r6 is the segment offset, r10 is the address */
 	andi	0x1FFF, r11, r10
 	ld.w	LOW_MPRWRITE[r6], r6
@@ -203,7 +205,8 @@ _mem_w8:
 /* I/O, or RAM with translated code in it */
 _mem_w8_null:
 	mov	r11, r6
-	shr	11, r6
+	shr	13, r6
+	shl	2, r6
 	movhi	hi(_g_mprmap), r6, r6
 	ld.w	lo(_g_mprmap)[r6], r6
 	cmp	0, r6
@@ -247,8 +250,8 @@ _mem_w8_null:
 /* void mem_w8_hw(u32 adr, u8 dat); */
 _mem_w8_hw:
 	andi	0x1FFF, r6, r10
-	shr	11, r6
-	/* r6 is automatically aligned by the CPU */
+	shr	13, r6
+	shl	2, r6
 	/* r6 is the segment offset, r10 is the address */
 	movhi	hi(_g_hw_write), r6, r6
 	ld.w	lo(_g_hw_write)[r6], r6
@@ -265,7 +268,7 @@ _mem_w8_io:
 	andi	0x3FF, r10, r6
 	shr	8, r10
 	VIDEO_CYCLE
-	/* r10 is automatically aligned by the CPU */
+	andi	0x1C, r10, r10		/* aligned: see EMULATION.md on NMIs */
 	/* r6 is the address, r10 is the I/O device */
 	movhi	hi(_g_iowmap), r10, r10
 	ld.w	lo(_g_iowmap)[r10], r10

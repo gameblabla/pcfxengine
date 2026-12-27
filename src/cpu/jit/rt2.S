@@ -240,7 +240,8 @@ _rt_work_sty:
 	add	ERG_Y, r10
 _rt_work_st:
 	mov	r10, r6
-	sar	11, r6
+	sar	13, r6
+	shl	2, r6
 	ld.w	LOW_JWR[r6], r11
 	mov	r10, r12
 	add	r11, r10
@@ -307,7 +308,8 @@ _rt_diff:
 	shr	13, r9
 	bne	2f
 	mov	r10, r9
-	sar	11, r9
+	sar	13, r9
+	shl	2, r9
 	ld.w	LOW_JRD[r9], r9
 	add	r9, r10
 	add	r9, r15
@@ -336,10 +338,14 @@ _rt_diff:
 	mov	r15, r11
 	mov	r6, r16
 	mov	r8, r17
-	sar	11, r9
-	sar	11, r11
-	sar	11, r16
-	sar	11, r17
+	sar	13, r9
+	shl	2, r9
+	sar	13, r11
+	shl	2, r11
+	sar	13, r16
+	shl	2, r16
+	sar	13, r17
+	shl	2, r17
 	ld.w	LOW_JRD[r9], r9
 	ld.w	LOW_JRD[r11], r11
 	ld.w	LOW_JRD[r16], r16

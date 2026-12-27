@@ -226,7 +226,10 @@ that never happens on a PC Engine. Now it is held at the end of its frame (`cpu_
 ### Transfers, contacts and too many sprites
 
 All tests of `satb` (18), `dma` (22) and `sprites` (22) pass, with the translator and with `CPU_CORE=asm`, where `sprites` takes 12000 fields. Before, it was 2, 8 and 14. The 7up did
-the transfers and looked for contacts on the time of the display, and the guest is seldom exactly there. Now `vdcline.c` does all this on guest time:
+the transfers and looked for contacts on the time of the display, and the guest is seldom exactly there. Now `vdcline.c` does all this on guest time.
+Test 20 of `dma` (writes that get lost in access mode 3) fails with the translator in about one of four code layouts since the page lookups are aligned. The code
+before does so too if it gets a `nop` in the same places, so it is a matter of time, and the reason is not known. No game tried copies in VRAM.
+
 
 - The 7up never gets DCR, SOUR, DESR or LENR, nor the bits of CR for contacts and too many sprites. `vdc_line_write` passes the writes to DCR to DVSSR on to `dma_write`.
 - The end of a transfer shares the deadline of the raster interrupt (`raster_left`), so waiting for it costs `cpu_event` nothing. `LOW_DUE` says that it is one of
@@ -606,13 +609,18 @@ On 2026-12-27 Fray stopped on a console with an NMI (ECR `FFD0FEC0`) right after
 The BIOS has no way back from an NMI, so the picture stood still. Now `stop_nmi` counts it and goes on: the load is complete, and
 FEPC is the next instruction. With that Fray works on the console.
 
-The cause are loads from addresses that are not multiples of their size. The CPU ignores the lower bits, and we use that for all
+The cause are loads from addresses that are not multiples of their size. The CPU ignores the lower bits, and we used that for all
 lookups of a page (`sar 11`, then a load from `LOW_JRD`, `LOW_JWR` or `LOW_JTAB`) and in `STORE_PROTECTED`, about 500 times per frame in
 Fray. N01 to N04 made 2 million such loads each in tight loops and had an NMI in one of 10 to 13. The same loads from aligned
 addresses (N05) had none, and neither did any other chip test. In games it must be far less, as they ran for minutes until the first
 one stopped them. N06 to N12 try to find what makes the difference: single loads 1, 2, 3 and 0 bytes off, the sequence of
-`STORE_PROTECTED`, a load after a store, and two in a row. If the count on the stop screen (III, VI and SELECT) is high after a game,
-aligning the lookups (`sar 13`, `shl 2`: one more clock each) would be faster than the handler.
+`STORE_PROTECTED`, a load after a store, and two in a row.
+
+How many there are in a game is not known. We assume many, so now all loads and stores are aligned (`sar 13`, `shl 2`: one more clock each).
+Five CD games lose as many fields as before in pcfxemu, which has no NMIs by default, within the differences between layouts. The handler stays, for loads that
+nobody found. `PCFXEMU_MISALIGN=2` ends pcfxemu at the first misaligned access, and `PCFXEMU_MISALIGN=1` lists them all. Run the tests with the former after
+changes of the assembly code (`tests/opcodes.py` needs an old tree that is aligned too). It also found that the tables that `fill32` clears were not always aligned: that
+missed their last halfword and cleared the one before them.
 
 To try the handler, `PCFXEMU_MISALIGN=3` makes pcfxemu raise an NMI at each of these loads, and `PCFXEMU_MISALIGN=n` from 16 on at one in n.
 

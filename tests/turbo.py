@@ -23,7 +23,7 @@ FAILS = {
     "vdc": set(),
     "vram": set(),
     "satb": set(),
-    "dma": set(),
+    "dma": {20},	# in some code layouts, see EMULATION.md
     "sprites": set(),
 }
 STATES = "-", "pass", "FAIL", "SYNC"

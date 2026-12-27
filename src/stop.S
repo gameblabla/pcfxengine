@@ -8,9 +8,8 @@
 	.balign	4
 	.global	_stop_exception, _stop_vblank, _stop_nmi
 
-	/* A console raises an NMI now and then, seen twice right after a load from an address that is not a multiple of its size
-	 * (Fray stopped in _rt_stx). We make such loads all the time, as the CPU ignores the lower bits. The load is complete by
-	 * then, so count it and go on. An exception in a handler comes here too, with another code. */
+	/* A console raises an NMI now and then after a load from an address that is not a multiple of its size (Fray stopped in
+	 * _rt_stx). There should be no such loads any more. The load is complete by then, so count it and go on. An exception in a handler comes here too, with another code. */
 _stop_nmi:
 	st.w	r1, LOW_NMI+8[r0]
 	stsr	ecr, r1

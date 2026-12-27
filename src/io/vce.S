@@ -338,17 +338,18 @@ _vce_tia:
 	br	7f
 	/* The same for a source that is not on a word boundary. */
 	.balign	4
-10:	shl	3, r9
+10:	sub	r9, r6			/* only load from aligned addresses, see EMULATION.md on NMIs */
+	shl	3, r9
 	mov	r9, r12
 	not	r12, r12
 	add	1, r12		/* shifts take it modulo 32 */
 11:	addi	-16, r8, r0
-	blt	6f
+	blt	12f
 	addi	-0x3F0, r11, r0
-	bgt	6f
+	bgt	12f
 	mov	r13, r19
 	add	r11, r19
-	ld.w	0[r6], r16	/* the word r6 points into */
+	ld.w	0[r6], r16
 	mov	0, r15
 	.irp	n, 0, 4, 8, 12
 	ld.w	\n+4[r6], r18
@@ -365,13 +366,15 @@ _vce_tia:
 	cmp	0, r15
 	mov	1, r1
 	mov	2, r15
-	bne	6f
+	bne	12f
 	addi	16, r11, r11
 	andi	0x3FF, r11, r11
 	addi	16, r6, r6
 	addi	-16, r8, r8
 	bne	11b
 	br	7f
+12:	shr	3, r9
+	add	r9, r6
 6:	mov	8, r9			/* one by one for a while */
 1:	ld.b	0[r6], r10
 	ld.b	1[r6], r12

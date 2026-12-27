@@ -430,7 +430,8 @@ _rt_ldy:
 	add	r24, r10
 _rt_ld:
 	mov	r10, r11
-	sar	11, r11
+	sar	13, r11
+	shl	2, r11
 	ld.w	LOW_JRD[r11], r11
 	add	r11, r10
 	cmp	1, r11
@@ -616,7 +617,8 @@ vdc_w_line_end:
 _vdc_try_tia:
 	mov	r0, r10
 	andi	0x1FFF, r7, r14
-	shr	11, r7
+	shr	13, r7
+	shl	2, r7
 	movhi	hi(_g_mprmap), r7, r7
 	ld.w	lo(_g_mprmap)[r7], r7
 	cmp	0, r7
@@ -639,7 +641,8 @@ _vdc_try_tia:
 	add	r8, r13
 	addi	-8192, r13, r13
 	bgt	9f
-	shr	11, r6
+	shr	13, r6
+	shl	2, r6
 	movhi	hi(_g_mprmap), r6, r6
 	ld.w	lo(_g_mprmap)[r6], r6
 	cmp	0, r6

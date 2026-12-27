@@ -312,7 +312,8 @@ opcode_end_skip_T:
  * one that computes their address (4 after a load). So there is something else in between, mostly loads and moves,
  * which leave the flags alone. */
 #if JIT
-	shr	11, r6			/* loads ignore the low address bits */
+	shr	13, r6
+	shl	2, r6
 	andi	0x1FFF, ERG_PC, r8
 /* Is there translated code? */
 	shl	1, r12
@@ -355,7 +356,8 @@ dispatch_handler:
 
 cpu_fetch:
 	mov	ERG_PC, r6
-	shr	11, r6
+	shr	13, r6
+	shl	2, r6
 	andi	0x1FFF, ERG_PC, r8
 	ld.w	LOW_MPRMAP[r6], r6
 fetch_page:
