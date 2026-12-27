@@ -9,12 +9,12 @@ static const u32 ref[] = {
   0x56000078,	/* A44 written */
   0x12340000,	/* A45 read */
   0x00000000,	/* A46 read */
-  0x00000449,	/* A06 wr off */
-  0x000004D2,	/* A07 wr display */
-  0x00000449,	/* A08 wr VBlank */
-  0x000006A7,	/* A09 rd off */
-  0x000006A7,	/* A10 rd display */
-  0x000006A7,	/* A11 rd VBlank */
+  0x0000044A,	/* A06 wr off */
+  0x0000048E,	/* A07 wr display */
+  0x0000044A,	/* A08 wr VBlank */
+  0x0000066C,	/* A09 rd off */
+  0x000006FA,	/* A10 rd display */
+  0x0000066C,	/* A11 rd VBlank */
   0x00150015,	/* A12 RCR 40 */
   0x00160016,	/* A13 RCR 41 */
   0x00750075,	/* A14 RCR A0 */
@@ -34,18 +34,18 @@ static const u32 ref[] = {
   0x00000000,	/* A28 RCR 1 bef. */
   0x00000000,	/* A29 RCR same */
   0x45284EAE,	/* A30 DMA + + */
-  0x00000893,	/* A31 its ticks */
+  0x00000894,	/* A31 its ticks */
   0x44E9965E,	/* A32 DMA - + */
   0x2D69F20B,	/* A33 DMA + - */
   0xF393CBF9,	/* A34 DMA - - */
   0x2FB86BD5,	/* A35 DMA displ. */
-  0x00004C0F,	/* A36 its ticks */
+  0x00004C12,	/* A36 its ticks */
   0x000800F0,	/* A37 SATB auto */
-  0x000800F0,	/* A38 SATB once */
+  0x000800F1,	/* A38 SATB once */
   0x0048FFFF,	/* A39 collision */
   0x0048FFFF,	/* A40 16 sprites */
   0x00480047,	/* A41 17 sprites */
-  0x0002EBE6,	/* A42 8 fields */
+  0x0002EBED,	/* A42 8 fields */
   0x00000000,	/* B01 VRAM */
   0x913957C7,	/* B02 steps */
   0x22476F8C,	/* B03 in turn */
@@ -56,19 +56,19 @@ static const u32 ref[] = {
   0x01060106,	/* B18 VBlank 0 */
   0x00150015,	/* B19 VBlank 1 */
   0x45284EAE,	/* B30 DMA + + */
-  0x00000896,	/* B31 its ticks */
+  0x00000890,	/* B31 its ticks */
   0x000800F0,	/* B37 SATB auto */
   0x0048FFFF,	/* B39 collision */
-  0x00480047,	/* B41 17 sprites */
+  0x00480048,	/* B41 17 sprites */
   0x00000000,	/* E01 palette */
   0x01060000,	/* E02 lines */
   0x01060000,	/* E03 last,first */
-  0x0000238C,	/* E04 100 lines */
+  0x0000238F,	/* E04 100 lines */
   0x00CB00CA,	/* E05 display */
   0x00000000,	/* E06 fields */
   0x00000DBF,	/* T01 period 204 */
-  0x00003816,	/* T02 period 50 */
-  0x000000C8,	/* T03 counter */
+  0x00003818,	/* T02 period 50 */
+  0x000000C9,	/* T03 counter */
   0x00000061,	/* T04 control */
   0x00440400,	/* I01 masked */
   0x000A007A,	/* I02 raster */
@@ -91,15 +91,15 @@ static const u32 ref[] = {
   0xFFFF0000,	/* C28 130, 4 */
   0x007F0080,	/* C29 0, 4095 */
   0x00000A73,	/* C03 nop */
-  0x00000B84,	/* C04 load */
-  0x00000BB0,	/* C05 store */
+  0x00000C90,	/* C04 load */
+  0x00000CBA,	/* C05 store */
   0x000017FE,	/* C06 div */
-  0x000014DF,	/* C07 mul */
-  0x00000DB4,	/* C08 in 400 */
-  0x00000DB4,	/* C09 in 300 */
-  0x00000DB4,	/* C10 in 602 */
-  0x00000752,	/* C11 out 500 */
-  0x0000065E,	/* C12 no cache */
+  0x000015E9,	/* C07 mul */
+  0x00000ED7,	/* C08 in 400 */
+  0x00000ED8,	/* C09 in 300 */
+  0x00000ED8,	/* C10 in 602 */
+  0x0000085C,	/* C11 out 500 */
+  0x000006E9,	/* C12 no cache */
   0x00000000,	/* N01 NMI ld.w */
   0x00000000,	/* N02 NMI ld.h */
   0x00000000,	/* N03 2 pages */
@@ -114,25 +114,25 @@ static const u32 ref[] = {
   0x00000000,	/* N12 one, by 0 */
   0x00000000,	/* K01 KRAM */
   0x00000000,	/* K02 with timer */
-  0x00000898,	/* K03 write */
-  0x0000115A,	/* K04 read */
+  0x0000091A,	/* K03 write */
+  0x000013AE,	/* K04 read */
   0x00000003,	/* K05 ADPCM */
-  0x0002D6D4,	/* K06 to half */
-  0x0005AED6,	/* K07 to end */
+  0x0002D7C1,	/* K06 to half */
+  0x0005AFC9,	/* K07 to end */
   0x00000103,	/* D01 tracks */
   0x00020E03,	/* D02 data,music */
   0x00000000,	/* D03 ready x64 */
   0x0000105A,	/* D04 us to BSY */
   0x0000001F,	/* D05 to COMMAND */
-  0x000002FA,	/* D06 6 bytes */
+  0x000002ED,	/* D06 6 bytes */
   0x00002B2F,	/* D07 to STATUS */
-  0x0000003F,	/* D08 to MESSAGE */
-  0x000000B4,	/* D09 to free */
-  0x00000921,	/* D51 mean BSY */
-  0x0000001A,	/* D52 COMMAND */
-  0x000002DE,	/* D53 6 bytes */
-  0x00002B2D,	/* D54 STATUS */
-  0x0000003E,	/* D55 MESSAGE */
+  0x00000061,	/* D08 to MESSAGE */
+  0x000000A4,	/* D09 to free */
+  0x00000922,	/* D51 mean BSY */
+  0x00000019,	/* D52 COMMAND */
+  0x000002E8,	/* D53 6 bytes */
+  0x00002B2C,	/* D54 STATUS */
+  0x00000040,	/* D55 MESSAGE */
   0x00000099,	/* D56 free */
   0x00000000,	/* D10 SEL held */
   0x00000000,	/* D11 slow bytes */

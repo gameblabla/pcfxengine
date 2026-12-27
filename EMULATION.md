@@ -674,13 +674,21 @@ Results of the console, 2026-12-27 (revision 0c56bbb, 24 differences from pcfxem
   9461d73 hid that with a clear that does not exist. The rule for the queue (its 4 words, or up to a jump) is derived from the game, not measured directly.
 - C01, C02, C14 to C17: 2 failures, both for the code that goes from entry 127 on into 0 and 1, which are not cleared. pcfxemu had none,
   as a miss there replaced words behind it that were already valid. The console keeps them.
-- pcfxemu now gives the console's result for all of C01, C02 and C14 to C29. Its timing did not change.
+- pcfxemu now gives the console's result for all of C01, C02 and C14 to C29.
+
+pcfxemu had the wrong time for these, fixed later the same day:
+
+- C04, C05, C07 to C11, K03, K04: a taken branch takes 1 clock more if a load, store, port access or `mul` ran since the last taken one, no matter how many or how
+  long ago. `nop` and `div` alone do not do that. This first seemed wrong, as rows of FE_game's console tests then failed, but these had been fitted with
+  other clocks in place of this one: a slower timer read, a slower first read of the KING bus and a longer fetch period of KING. Without those they fit better than before.
+- C12: with the cache off every taken branch takes 1 more, and not another one for the above.
+- K04 also needs 1 clock more for a read of KRAM while the microprogram runs. Without it a read is 1 faster than before. Why is not known.
+- A07, A10: during the display a word written to the VDC takes 17 clocks instead of 18, and a read 2 more than without the picture.
+- T03: the counter of the timer reads 0 for a moment before it starts again. For how long is not known, pcfxemu uses 3 clocks.
 
 Still different, and not in pcfxemu:
 
-- C04, C05, C07 to C11 and K03: 1 clock per round of the loop. Not the alignment: it was the same loops on discs with other addresses. 1 clock more
-  for a taken branch after a load, store, port access or `mul` fits all of these, but then more rows of FE_game's console tests fail (page 7: 11 instead of 2, fe_lab: 7
-  instead of 3), so that is not the rule. C12 (no cache) is also 1 more, and K04 takes 4 more per word.
+- E05: 1 line, which depends on where the loop of the test stops.
 - N01 to N11: NMIs after misaligned loads. N06 to N08 have one in exactly every second round (124999 of 250000), N09 one per round of three loads, N10 and N11 one in two rounds,
   N01 to N04 one in 8 to 9 loads. N05 and N12 (aligned) have none. That looks like a shortest time between two NMIs, but does not explain why games ran for minutes
   until the first one.
