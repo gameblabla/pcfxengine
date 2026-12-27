@@ -575,6 +575,30 @@ An exception, an NMI, or a main loop that stands still for 32 seconds shows the 
 eight commands to the drive (`src/stop.c`). III, VI and SELECT for two seconds do the same. That needs the VBlank interrupt, except
 for exceptions.
 
+The top right of that screen counts the NMIs so far, and the third number of `FE` is where the last one came.
+
+### NMIs on a console
+
+On 2026-12-27 Fray stopped on a console with an NMI (ECR `FFD0FEC0`) right after `ld.w 0[r10]` in `_rt_stx`, with an odd address in R10.
+We make such loads all the time, as the CPU ignores the lower bits of an address, so nearly all of them do no harm. A zstd decoder
+stopped in the same way on 2026-12-07, but a test with 8 tries of each kind of access raised none. What else it takes is
+not known. The BIOS has no way back from an NMI, so the picture stood still. Now `stop_nmi` counts it and goes on: the load is
+complete, and FEPC is the next instruction. To try that, `PCFXEMU_MISALIGN=3` makes pcfxemu raise one at each of these loads, and
+`PCFXEMU_MISALIGN=n` from 16 on at one in n.
+
+### Results of the console, 2026-12-27 (revision a3123d8)
+
+- C01, C02: changed code still ran as the old code in 130 of 429 cases if only its 3 entries of the instruction cache were cleared, and in 3
+  if 128 were, from its first one on. Not explained: an earlier test had such clears work, also past entry 127. The translator now clears
+  all of it, from entry 0 on.
+- A03: the VDC adds the step to MARR when VRR is read, with the step that CR has then. pcfxemu did so at the write to MARR; fixed.
+- A04: single bytes to and from the VDC differ. pcfxengine does not use them. A43 to A46 now show the words.
+- After the chip tests there were no more interrupts (all "its fields" were 0, and the picture P2 stood still). It was not so when the drive
+  tests ran alone. The last line of the results now tells after which test that is, with PSW, the mask and the requests.
+- The drive takes up to 5.5 ms to BSY, 1.3 ms from there to COMMAND, 7.3 ms from STATUS to MESSAGE and 1.4 ms to let go of the bus.
+  D51 to D56 now give the mean as well, before pcfxemu follows that.
+- KRAM is 8% slower to write and 14% to read than in pcfxemu, ports about 8%.
+
 ## Regression test
 
 Run `python3 tests/headless.py` with the toolchain set up as above

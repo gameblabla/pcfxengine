@@ -327,9 +327,12 @@ static u32 v_mixed(int chip)
   return sum;
 }
 
+static u32 byte_words[4];
 static u32 v_bytes(int chip)
 {
   u32 sum = 0;
+  if (chip > 1)
+    return byte_words[chip - 2];
   take(chip);
   put_at(chip, 0x2000);
   for (int i = 0; i < 8; ++i)
@@ -341,11 +344,19 @@ static u32 v_bytes(int chip)
   out8(PORT(chip) + 4, 0x78);
   out8(PORT(chip) + 5, 0x9A);
   get_at(chip, 0x2000);
+  u16 w[8];
   for (int i = 0; i < 8; ++i)
-    sum = mix(sum, get(chip));
+    sum = mix(sum, w[i] = get(chip));
+  byte_words[0] = w[0] << 16 | w[1];
+  byte_words[1] = w[2] << 16 | w[3];
   get_at(chip, 0x2000);
-  for (int i = 0; i < 4; ++i)
-    sum = mix(sum, in8(PORT(chip) + 4) << 8 | in8(PORT(chip) + 5));
+  for (int i = 0; i < 4; ++i) {
+    u32 low = in8(PORT(chip) + 4), high = in8(PORT(chip) + 5);
+    w[i] = low << 8 | high;
+    sum = mix(sum, w[i]);
+  }
+  byte_words[2] = w[0] << 16 | w[1];
+  byte_words[3] = w[2] << 16 | w[3];
   return sum;
 }
 
@@ -774,9 +785,13 @@ static u32 i_raster(int arg)
 /* ---- CPU ---- */
 static u16 code[1024] __attribute__((aligned(1024)));
 /* Code that changes, with the parts of the cache cleared that hold it, as the translator does */
+static u32 bad_at, bad_version;	/* how many for each place in a line, and with each change, 8 bits each */
 static KEEP u32 c_changed(int entries)
 {
   u32 bad = 0;
+  if (entries < 0)
+    return entries == -1 ? bad_at : bad_version;
+  bad_at = bad_version = 0;
   int irq = irq_disable();
   for (int at = 0; at < 1000; at += 7) {
     u16 *p = code + at;
@@ -788,12 +803,70 @@ static KEEP u32 c_changed(int entries)
       __asm__ volatile ("ldsr %0, chcw" : : "r"(from << 20 | entries << 8 | 3));
       register u32 r10 __asm__("r10") = 0;
       __asm__ volatile ("jal .+4\n\tadd 4, lp\n\tjmp [%1]" : "+r"(r10) : "r"(p) : "r31", "r30", "memory");
-      bad += r10 != v * 8;
+      if (r10 != v * 8) {
+        ++bad;
+        bad_at += 1 << (at & 3) * 8;
+        bad_version += 1 << v * 8;
+      }
     }
   }
   __asm__ volatile ("ldsr %0, chcw" : : "r"(128 << 8 | 3));
   irq_restore(irq);
   return bad;
+}
+
+/* Which of 8 lines have new code after 1, 2, 3 and 4 entries from there on are cleared, a bit each: 0F070301 if it does as told */
+static KEEP u32 c_entries(int entry)
+{
+  u32 result = 0;
+  int irq = irq_disable();
+  for (int count = 1; count <= 4; ++count)
+    for (int v = 1; v <= 2; ++v) {
+      u32 new = 0;
+      for (int i = 0; i < 8; ++i) {
+        u16 *p = code + entry * 4 + i * 4;
+        p[0] = 0x4140 + v;	/* mov v, r10 */
+        p[1] = 0x181F;	/* jmp [lp] */
+        p[2] = p[3] = 0;
+      }
+      if (v == 1) __asm__ volatile ("ldsr %0, chcw" : : "r"(0x8003));
+      else __asm__ volatile ("ldsr %0, chcw" : : "r"(entry << 20 | count << 8 | 3));
+      /* From the last to the first, as a miss also reads the words behind it */
+      for (int i = 7; i >= 0; --i) {
+        register u32 r10 __asm__("r10") = 0;
+        __asm__ volatile ("jal .+4\n\tadd 4, lp\n\tjmp [%1]" : "+r"(r10) : "r"(code + entry * 4 + i * 4) : "r31", "r30", "memory");
+        new |= (r10 == v) << i;
+      }
+      if (v == 2) result |= new << (count - 1) * 8;
+    }
+  __asm__ volatile ("ldsr %0, chcw" : : "r"(0x8003));
+  irq_restore(irq);
+  return result;
+}
+
+/* NMIs in 2 million loads, most of them from addresses that are not multiples of the size. arg: 1 halfwords, 2 with stores to
+ * another page of the DRAM between them, 4 with the timer, 8 aligned */
+static u32 far_words[2048];
+static KEEP u32 n_loads(int arg)
+{
+  u32 from = LOW32(LOW_NMI), a = (u32)&far_words[16] + (arg & 8 ? 0 : 1), b = (u32)&far_words[1040];
+  noise(arg & 4);
+  for (int i = 0; i < 250; ++i) {
+    ++g_alive;
+    for (int n = 0; n < 1000; ++n)
+      if (arg & 1)
+        __asm__ volatile ("ld.h 0[%0], r10\n\tld.h 4[%0], r11\n\tld.h 8[%0], r10\n\tld.h 12[%0], r11\n\t"
+                          "ld.h 16[%0], r10\n\tld.h 20[%0], r11\n\tld.h 24[%0], r10\n\tld.h 28[%0], r11" : : "r"(a) : "r10", "r11");
+      else if (arg & 2)
+        __asm__ volatile ("ld.w 0[%0], r10\n\tst.b r10, 0[%1]\n\tld.w 4[%0], r11\n\tst.b r11, 1[%1]\n\tld.w 8[%0], r10\n\t"
+                          "ld.b 2[%1], r11\n\tld.w 12[%0], r11\n\tst.b r11, 3[%1]\n\tld.w 16[%0], r10\n\tld.w 20[%0], r11\n\t"
+                          "ld.w 24[%0], r10\n\tld.w 28[%0], r11" : : "r"(a), "r"(b) : "r10", "r11", "memory");
+      else
+        __asm__ volatile ("ld.w 0[%0], r10\n\tld.w 4[%0], r11\n\tld.w 8[%0], r10\n\tld.w 12[%0], r11\n\t"
+                          "ld.w 16[%0], r10\n\tld.w 20[%0], r11\n\tld.w 24[%0], r10\n\tld.w 28[%0], r11" : : "r"(a) : "r10", "r11");
+  }
+  noise(0);
+  return LOW32(LOW_NMI) - from;
 }
 
 static volatile u32 word[4];
@@ -902,6 +975,10 @@ const struct test chip_tests[] = {
   {"A03", "in turn", v_mixed, 0, 0},
   {"A04", "bytes", v_bytes, 0, 0},
   {"A05", "$8000", v_beyond, 0, 0},
+  {"A43", "written", v_bytes, 2, 0},
+  {"A44", "written", v_bytes, 3, 0},
+  {"A45", "read", v_bytes, 4, 0},
+  {"A46", "read", v_bytes, 5, 0},
   {"A06", "wr off", v_speed, 0, 5},
   {"A07", "wr display", v_speed, 4, 5},
   {"A08", "wr VBlank", v_speed, 12, 5},
@@ -966,7 +1043,13 @@ const struct test chip_tests[] = {
   {"I01", "masked", i_pending, 0, 0},
   {"I02", "raster", i_raster, 0, 0},
   {"C01", "changed, 3", c_changed, 3, 0},
+  {"C14", "place", c_changed, -1, 0},
+  {"C15", "version", c_changed, -2, 0},
   {"C02", "changed,128", c_changed, 128, 0},
+  {"C16", "place", c_changed, -1, 0},
+  {"C17", "version", c_changed, -2, 0},
+  {"C18", "clear 16", c_entries, 16, 0},
+  {"C19", "clear 125", c_entries, 125, 0},
   {"C03", "nop", c_speed, 0, 6},
   {"C04", "load", c_speed, 1, 6},
   {"C05", "store", c_speed, 2, 6},
@@ -977,6 +1060,11 @@ const struct test chip_tests[] = {
   {"C10", "in 602", c_speed, 7, 6},
   {"C11", "out 500", c_speed, 8, 6},
   {"C12", "no cache", c_speed, 9, 6},
+  {"N01", "NMI ld.w", n_loads, 0, 0},
+  {"N02", "NMI ld.h", n_loads, 1, 0},
+  {"N03", "2 pages", n_loads, 2, 0},
+  {"N04", "with timer", n_loads, 6, 0},
+  {"N05", "aligned", n_loads, 14, 0},
   {"K01", "KRAM", k_pattern, 0, 0},
   {"K02", "with timer", k_pattern, 1, 0},
   {"K03", "write", k_speed, 0, 5},
@@ -1074,6 +1162,23 @@ static void show(const struct test *t, int row, u32 v, u32 expected)
   printhex(expected, 8, 24, 26 + row * 9);
 }
 
+/* On a console the VBlank interrupt was gone after the chip tests. Find out after which one, and how. */
+static volatile struct { u32 test, psw, ports; } dead;
+static void look_for_interrupts(void)
+{
+  u32 f = g_fields;
+  field();
+  if (g_fields != f)
+    return;
+  if (!dead.test) {
+    __asm__ volatile ("stsr psw, %0" : "=r"(dead.psw));
+    dead.test = g_test;
+    dead.ports = (in16(0xE40) & 0xFF) << 8 | (in16(0xE00) & 0xFF);
+  }
+  irq_set_level(8);
+  irq_enable();
+}
+
 static void run(const struct test *t, int first, int count, int base, char *title)
 {
   for (int i = first; i < count; ++i) {
@@ -1093,6 +1198,7 @@ static void run(const struct test *t, int first, int count, int base, char *titl
     int at = i + (t == drive_tests ? chip_count : 0);
     setup_a();
     setup_b();
+    look_for_interrupts();
     g_results[at] = v;
     show(&t[i], row, v, ref[at]);
     ++g_alive;
@@ -1174,6 +1280,12 @@ int main(void)
       ink = 1;
       printstr("Done. Different:", 0, 224, 0);
       printhex(differ, 4, 17, 224);
+      /* All NMIs so far; the test after which there were no interrupts, PSW, mask and requests */
+      printstr("NMI      IRQ", 0, 232, 0);
+      printhex(LOW32(LOW_NMI), 4, 4, 232);
+      printhex(dead.test, 4, 13, 232);
+      printhex(dead.psw, 8, 18, 232);
+      printhex(dead.ports, 4, 27, 232);
       g_done = chip_count + drive_count;
     }
     pressed();

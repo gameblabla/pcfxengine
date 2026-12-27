@@ -100,6 +100,7 @@
 #define LOW_STOP	0x7C10	/* kind, r1-r31, ECR, EIPC, EIPSW, FEPC, FEPSW, PSW */
 #define LOW_STOP_ASK	0x7CA8	/* show the program that the next VBlank interrupts */
 #define LOW_STOP_COMMANDS 0x7CB0	/* 8 * 8 bytes */
+#define LOW_NMI		0x7CF0	/* how many there were, the address of the last one, and room for r1, see stop_nmi */
 #define LOW_STOP_STACK	0x7B00	/* its stack goes down from here, over LOW_OLD_LINKS */
 
 /* From this period on, translated blocks do not run past its end, see rt_bail. After a start they never do so the
