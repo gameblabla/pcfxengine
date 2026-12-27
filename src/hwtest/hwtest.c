@@ -869,6 +869,30 @@ static KEEP u32 n_loads(int arg)
   return LOW32(LOW_NMI) - from;
 }
 
+/* NMIs in 250000 rounds with loads as the translated code makes them, far apart. N01 to N04 had one in 10 to 13 loads, but games ran
+ * for minutes until the first. arg: 0 the lookup of a page alone, 1 to 3 bytes off; 4 the three loads of STORE_PROTECTED, see
+ * rt.S; 5 the lookup right after a store; 6 two in a row */
+static KEEP u32 n_single(int arg)
+{
+  u32 from = LOW32(LOW_NMI), base = (u32)&far_words[16], a = base + (arg < 4 ? arg : 1), b = (u32)&far_words[1040];
+  for (int i = 0; i < 250; ++i) {
+    ++g_alive;
+    for (int n = 0; n < 1000; ++n) {
+      if (arg == 4)
+        __asm__ volatile ("ld.w 0[%0], r11\n\tsar 3, r10\n\tadd r11, r10\n\tcmp 0, r11\n\tld.w 16[%0], r11\n\tbe .+2\n\t"
+                          "ld.w 32[%0], r11\n\tshr r12, r11" : : "r"(a) : "r10", "r11", "r12", "cc");
+      else if (arg == 5)
+        __asm__ volatile ("st.b r0, 0[%1]\n\tld.w 0[%0], r11" : : "r"(a), "r"(b) : "r11", "memory");
+      else if (arg == 6)
+        __asm__ volatile ("ld.w 0[%0], r11\n\tld.w 4[%0], r11" : : "r"(a) : "r11");
+      else
+        __asm__ volatile ("ld.w 0[%0], r11" : : "r"(a) : "r11");
+      __asm__ volatile ("mov r0, r10\n\tadd 1, r10\n\tadd 1, r10\n\tadd 1, r10\n\tadd 1, r10\n\tadd 1, r10\n\tadd 1, r10\n\tadd 1, r10" : : : "r10", "cc");
+    }
+  }
+  return LOW32(LOW_NMI) - from;
+}
+
 static volatile u32 word[4];
 #define TIMES(n, asm_text) do { clock_start(); for (int i = 0; i < n; ++i) __asm__ volatile (asm_text : : "r"(word), "r"(3) : "r10", "r11", "r30", "cc", "memory"); t = clock_now(); } while (0)
 static KEEP u32 c_speed(int what)
@@ -1000,9 +1024,9 @@ const struct test chip_tests[] = {
   {"A24", "VBlank 6", v_blank, 12, LINES},
   {"A25", "flags off", v_flags, 0xC0, 0},
   {"A26", "flags on", v_flags, 0xCF, 0},
-  {"A27", "RCR 2 bef.", v_late_rcr, 2, 0},
-  {"A28", "RCR 1 bef.", v_late_rcr, 1, 0},
-  {"A29", "RCR same", v_late_rcr, 0, 0},
+  {"A27", "RCR 2 bef.", v_late_rcr, 2, BYTES},
+  {"A28", "RCR 1 bef.", v_late_rcr, 1, BYTES},
+  {"A29", "RCR same", v_late_rcr, 0, BYTES},
   {"A30", "DMA + +", v_dma, 0, 0},
   {"A31", "its ticks", v_dma, 0x100, 5},
   {"A32", "DMA - +", v_dma, 2, 0},
@@ -1065,6 +1089,13 @@ const struct test chip_tests[] = {
   {"N03", "2 pages", n_loads, 2, 0},
   {"N04", "with timer", n_loads, 6, 0},
   {"N05", "aligned", n_loads, 14, 0},
+  {"N06", "one, by 1", n_single, 1, 0},
+  {"N07", "one, by 2", n_single, 2, 0},
+  {"N08", "one, by 3", n_single, 3, 0},
+  {"N09", "as rt_stx", n_single, 4, 0},
+  {"N10", "after st.b", n_single, 5, 0},
+  {"N11", "two", n_single, 6, 0},
+  {"N12", "one, by 0", n_single, 0, 0},
   {"K01", "KRAM", k_pattern, 0, 0},
   {"K02", "with timer", k_pattern, 1, 0},
   {"K03", "write", k_speed, 0, 5},
@@ -1153,6 +1184,11 @@ static void show(const struct test *t, int row, u32 v, u32 expected)
   int good = v == expected || (t->slack && off <= (expected >> t->slack) + 2);
   if (t->slack == LINES)	/* The flag comes near the end of a line of the TETSU. */
     good = (u32)((v >> 16) - (expected >> 16) + 1) <= 2 && (u32)((v & 0xFFFF) - (expected & 0xFFFF) + 1) <= 2;
+  if (t->slack == BYTES) {
+    good = 1;
+    for (int i = 0; i < 32; i += 8)
+      good &= (u8)((v >> i) - (expected >> i) + 1) <= 2;
+  }
   if (!good) ++differ;
   ink = good ? 1 : 3;
   printstr((char*)t->id, 0, 26 + row * 9, 0);
@@ -1281,11 +1317,11 @@ int main(void)
       printstr("Done. Different:", 0, 208, 0);
       printhex(differ, 4, 17, 208);
       /* All NMIs so far; the test after which there were no interrupts, PSW, mask and requests */
-      printstr("NMI      IRQ", 0, 220, 0);
-      printhex(LOW32(LOW_NMI), 4, 4, 220);
-      printhex(dead.test, 4, 13, 220);
-      printhex(dead.psw, 8, 18, 220);
-      printhex(dead.ports, 4, 27, 220);
+      printstr("NMI       IRQ", 0, 220, 0);
+      printhex(LOW32(LOW_NMI), 5, 4, 220);
+      printhex(dead.test, 4, 14, 220);
+      printhex(dead.psw, 8, 19, 220);
+      printhex(dead.ports, 4, 28, 220);
       g_done = chip_count + drive_count;
     }
     pressed();

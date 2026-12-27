@@ -580,11 +580,18 @@ The top right of that screen counts the NMIs so far, and the third number of `FE
 ### NMIs on a console
 
 On 2026-12-27 Fray stopped on a console with an NMI (ECR `FFD0FEC0`) right after `ld.w 0[r10]` in `_rt_stx`, with an odd address in R10.
-We make such loads all the time, as the CPU ignores the lower bits of an address, so nearly all of them do no harm. A zstd decoder
-stopped in the same way on 2026-12-07, but a test with 8 tries of each kind of access raised none. What else it takes is
-not known. The BIOS has no way back from an NMI, so the picture stood still. Now `stop_nmi` counts it and goes on: the load is
-complete, and FEPC is the next instruction. To try that, `PCFXEMU_MISALIGN=3` makes pcfxemu raise one at each of these loads, and
-`PCFXEMU_MISALIGN=n` from 16 on at one in n.
+The BIOS has no way back from an NMI, so the picture stood still. Now `stop_nmi` counts it and goes on: the load is complete, and
+FEPC is the next instruction. With that Fray works on the console.
+
+The cause are loads from addresses that are not multiples of their size. The CPU ignores the lower bits, and we use that for all
+lookups of a page (`sar 11`, then a load from `LOW_JRD`, `LOW_JWR` or `LOW_JTAB`) and in `STORE_PROTECTED`, about 500 times per frame in
+Fray. N01 to N04 made 2 million such loads each in tight loops and had an NMI in one of 10 to 13. The same loads from aligned
+addresses (N05) had none, and neither did any other chip test. In games it must be far less, as they ran for minutes until the first
+one stopped them. N06 to N12 try to find what makes the difference: single loads 1, 2, 3 and 0 bytes off, the sequence of
+`STORE_PROTECTED`, a load after a store, and two in a row. If the count on the stop screen (III, VI and SELECT) is high after a game,
+aligning the lookups (`sar 13`, `shl 2`: one more clock each) would be faster than the handler.
+
+To try the handler, `PCFXEMU_MISALIGN=3` makes pcfxemu raise an NMI at each of these loads, and `PCFXEMU_MISALIGN=n` from 16 on at one in n.
 
 ### Results of the console, 2026-12-27 (revision a3123d8)
 
@@ -932,3 +939,18 @@ flags and the stack. The interpreter is slow, so
 compare two builds of the translator to get further into a game:
 `tests/lockstep.py --cores jit,jit --guest 1100 --defs="-DMAXINS=1 -DMAXCYC=90"`. The other suites test the
 interpreter alone with `MAKEFLAGS=CPU_CORE=asm python3 tests/...`.
+
+### Results of the console, 2026-12-27 (revision e32e868)
+
+Only "Chips and pictures", 27 differences.
+
+- N01 to N05: see NMIs on a console.
+- Interrupts were alive to the end (the last line has 0 after IRQ), and the lines of picture P2 wave. So they were not lost to
+  the chip tests as such; the first recording had them gone after "Everything".
+- C18, C19: clearing entries of the instruction cache does as told, but ends at entry 127 and does not go on at 0. C02 fits that: its
+  3 failures are all at places that are 3 past a multiple of 4, as the one at entry 127 is. C01 had 1 failure instead of 130, but
+  C14 and C15 did not count it; not explained. The translator clears all of the cache, which does not depend on this.
+- A43 to A46: a byte written to a VDC port is a whole word with the other half 0, at the odd address the upper half. A byte read takes
+  its half and also moves MARR on. pcfxemu now does the same, and ends a clear at entry 127.
+- C04, C05, C07 to C12 and K03 take 1 clock per round of their loop more than in pcfxemu, C03 and C06 none. So ports are not slower
+  as such, it is something in the loops. K04 takes 4 more per word. Not in pcfxemu yet.

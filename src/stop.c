@@ -87,10 +87,10 @@ void stop_show(void)
   row = 0;
   printstr("STOPPED:", 0, 8, 0);
   printstr(kinds[r[0] & 3], 9, 8, 0);
-  printstr("NMI", 24, 8, 0);
-  column = 28;
+  printstr("NMI", 23, 8, 0);
+  column = 26;
   row = 1;
-  hex(LOW32(LOW_NMI), 4);
+  hex(LOW32(LOW_NMI), 6);
   row = 0;
   ++row;
   printstr(REVISION, 0, 16, 0);

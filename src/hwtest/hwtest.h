@@ -10,9 +10,10 @@ struct test {
   char id[4], *name;
   u32 (*run)(int);
   int arg;
-  u8 slack;	/* 0: has to be as in the emulator, n: may be off by 1/2^n of that, LINES: 1 in each half */
+  u8 slack;	/* 0: has to be as in the emulator, n: may be off by 1/2^n of that, LINES: 1 in each half, BYTES: 1 in each byte */
 };
 #define LINES 31
+#define BYTES 30
 #define SKIPPED 0x534B4950	/* "SKIP" */
 
 extern const struct test chip_tests[], drive_tests[];

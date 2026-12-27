@@ -45,7 +45,7 @@ def tests():
     out = []
     for name in ("hwtest", "drive"):
         out += re.findall(r'^  \{"(\w+)", "(.*?)", \w+, .*?, (\w+)\}', (ROOT / f"src/hwtest/{name}.c").read_text(), re.M)
-    return [(a, b, 31 if c == "LINES" else int(c)) for a, b, c in out]
+    return [(a, b, {"LINES": 31, "BYTES": 30}.get(c) or int(c)) for a, b, c in out]
 
 
 def run(path, frames=30000, button=1, env=None, extra=()):
@@ -96,6 +96,8 @@ def main():
         good = v == w or (slack and abs(v - w) <= (w >> slack) + 2)
         if slack == 31:
             good = abs((v >> 16) - (w >> 16)) <= 1 and abs((v & 0xFFFF) - (w & 0xFFFF)) <= 1
+        if slack == 30:
+            good = all(((v >> i) - (w >> i) + 1) % 256 <= 2 for i in range(0, 32, 8))
         bad += not good
         print(f"{i} {name:12} {v:08X} {'' if good else f'{w:08X} DIFFERENT'}")
     raise SystemExit(bad != 0)
