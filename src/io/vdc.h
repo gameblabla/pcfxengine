@@ -15,6 +15,8 @@ void vdc_frame_end(void);
 extern int vdc_line_hold;
 void vdc_line_release(void);
 int vdc_line_write(int reg, s32 left, s32 late, u32 from);
+void vdc_dma_event(s32 elapsed);
+int vdc_contact_read(s32 left, u32 from);
 int vdc_line_rows(int line, int n, const u8 *table, int high);
 int vdc_line_run(s32 elapsed, int rcr, int want, const u8 *table, volatile u8 *index, int size, int base);
 

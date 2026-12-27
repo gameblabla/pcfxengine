@@ -99,7 +99,7 @@ static inline void irq_back(u32 psw)
 static void write_cr(void)
 {
   out16(VDC_PORT, 5);
-  out16(VDC_PORT+4, (CR & 0xFF33) | 0x0C | RP_DISP);
+  out16(VDC_PORT+4, (CR & 0xFF30) | 0x0C | RP_DISP);
   out16(VDC_PORT, SELECT);
 }
 
@@ -121,6 +121,29 @@ static void set_timing(void) __attribute__((noinline));	/* at the end of this fi
 static int burst;	/* neither background nor sprites in this frame, or -1 before that is decided */
 static u8 sprites_new;	/* the VDC copied its sprites since the last frame started */
 static void burst_check(s32 pos) __attribute__((noinline));
+
+/* The Arcade build has little room, and nothing of this runs often. */
+#ifdef __clang__
+#define SMALL __attribute__((minsize))
+#else
+#define SMALL __attribute__((optimize("Os")))
+#endif
+
+/* Transfers of the VDC, see the end of this file */
+static void due_raster(void);
+static void due_next(void);
+static void dma_reset(void);
+static void dma_frame(s32 cycles, int all) __attribute__((noinline));
+static int dma_write(int reg, s32 pos, s32 elapsed) __attribute__((noinline));
+static int line_dots(void);
+static int contact_change(s32 pos, u16 old) __attribute__((noinline));
+static void load_sprites(u16 from);
+static u8 sprite_mode;	/* of this frame */
+static int sat_asked(void);
+static u16 sat_from(void);
+static u8 exact;	/* frames for which writes next to the VBlank count exactly */
+static u8 sat_now;	/* the VDC copies the table in this VBlank */
+static u8 sat_shot;	/* and the 7up has got a copy already */
 
 /* Schedule the next raster interrupt more than margin cycles after guest cycle pos of the frame. */
 static inline __attribute__((always_inline)) void schedule(s32 pos, int margin)
@@ -161,9 +184,12 @@ void vdc_line_reset(void)
   *(volatile s16*)LOW_RP_TOP = 0;
   LOW8(LOW_RP_LATE) = 0;
   g_cpu.raster_left = NEVER;
+  dma_reset();
   write_cr();
   out16(VDC_PORT, 6);
   out16(VDC_PORT+4, END);
+  out16(VDC_PORT, 15);
+  out16(VDC_PORT+4, 0);
   out16(VDC_PORT, SELECT);
   irq_back(psw);
 }
@@ -299,27 +325,57 @@ void vdc_line_release(void)
  * the next one, so the 7up gets a copy, above the 32K words of VRAM that a PC Engine has. */
 #define SPRITES 0xFE00	/* two of 256 words, as the 7up may not have taken the last one */
 
-static u32 copy_sprites(u32 from)
+/* Access to VRAM behind the back of the guest, in steps of 1. The 7up handler selects the register in SELECT when it
+ * returns, and takes CR from the guest's. */
+SMALL static u16 vram_open(void)
 {
-  static u8 other;
-  u32 to = SPRITES + (other ^= 1) * 256;
-  /* The 7up handler selects the register in SELECT when it returns, and takes CR from the guest's. */
-  u8 select = SELECT;
   u16 cr = CR;
-  if(cr & 0x1800) {	/* a step of more than 1 */
+  if(cr & 0x1800) {
     CR = cr & ~0x1800;
     u32 psw = irq_off();
     write_cr();
     irq_back(psw);
   }
-  SELECT = 0;
-  out16(VDC_PORT, 0);
-  out16(VDC_PORT+4, to);
-  SELECT = 1;
-  out16(VDC_PORT, 1);
-  out16(VDC_PORT+4, from);
+  return cr;
+}
+
+SMALL static __attribute__((noinline)) void vram_reg(int reg, u32 value)
+{
+  SELECT = reg;
+  out16(VDC_PORT, reg);
+  out16(VDC_PORT+4, value);
+}
+
+static inline void vram_data(void)
+{
   SELECT = 2;
   out16(VDC_PORT, 2);
+}
+
+SMALL static void vram_close(u16 cr, u8 select)
+{
+  if(cr & 0x1800) {
+    CR = cr;
+    u32 psw = irq_off();
+    write_cr();
+    irq_back(psw);
+  }
+  /* The addresses of the guest. The one for reads was already one step further. */
+  vram_reg(0, vdc_regbuf[0]);
+  vram_reg(1, vdc_regbuf[1] - STEP);
+  SELECT = select;
+  out16(VDC_PORT, select);
+}
+
+static u32 copy_sprites(u32 from)
+{
+  static u8 other;
+  u32 to = SPRITES + (other ^= 1) * 256;
+  u8 select = SELECT;
+  u16 cr = vram_open();
+  vram_reg(0, to);
+  vram_reg(1, from);
+  vram_data();
   for(int i = 256 / 8; i; --i) {
     out16(VDC_PORT+4, in16(VDC_PORT+4));
     out16(VDC_PORT+4, in16(VDC_PORT+4));
@@ -330,36 +386,31 @@ static u32 copy_sprites(u32 from)
     out16(VDC_PORT+4, in16(VDC_PORT+4));
     out16(VDC_PORT+4, in16(VDC_PORT+4));
   }
-  if(cr & 0x1800) {
-    CR = cr;
-    u32 psw = irq_off();
-    write_cr();
-    irq_back(psw);
-  }
-  /* The addresses of the guest. The one for reads was already one step further. */
-  SELECT = 0;
-  out16(VDC_PORT, 0);
-  out16(VDC_PORT+4, vdc_regbuf[0]);
-  SELECT = 1;
-  out16(VDC_PORT, 1);
-  out16(VDC_PORT+4, vdc_regbuf[1] - STEP);
-  SELECT = select;
-  out16(VDC_PORT, select);
+  vram_close(cr, select);
   return to;
 }
 
-static void show_sprites(void)
+static void tell_sprites(u32 from)
 {
-  if(!(vdc_regbuf[15] & 0x10) && !LOW8(LOW_SAT)) return;
-  LOW8(LOW_SAT) = 0;
-  sprites_new = 1;
-  u32 from = vdc_regbuf[19];
-  if(!g_cpu.frame_ready) from = copy_sprites(from);
   u32 psw = irq_off();
   out16(VDC_PORT, 19);
   out16(VDC_PORT+4, from);
   out16(VDC_PORT, SELECT);
   irq_back(psw);
+}
+
+SMALL static void show_sprites(void)
+{
+  if(!sat_asked()) return;
+  sprites_new = sat_now = 1;
+  u32 from = sat_from();
+  if(sat_shot) {
+    sat_shot = 0;
+    return;
+  }
+  load_sprites(from);
+  if(!g_cpu.frame_ready) from = copy_sprites(from);
+  tell_sprites(from);
 }
 
 /* The guest finished a frame: show its splits from the next VBlank on, or
@@ -410,6 +461,8 @@ void vdc_frame_start(void)
 {
   vdc_frame_end();
   LOW8(LOW_BLANK_WAS) = 0;
+  s32 cycles = FRAME;
+  int dots = lines * line_dots();
   set_timing();
   *(volatile u16*)LOW_IDLED = 0;
   /* It calls into vce.S with r20 in use, see ext2.S. */
@@ -432,6 +485,7 @@ void vdc_frame_start(void)
   SKEW = LAG = 0;
   if(LOW8(LOW_RP_LATE) == 2) LOW8(LOW_RP_LATE) = 0;
   schedule(POS, 0);
+  dma_frame(cycles, dots);
   s32 line = (vdc_regbuf[6] & 0x3FF) - 0x40;
   due[match_of(rec) - match] = (CR & 4) && line >= 0 && line < lines - top() ? line + 0x40 : END;
 }
@@ -468,22 +522,32 @@ int vdc_line_write(int reg, s32 left, s32 late, u32 from)
   } else if(reg == 6) {
     if(vdc_regbuf[6] == rcr_now) return 0;
     rcr_now = vdc_regbuf[6];
+  } else if(reg >= 15) {
+#if JIT
+    if(!late) late = late_at(from);
+#endif
+    s32 elapsed = g_cpu.span - left;
+    return dma_write(reg, POS + elapsed - late, elapsed);
   } else if(over || !count || (reg == 7 && rec[count-1].bxr == vdc_regbuf[7])) return 0;
 #if JIT
   if(!late) late = late_at(from);
 #endif
   s32 elapsed = g_cpu.span - left;
   s32 pos = POS + elapsed - late;
-  s32 cut = 0;
+  s32 cut = 0, cr_old = CR;
 
   if(reg == 6 || reg == 5) {
     static const u8 steps[4] = {1, 32, 64, 128};
     if(reg == 5) {
       STEP = steps[(CR >> 11) & 3];
       if(burst < 0 && !over) burst_check(pos);
+      cr_old = cr_now;
       if((CR ^ cr_now) & 8) blank_written(!over && cr_now >= 0 && g_cpu.frame_left <= elapsed - late);
       cr_now = CR;
+      if(CR & 3) LOW8(LOW_HOLD) = exact = 255;
+      LOW8(LOW_SYNC) = CR & 3;
     }
+    due_raster();
     s32 old = g_cpu.raster_left;
     int due = 0;
     /* The VDC compares the line 3 cycles before the interrupt, and looks at the enable bit right before it. */
@@ -498,6 +562,8 @@ int vdc_line_write(int reg, s32 left, s32 late, u32 from)
     schedule(over ? FRAME : pos, reg == 6 ? 2 : due ? 0 : -1);
     /* The countdown in progress still has to be taken off. */
     if(g_cpu.raster_left != NEVER) g_cpu.raster_left += elapsed - late;
+    if((CR ^ cr_old) & 0x43 && contact_change(pos, cr_old)) due = 1;
+    due_next();
     if(due) cut = -1;
     else if(g_cpu.raster_left < g_cpu.span) {
       /* The 7up handler leaves the span alone while C code runs. */
@@ -723,6 +789,9 @@ static int sprite_dots(int line, int free)
 
 /* When can the CPU go on after an access that ended in clock z of the frame? The VDC does not count some dots
  * after the sync. Without them the slots are in the same dots of every character, across lines. */
+static int sat_f, sat_m, copy_f, copy_m;	/* active dots of the frame in which transfers have the VRAM */
+static u8 vram_held;	/* the access waits for the table of sprites */
+
 static s32 vram_done(s32 z, int kind)
 {
   int d = dot_clocks();
@@ -734,6 +803,7 @@ static s32 vram_done(s32 z, int kind)
   z += origin - (kind == 3) - (g_cpu.speed ? 0 : 3);
   int line = z / LINE_CLOCKS, n = (z % LINE_CLOCKS + 3 - dot_clock(0, d) + d - 1) / d;
   int t = n < 2 ? n : n < skip + 2 ? 2 : n - skip;
+again:
   for(;;) {
     int c = t + skip - 2;
     t += mode == 3 ? (2 - c) & 3 : c & 1;
@@ -765,6 +835,16 @@ static s32 vram_done(s32 z, int kind)
     if(x > end) break;
     t = end + 1 - ahead;
   }
+  int at = line * all + t;
+  if((at >= sat_f && at < sat_m) || (at >= copy_f && at < copy_m)) {
+    if(at >= sat_f && at < sat_m) {
+      vram_held = 1;
+      at = sat_m;
+    } else at = copy_m;
+    line = at / all;
+    t = at % all;
+    goto again;
+  }
   t += kind == 2 ? mode == 3 ? 7 : 3 : mode == 3 ? 9 : mode ? 5 : 4;
   if(t >= all) {
     t -= all;
@@ -776,7 +856,7 @@ static s32 vram_done(s32 z, int kind)
 /* The countdown is left. */
 static s32 vram_until(s32 now, s32 left)
 {
-  return vram_mode == 3 ? vram_free : vram_done(now - 3 * (VRAM_REQ - left), LOW8(LOW_VRAM_KIND));
+  return VRAM_MAX < 0 ? vram_free : vram_done(now - 3 * (VRAM_REQ - left), LOW8(LOW_VRAM_KIND));
 }
 
 #if JIT
@@ -784,6 +864,13 @@ static s32 vram_until(s32 now, s32 left)
 #else
 #define CLOSE(pc)
 #endif
+
+static void vram_max(void)
+{
+  VRAM_MAX = vram_mode == 3 ? -1 : vram_mode ? 28 : 9;	/* in mode 0 it can be more right after the sync, which is left out */
+}
+static void vram_idle(s32 now);
+static void sat_shoot(void);
 
 /* Before an access ends. pc is that of the next instruction. Returns how many cycles more it takes. */
 int vdc_wait(s32 left, u16 pc)
@@ -807,7 +894,11 @@ int vdc_busy(s32 left, u16 pc)
 void vdc_request(s32 left, u16 pc)
 {
   CLOSE(pc);
-  vram_free = vram_done(3 * (POS + g_cpu.span - left), LOW8(LOW_VRAM_KIND));
+  s32 now = 3 * (POS + g_cpu.span - left);
+  vram_held = 0;
+  vram_free = vram_done(now, LOW8(LOW_VRAM_KIND));
+  if(vram_held) sat_shoot();
+  vram_idle(now);
 }
 
 /* The sprites that the VDC copies now, see show_sprites */
@@ -842,17 +933,18 @@ static void set_timing(void)
   int mwr = mwr_late ? mwr_late : vdc_regbuf[9];
   mwr_late = 0;
   burst = -1;
+  sprite_mode = (mwr >> 2) & 3;
   mwr &= 3;
   if(mwr == 3 && (vram_mode != 3 || sprites_new)) find_sprites();
   sprites_new = 0;
-  if(vram_mode == 3) vram_free = mwr == 3 && vram_free > 3 * FRAME ? vram_free - 3 * FRAME : 0;
+  vram_free = VRAM_MAX < 0 && vram_free > 3 * FRAME ? vram_free - 3 * FRAME : 0;
   if(mwr != vram_mode) {
 #if JIT
     if(mwr == 3 || vram_mode == 3) jit_retry = 1;
 #endif
     vram_mode = mwr;
-    VRAM_MAX = mwr == 3 ? -1 : mwr ? 28 : 9;	/* in mode 0 it can be more right after the sync, which is left out */
   }
+  vram_max();
   u32 from = LOW8(LOW_VCE_CR) | (vdc_regbuf[11] & 0x7F) << 8;
   if(from == timing_from) return;
   timing_from = from;
@@ -866,5 +958,689 @@ static void set_timing(void)
   int d = dot_clocks(), clocks = (8 * ((vdc_regbuf[11] & 0x7F) + 1) + 11) * d - d / 2;
   phase = clocks < 600 ? 200 : clocks > 1320 ? 440 : clocks * 21846 >> 16;
   phase_rest = clocks % 3;
+}
+
+/* Transfers. The 7up would do them on the time of the display, and tell the guest at any place of its frame. So the
+ * VDC of the guest is all here: it has the VRAM from one dot to another (sat_f to sat_m, copy_f to copy_m), and its
+ * interrupts come when guest time gets there. The turbo-tests (docs/huc6270.md, sections 10 and 11) have the rules.
+ * Dots are counted without those that the VDC skips after the sync, from the first line of the VBlank on. */
+#define DCR vdc_regbuf[15]
+#define SAT_WORDS 256
+#define ARM 30	/* cycles before the end of the frame, see exact */
+#define UNDO 128
+
+static s32 sat_due, copy_due, arm_due;	/* cycles of the frame, or NEVER */
+static s32 look_due, contact_due, over_due;	/* the same for sprites, see contact_look */
+static s32 due_extra;	/* from the next of them to the raster interrupt */
+static u8 copy_waits;	/* for the VBlank */
+static u8 sat_armed;	/* sat_f is that of the next VBlank */
+static s8 sat_fixed;	/* the VDC has decided: 0 or 1, else -1 */
+static u8 addr_fixed;
+static u16 sat_addr, dvssr_was, dcr_was;
+static struct {
+  int words, from, d_from, s_dir, d_dir;	/* as many as were copied, and from where to where */
+  int first;		/* dot in which the first starts */
+  u8 has;		/* the first one had been read before */
+  u8 cut;		/* the picture ended it */
+  u8 limited;		/* or would */
+  u16 data;		/* that word */
+} copy;
+static u16 undo[UNDO], copy_reg_was[3];	/* SOUR, DESR and LENR before a write */
+
+static struct { int d, skip, all, l, e, word; s32 origin; } dots;
+
+SMALL static int line_dots(void)
+{
+  int d = dot_clocks();
+  return d == 4 ? 336 : d == 3 ? 448 : 680;
+}
+
+SMALL static void set_dots(void)
+{
+  int d = dots.d = dot_clocks();
+  dots.skip = d == 4 ? 5 : d == 3 ? 7 : 2;
+  dots.all = line_dots();
+  dots.l = display_dot(d);
+  dots.e = dots.l + 8 * ((vdc_regbuf[11] & 0x7F) + 1);
+  dots.word = vram_mode == 3 ? 8 : 4;
+  dots.origin = frame_clock(dots.l, d);
+}
+
+/* Clock of an active dot: where it starts for the control part of the VDC, or the middle */
+SMALL static s32 control_edge(int at)
+{
+  int t = at % dots.all;
+  return at / dots.all * LINE_CLOCKS + 2 + (t <= 2 ? t : t + dots.skip) * dots.d + (dots.d == 3);
+}
+
+SMALL static s32 pixel_edge(int at)
+{
+  return control_edge(at) - (dots.d == 3) + (dots.d + 1) / 2;
+}
+
+/* The cycle of the frame in which the CPU sees what happens in this clock */
+SMALL static s32 cycle_of(s32 clock)
+{
+  return (clock - dots.origin + 2) / 3;
+}
+
+/* The next dot in which a word can start */
+SMALL static int word_dot(int at)
+{
+  int c = at + dots.skip - 2;
+  return at + (dots.word == 8 ? (1 - c) & 7 : (3 - c) & 3);
+}
+
+/* The same for a request that ends in clock z */
+SMALL static int word_after(s32 z)
+{
+  int t = (z % LINE_CLOCKS - 2) / dots.d - dots.skip - 2;
+  int at = word_dot(z / LINE_CLOCKS * dots.all + (t < 0 ? 0 : t));
+  while(control_edge(at) - 3 < z) at = word_dot(at + 1);
+  return at;
+}
+
+static inline int word_end(int first, int words)
+{
+  return first + words * dots.word + dots.word / 2 + 2;
+}
+
+/* What ends next, a transfer or the time up to the raster interrupt, is in raster_left. due_raster takes the transfer out. */
+SMALL static void due_raster(void)
+{
+  if(!LOW8(LOW_DUE)) return;
+  LOW8(LOW_DUE) = 0;
+  g_cpu.raster_left += due_extra;
+}
+
+SMALL static void due_from(s32 pos)
+{
+  s32 t = sat_due < copy_due ? sat_due : copy_due;
+  if(arm_due < t) t = arm_due;
+  if(look_due < t) t = look_due;
+  if(contact_due < t) t = contact_due;
+  if(over_due < t) t = over_due;
+  if(t == NEVER) return;
+  t -= pos;
+  if(t >= g_cpu.raster_left) return;
+  due_extra = g_cpu.raster_left - t;
+  g_cpu.raster_left = t;
+  LOW8(LOW_DUE) = 1;
+}
+
+SMALL static void due_next(void)
+{
+  due_from(POS);
+}
+
+/* What to take off the countdown for it */
+SMALL static int due_cut(int any)
+{
+  due_next();
+  if(any) return -1;
+  if(g_cpu.raster_left >= g_cpu.span) return 0;
+  s32 cut = g_cpu.span - g_cpu.raster_left;
+  g_cpu.span -= cut;
+  return cut;
+}
+
+SMALL static void vdc_flag(int bit)
+{
+  u32 psw = irq_off();
+  vdc_flags |= bit;
+  g_cpu.irq_pend |= 2;
+  irq_back(psw);
+}
+
+/* The table that the VDC copies in the next VBlank */
+SMALL static void sat_arm(void)
+{
+  if(sat_armed || !count || !((DCR & 0x10) || LOW8(LOW_SAT))) return;
+  set_dots();
+  sat_armed = 1;
+  sat_f = lines * dots.all + dots.l - dots.skip + (dots.word == 8 ? 1 : 3);
+  sat_m = word_end(sat_f, SAT_WORDS);
+  if(VRAM_MAX >= 0) vram_free = 0;
+  VRAM_MAX = -1;
+}
+
+/* Sprites that touch, and too many of them. The 7up could tell, but only when it draws them, and the guest may be ahead of
+ * the display or behind it. So look for them here, only if the guest wants to know: with its table as the VDC copied it, and at the start of the
+ * picture, when the patterns are ready. Only what comes next is needed, as a flag stays until the guest reads it. */
+static u16 table[256];
+static u8 table_ready;
+static u16 table_at;	/* where the VDC copied it from */
+static int layer_row;	/* a row that began before CR changed */
+static u16 layer_was;	/* CR then */
+
+SMALL static void load_sprites(u16 from)
+{
+  table_at = from;
+  table_ready = exact != 0;
+  if(!exact) return;
+  u8 select = SELECT;
+  u16 cr = vram_open();
+  vram_reg(1, from);
+  vram_data();
+  for(int i = 0; i < 256; ++i) table[i] = in16(VDC_PORT+4);
+  vram_close(cr, select);
+}
+
+static inline int sprite_height(const u16 *s)
+{
+  int size = (s[3] >> 12) & 3;
+  return size == 0 ? 16 : size == 1 ? 32 : 64;
+}
+
+/* The opaque dots of a sprite in a line of it, from the left in bit 31 on. Only so many cells are drawn. */
+SMALL static u32 sprite_line(const u16 *s, int line, int cells)
+{
+  int height = sprite_height(s), wide = (s[3] >> 8) & 1;
+  int code = (s[2] >> 1) & 0x3FF & ~(wide | (height == 16 ? 0 : height == 32 ? 2 : 6));
+  if(s[3] & 0x8000) line = height - 1 - line;
+  int at = code * 64 + (line >> 4) * 128 + (line & 15);
+  int plane = 0, planes = 4;
+  if(sprite_mode == 1) {
+    planes = 2;
+    plane = (s[2] & 1) * 2;
+  }
+  u32 all = 0;
+  for(int c = 0; c <= wide && c < cells; ++c) {
+    int from = at + ((s[3] & 0x800 ? wide - c : c) + 0) * 64;
+    u32 w = 0;
+    for(int p = plane; p < plane + planes; ++p) {
+      vram_reg(1, from + p * 16);
+      vram_data();
+      w |= in16(VDC_PORT+4);
+    }
+    w &= 0xFFFF;
+    if(s[3] & 0x800) {
+      u32 r = 0;
+      for(int i = 0; i < 16; ++i) r |= ((w >> i) & 1) << (15 - i);
+      w = r;
+    }
+    all |= w << (c ? 0 : 16);
+  }
+  return all;
+}
+
+/* Cells that fit in a row */
+SMALL static int cell_limit(void)
+{
+  static const u8 cost[4] = {2, 2, 3, 4};
+  int room = dots.all - (dots.e - dots.l) - 16;
+  if(room < 0) room = 0;
+  room >>= cost[sprite_mode];
+  return room < 16 ? room : 16;
+}
+
+static inline int layers(int row)
+{
+  return row == layer_row ? layer_was : CR;
+}
+
+/* The next contact of sprite 0 in clock z or later */
+SMALL static s32 next_contact(s32 z)
+{
+  const int limit = cell_limit(), first = top(), width = dots.e - dots.l;
+  const int y = table[0] & 0x3FF, x = (table[1] & 0x3FF) - 32;
+  int row = z / LINE_CLOCKS - first, end = y + sprite_height(table) - 64;
+  s32 found = NEVER;
+  if(row < y - 64) row = y - 64;
+  if(row < 0) row = 0;
+  if(end > lines - first) end = lines - first;
+  if(row >= end || !limit) return NEVER;
+  u8 near[64], n = 0;
+  for(int i = 1; i < 64; ++i) {
+    int apart = (table[4*i + 1] & 0x3FF) - 32 - x;
+    if(apart > -32 && apart < 32) near[n++] = i;
+  }
+  if(!n) return NEVER;
+  u8 select = SELECT;
+  u16 cr = vram_open();
+  for(; row < end && found == NEVER; ++row) {
+    if(!(layers(row) & 0x40)) continue;
+    u32 mine = 0, others = 0;
+    int cells = 1 + ((table[3] >> 8) & 1), next = 1;
+    const int used = cells;
+    for(int k = 0; k < n && cells < limit; ++k) {
+      const u16 *s = &table[4 * near[k]];
+      int line = row + 64 - (s[0] & 0x3FF);
+      if(line < 0 || line >= sprite_height(s)) continue;
+      for(; next < near[k]; ++next) {
+        int l = row + 64 - (table[4*next] & 0x3FF);
+        if(l >= 0 && l < sprite_height(&table[4*next])) cells += 1 + ((table[4*next + 3] >> 8) & 1);
+      }
+      if(cells >= limit) break;
+      if(!mine) {
+        mine = sprite_line(table, row + 64 - y, limit < used ? limit : used);
+        if(!mine) break;
+      }
+      int apart = (s[1] & 0x3FF) - 32 - x;
+      u32 dots_of = sprite_line(s, line, limit - cells);
+      others |= apart >= 0 ? dots_of >> apart : dots_of << -apart;
+    }
+    others &= mine;
+    for(int k = 0; others; ++k, others <<= 1) {
+      if(!(others & 0x80000000) || x + k < 0) continue;
+      if(x + k >= width) break;
+      s32 at = pixel_edge((first + row) * dots.all + dots.l - dots.skip + 31 + x + k);
+      if(at + (dots.d + 1) / 2 - 2 < z) continue;
+      found = at;
+      break;
+    }
+  }
+  vram_close(cr, select);
+  return found;
+}
+
+/* The next row with too many cells */
+SMALL static s32 next_over(s32 z)
+{
+  const int limit = cell_limit(), first = top(), rows = lines - first;
+  static s8 change[LINES + 1];
+  for(int i = 0; i <= rows; ++i) change[i] = 0;
+  for(int i = 0; i < 64; ++i) {
+    const u16 *s = &table[4*i];
+    int from = (s[0] & 0x3FF) - 64, to = from + sprite_height(s), cells = 1 + ((s[3] >> 8) & 1);
+    if(to <= 0 || from >= rows) continue;
+    change[from < 0 ? 0 : from] += cells;
+    if(to < rows) change[to] -= cells;
+  }
+  int cells = 0;
+  for(int row = 0; row < rows; ++row) {
+    cells += change[row];
+    if(cells <= limit || !(layers(row) & DISP)) continue;
+    s32 at = control_edge((first + row) * dots.all + dots.l - dots.skip + 9);
+    if(at >= z) return at;
+  }
+  return NEVER;
+}
+
+/* In clock z, dots is set. This takes a while, so let the 7up handler in. */
+SMALL static void contact_look(s32 z)
+{
+  s32 start = (top() - 1) * LINE;
+  contact_due = over_due = NEVER;
+  if(z < 3 * start) {
+    look_due = start;
+    return;
+  }
+  look_due = NEVER;
+  u32 psw;
+  __asm__ volatile("stsr psw, %0\n\tandi 0xEFFF, %0, r10\n\tldsr r10, psw" : "=r"(psw) : : "r10", "memory");
+  if(!table_ready) {
+    exact = 255;
+    load_sprites(table_at);
+  }
+  s32 at;
+  if((CR & 1) && !(vdc_flags & 1) && (at = next_contact(z)) != NEVER) contact_due = cycle_of(at);
+  if((CR & 2) && !(vdc_flags & 2) && (at = next_over(z)) != NEVER) over_due = cycle_of(at);
+  irq_back(psw);
+}
+
+SMALL static int dma_due(s32 pos)
+{
+  int any = 0;
+  if(sat_due <= pos) {
+    sat_due = NEVER;
+    vdc_flag(8);
+    any = 1;
+  }
+  if(copy_due <= pos) {
+    copy_due = NEVER;
+    vdc_flag(0x10);
+    any = 1;
+  }
+  if(arm_due <= pos) {
+    arm_due = NEVER;
+    sat_arm();
+  }
+  if(contact_due <= pos) {
+    contact_due = NEVER;
+    vdc_flag(1);
+    any = 1;
+  }
+  if(over_due <= pos) {
+    over_due = NEVER;
+    vdc_flag(2);
+    any = 1;
+  }
+  if(look_due <= pos) {
+    look_due = NEVER;
+    contact_look(3 * pos + dots.origin);
+  }
+  return any;
+}
+
+/* From cpu_event, which has yet to take off the elapsed cycles, with interrupts off */
+SMALL void vdc_dma_event(s32 elapsed)
+{
+  due_raster();
+  g_cpu.raster_left -= elapsed;
+  if(g_cpu.raster_left <= 0) {
+    vdc_flag(4);
+    g_cpu.raster_left += NEVER;
+  }
+  dma_due(POS + elapsed);
+  due_from(POS + elapsed);
+}
+
+/* Has the next VBlank something that the guest can see in its time? */
+SMALL static void hold(void)
+{
+  LOW8(LOW_HOLD) = exact || copy_waits || (DCR & 1);
+  LOW8(LOW_WARN) = !exact;
+}
+
+SMALL static void dma_reset(void)
+{
+  LOW8(LOW_DUE) = LOW8(LOW_SAT) = 0;
+  sat_due = copy_due = arm_due = look_due = contact_due = over_due = NEVER;
+  table_ready = 0;
+  layer_row = -1;
+  LOW8(LOW_HOLD) = LOW8(LOW_SYNC) = 0;
+  LOW8(LOW_WARN) = 1;
+  sat_f = sat_m = copy_f = copy_m = 0;
+  copy.words = copy_waits = sat_armed = sat_shot = sat_now = addr_fixed = exact = 0;
+  sat_fixed = -1;
+  dcr_was = dvssr_was = 0;
+}
+
+SMALL static int sat_asked(void)
+{
+  int asked = sat_fixed >= 0 ? sat_fixed : (DCR & 0x10) || LOW8(LOW_SAT);
+  if(sat_fixed < 0) LOW8(LOW_SAT) = 0;	/* else it is for the next one */
+  sat_fixed = -1;
+  if(!asked) addr_fixed = 0;
+  return asked;
+}
+
+SMALL static u16 sat_from(void)
+{
+  u16 from = addr_fixed ? sat_addr : vdc_regbuf[19];
+  addr_fixed = 0;
+  return from;
+}
+
+/* CR changed in cycle pos: the layers, or whether the guest wants to know of contacts. Returns 1 if something was due before. */
+SMALL static int contact_change(s32 pos, u16 old)
+{
+  set_dots();
+  int any = dma_due(pos);
+  s32 z = 3 * pos + dots.origin;
+  int row = z / LINE_CLOCKS - top();
+  if(row != layer_row && z > control_edge((top() + row) * dots.all + dots.l - dots.skip - 1) - 2) {
+    layer_row = row;
+    layer_was = old;
+  }
+  if(CR & 3) contact_look(z);
+  else look_due = contact_due = over_due = NEVER;
+  return any;
+}
+
+/* The guest has read a flag of the sprites, and took it back. Returns the same as vdc_line_write. */
+SMALL int vdc_contact_read(s32 left, u32 from)
+{
+  s32 elapsed = g_cpu.span - left, pos = POS + elapsed;
+#if JIT
+  pos -= late_at(from);
+#endif
+  due_raster();
+  set_dots();
+  int any = dma_due(pos);
+  contact_look(3 * pos + dots.origin + 1);
+  return due_cut(any);
+}
+
+/* A write to VRAM comes too late for the table, but before the 7up would take it. */
+SMALL static void sat_shoot(void)
+{
+  if(!sat_armed || sat_shot) return;
+  sat_shot = 1;
+  load_sprites(vdc_regbuf[19]);
+  tell_sprites(copy_sprites(vdc_regbuf[19]));
+}
+
+/* No transfer has the VRAM any more: the quick look in late.S will do again. */
+SMALL static void vram_idle(s32 now)
+{
+  if(vram_mode == 3 || sat_armed) return;
+  int last = sat_m > copy_m ? sat_m : copy_m;
+  set_dots();
+  if(now >= vram_free || now + dots.origin > control_edge(last) + LINE_CLOCKS) {
+    if(now + dots.origin > control_edge(last)) vram_max();
+  }
+}
+
+/* Copy the words of the transfer, and keep what was there if it is little enough. */
+SMALL static void copy_words(int s, int d, int n, int data)
+{
+  u8 select = SELECT;
+  u16 cr = vram_open();
+  int s_dir = copy.s_dir, d_dir = copy.d_dir;
+  if(n <= UNDO) {
+    vram_reg(1, d_dir > 0 ? d : d - n + 1);
+    vram_data();
+    if(d_dir > 0) for(int i = 0; i < n; ++i) undo[i] = in16(VDC_PORT+4);
+    else for(int i = n; i--;) undo[i] = in16(VDC_PORT+4);
+  }
+  int apart = (d - s) & 0xFFFF;	/* the VDC reads a word ahead */
+  if(!copy.has && s_dir > 0 && d_dir > 0 && (d & 0xFFFF) + n <= 0x8000 && (apart == 0 || apart > 2)) {
+    vram_reg(0, d);
+    vram_reg(1, s);
+    vram_data();
+    for(; n; --n) out16(VDC_PORT+4, in16(VDC_PORT+4));
+  } else for(int i = 0; i < n; ++i) {
+    if(i || !copy.has) {
+      vram_reg(1, s);
+      vram_data();
+      data = in16(VDC_PORT+4);
+      s += s_dir;
+    }
+    if(!(d & 0x8000)) {
+      vram_reg(0, d);
+      vram_data();
+      out16(VDC_PORT+4, data);
+    }
+    d += d_dir;
+  }
+  vram_close(cr, select);
+}
+
+/* The last dot in which a word can start before the picture ends the transfer */
+SMALL static int copy_limit(void)
+{
+  return (top() - 1) * dots.all + dots.e + 16 - dots.skip;
+}
+
+/* The copy goes on, or starts, with the word of this dot. All of it is done at once, as translated code does not wait for it. */
+SMALL static void copy_go(int first, int limited, int has, int data)
+{
+  int s = vdc_regbuf[16], d = vdc_regbuf[17], n = vdc_regbuf[18] + 1;
+  copy.cut = 0;
+  if(limited) {
+    int last = copy_limit(), room = first > last ? 0 : (last - first) / dots.word + 1;
+    if(n > room) {
+      n = room;
+      copy.cut = 1;
+    }
+  }
+  copy.first = first;
+  copy.words = n;
+  copy.from = s;
+  copy.d_from = d;
+  copy.has = has;
+  copy.data = data;
+  copy.limited = limited != 0;
+  copy.s_dir = DCR & 4 ? -1 : 1;
+  copy.d_dir = DCR & 8 ? -1 : 1;
+  if(n) copy_words(s, d, n, data);
+  vdc_regbuf[16] = s + copy.s_dir * (n - has);
+  vdc_regbuf[17] = d + copy.d_dir * n;
+  vdc_regbuf[18] -= n;
+  copy_f = first;
+  copy_m = word_end(first, n);
+  copy_due = !copy.cut && (DCR & 2) ? cycle_of(control_edge(copy_m)) : NEVER;
+  if(VRAM_MAX >= 0) vram_free = 0;
+  VRAM_MAX = -1;
+}
+
+/* A frame starts. The last one had this many cycles and dots. */
+SMALL static void dma_frame(s32 cycles, int all)
+{
+  LOW8(LOW_DUE) = 0;	/* raster_left is new */
+  arm_due = NEVER;
+  if(sat_due != NEVER) sat_due -= cycles;
+  if(copy_due != NEVER) copy_due -= cycles;
+  sat_f = sat_m = sat_armed = 0;
+  if(copy_m > all) {
+    copy_f = copy_f > all ? copy_f - all : 0;
+    copy_m -= all;
+    copy.first -= all;
+  } else copy_f = copy_m = copy.words = 0;
+  if(sat_now || copy_waits || copy_m) {
+    set_dots();
+    int first = dots.l - dots.skip + (dots.word == 8 ? 1 : 3);
+    if(sat_now) {
+      sat_f = first;
+      sat_m = word_end(first, SAT_WORDS);
+      sat_due = DCR & 1 ? cycle_of(control_edge(sat_m)) : NEVER;
+      first = word_dot(sat_m);
+      if(copy_m > sat_f) {	/* the rest comes after it */
+        int done = (sat_f - copy.first + dots.word - 1) / dots.word;
+        if(done < copy.words) copy_m = word_end(first, copy.words - done);
+        if(copy_due != NEVER) copy_due = cycle_of(control_edge(copy_m));
+        copy.words = 0;		/* no changes any more */
+      }
+    }
+    if(copy_waits) {
+      copy_waits = 0;
+      copy_go(first, CR & DISP, 0, 0);
+    }
+    if(VRAM_MAX >= 0) VRAM_MAX = -1;
+  }
+  sat_now = 0;
+  if(exact) {
+    --exact;
+    arm_due = FRAME - ARM;
+  }
+  hold();
+  layer_row = -1;
+  look_due = contact_due = over_due = NEVER;
+  if(CR & 3) {
+    exact = 255;
+    look_due = (top() - 1) * LINE;
+  }
+  for(int i = 0; i < 3; ++i) copy_reg_was[i] = vdc_regbuf[16 + i];
+  due_next();
+}
+
+/* A write to a register of the copy while it runs, in clock z. Returns 0 if it is over. */
+SMALL static int copy_change(int reg, int bytes, s32 z)
+{
+  int n = copy.words, w = dots.word, b, a;
+  if(!n || n > UNDO) return 0;
+#define S_BACK(i) (pixel_edge(copy.first + (i) * w + w) - 2)
+#define D_BACK(i) (pixel_edge(copy.first + (i) * w + w + w / 2) - 2)
+  if(z > D_BACK(n - 1) + dots.d) return 0;
+  s32 until = reg == 15 ? z - 1 : z;	/* the direction counts until the address goes back */
+  for(b = 0; b < n && D_BACK(b) <= until; ++b);
+  a = b < n && S_BACK(b) <= until ? b + 1 : b;
+  int more = b == n;	/* right after the last word */
+  if(more && (reg != 18 || !(bytes & 2) || copy.cut)) return 0;
+
+  /* The registers as they are now, with the bytes that the guest wrote unless the VDC puts its own back */
+  int lost = reg == 16 ? a < n && z > S_BACK(a) - (w / 2 - 1) * dots.d
+    : reg == 17 ? z > D_BACK(b) - (w / 2 - 1) * dots.d
+    : reg == 18 && !more ? z > D_BACK(b) - (w - 1) * dots.d : 0;
+  u16 value = vdc_regbuf[reg], now[3];
+  int read = a - copy.has;
+  now[0] = copy.from + copy.s_dir * (read > 0 ? read : 0);
+  now[1] = copy.d_from + copy.d_dir * b;
+  now[2] = (reg == 18 ? copy_reg_was[2] : vdc_regbuf[18]) + n - b;
+  int word = copy.from + copy.s_dir * (b - copy.has), has = a > b || (copy.has && !b);
+  for(int i = 0; i < 3; ++i) vdc_regbuf[16 + i] = now[i];
+  if(reg != 15 && !lost) {
+    u16 mask = (bytes & 1 ? 0xFF : 0) | (bytes & 2 ? 0xFF00 : 0);
+    vdc_regbuf[reg] = (now[reg - 16] & ~mask) | (value & mask);
+  }
+  int data = 0;
+  if(!more) {
+    u8 select = SELECT;
+    u16 cr = vram_open();
+    for(int i = n; i-- > b;) {
+      u16 to = copy.d_from + copy.d_dir * i;
+      if(to & 0x8000) continue;
+      vram_reg(0, to);
+      vram_data();
+      out16(VDC_PORT+4, undo[i]);
+    }
+    if(has && copy.has && !b) data = copy.data;
+    else if(has) {
+      vram_reg(1, word);
+      vram_data();
+      data = in16(VDC_PORT+4);
+    }
+    vram_close(cr, select);
+  }
+  copy_go(copy.first + b * w, copy.limited, has, data);
+  return 1;
+}
+
+/* A write to DCR (15), SOUR, DESR, LENR or DVSSR (19) that ends in cycle pos of the frame, elapsed cycles into the span. reg also has
+ * $100 for the low byte or $200 for the high one, or for both at once. Returns the same as vdc_line_write. */
+SMALL static int dma_write(int reg, s32 pos, s32 elapsed)
+{
+  int bytes = reg >> 8;
+  reg &= 0x1F;
+  set_dots();
+  due_raster();
+  int any = dma_due(pos);
+  s32 z = 3 * pos + dots.origin;
+  s32 next = z - lines * LINE_CLOCKS;	/* in the first line of the next VBlank */
+  if(reg == 15 || reg == 19) {
+    if(count && next > pixel_edge(dots.l - dots.skip) && sat_fixed < 0) sat_fixed = (dcr_was & 0x10) || LOW8(LOW_SAT);
+    if(reg == 19) {
+      if(count && next > pixel_edge(dots.l - dots.skip + 8) - 2 && !addr_fixed) {
+        addr_fixed = 1;
+        sat_addr = dvssr_was;
+      }
+      dvssr_was = vdc_regbuf[19];
+      if(bytes & 2) LOW8(LOW_SAT) = 1;
+    } else {
+      copy_change(15, 0, z);
+      if(sat_m && !sat_armed) {
+        s32 end = control_edge(sat_m);
+        if(z <= end) sat_due = DCR & 1 ? cycle_of(end) : NEVER;
+        else if((DCR & ~dcr_was & 1) && z <= end + 4 * dots.d - 2) {	/* its end lasts for four dots */
+          vdc_flag(8);
+          any = 1;
+        }
+      }
+      if(copy_m && !copy.cut) {
+        s32 end = control_edge(copy_m);
+        if(z <= end) copy_due = DCR & 2 ? cycle_of(end) : NEVER;
+      }
+      dcr_was = DCR;
+    }
+    if(exact && pos > FRAME - ARM) sat_arm();
+  } else {
+    if(!(bytes & 1) && (vdc_regbuf[reg] ^ copy_reg_was[reg - 16]) & 0xFF) bytes |= 1;	/* both at once */
+    if(!copy_change(reg, bytes, z) && reg == 18 && (bytes & 2)) {
+      int limited = !is_burst(3 * pos, CR);
+      s32 end = control_edge(copy_limit());
+      if(copy_m && !copy.cut && z < control_edge(copy_m)) ;	/* the last word is still under way: lost */
+      else if(limited && z > end + 51) copy_waits = 1;
+      else {
+        int first = word_after(z);
+        if(first < sat_m && !sat_armed) first = word_dot(sat_m);
+        if(!limited || first <= copy_limit()) copy_go(first, limited, 0, 0);
+      }
+    }
+  }
+  for(int i = 0; i < 3; ++i) copy_reg_was[i] = vdc_regbuf[16 + i];
+  hold();
+  return due_cut(any);
 }
 #endif

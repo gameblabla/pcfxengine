@@ -276,10 +276,19 @@ def state(path):
     return vram[:0x1FC00] + bytes(0x400), chunk(b"palette_table")[:1024]
 
 
+def vdc_registers(ram):
+    """The VDC counts in SOUR, DESR and LENR while it copies. The recording has them as setdma wrote them."""
+    regs = list(struct.unpack_from("<20H", ram, 0x1144))
+    if regs[18] == 0xFFFF:	# done: $41 words
+        assert regs[16:18] == [0x3041, 0x3141], "setdma copied something else"
+        regs[16:19] = [0x3000, 0x3100, 0x40]
+    return struct.pack("<20H", *regs)
+
+
 def results(ram, bank, sym, vram, colors):
     """What is compared: the record of each call and hashes of the memory"""
     log = b"".join(bank(LOG_BANK + i) for i in range(len(names) // PER_BANK + 1))
-    memory = {"VDC registers": ram[0x1144:0x116C], "VRAM": vram, "colors": colors, "ADPCM RAM": ram[sym["_samples"]:][:65536],
+    memory = {"VDC registers": vdc_registers(ram), "VRAM": vram, "colors": colors, "ADPCM RAM": ram[sym["_samples"]:][:65536],
               "backup RAM": ram[sym["_g_backup"]:][:0x2000], "RAM at $3300": ram[sym["_g_cpuram"] + 0x1300:][:0x300],
               **{f"bank {i:02x}": bank(i) for i in range(0x74, 0x88)}}
     return {"calls": [[name, log[n*RECORD:n*RECORD + VARS + 0xC0].hex()] for n, name in enumerate(names)],
@@ -320,7 +329,8 @@ def main():
     args = p.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "run"
-        ram, bank, seen, steps, sym = cdcopy.run(path, "-DBACKUP_SIZE=8192 -DJIT_CHUNKS=200", args.frames, program)
+        ram, bank, seen, steps, sym = cdcopy.run(path, "-DBACKUP_SIZE=8192 -DJIT_CHUNKS=180", args.frames, program,
+                                             ["KEPT=0x1cf000"])	# the larger memory needs room
         assert steps in seen, "did not get to the end"
         ours = results(ram, bank, sym, *state(path))
     card = json.loads(gzip.decompress(Path(__file__).with_name("bios.json.gz").read_bytes()))

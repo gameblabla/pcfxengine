@@ -223,6 +223,29 @@ that never happens on a PC Engine. Now it is held at the end of its frame (`cpu_
 | Akumajou Dracula X | 7000 | 4 | 38 | 30 |
 | Sapphire (with the start) | 5000 | 6 | 1740 | 1743 |
 
+### Transfers, contacts and too many sprites
+
+All tests of `satb` (18), `dma` (22) and `sprites` (22) pass, with the translator from three code layouts and `satb` and `dma` also with `CPU_CORE=asm`. Before, it was 2, 8 and 14. The 7up did
+the transfers and looked for contacts on the time of the display, and the guest is seldom exactly there. Now `vdcline.c` does all this on guest time:
+
+- The 7up never gets DCR, SOUR, DESR or LENR, nor the bits of CR for contacts and too many sprites. `vdc_line_write` passes the writes to DCR to DVSSR on to `dma_write`.
+- The end of a transfer shares the deadline of the raster interrupt (`raster_left`), so waiting for it costs `cpu_event` nothing. `LOW_DUE` says that it is one of
+  these, and `due_extra` how far the raster interrupt is behind it.
+- Copies in VRAM are done by the V810, at once when they start, as translated code does not wait for them. Up to 128 words can be taken back, if the guest changes a register
+  meanwhile (`copy_change`). A longer copy does not notice such changes. It takes about 40 cycles for each word by the measure of `copy_sprites`, more with the words to take back. Valis, Asuka, Fray, Dracula X and Sapphire
+  never copied in 6000 fields each.
+- While a transfer has the VRAM, the interpreter waits for its end (`vram_done`).
+- Only the high byte of DVSSR asks for the table. A write to it counts for this VBlank up to its first clocks, and so does one to the table.
+- For contacts, `next_contact` compares the patterns of sprite 0 with those near it, from the table as it was at the VBlank. `next_over` counts cells. They run at the
+  start of the picture, after CR changes and after the guest has read the flag, and only if the guest has turned these interrupts on. Of the five games only Valis did, for 18 frames.
+- A guest that did so in the last 255 frames (`exact`) starts its frames exactly on time: the warning of `LOW_RP_LATE` and `LATE_START` are off for it. If such a game is
+  late, its splits may be on screen a frame late. No game to check this with yet.
+
+The end of the table's transfer can set its flag a second time on a PC Engine, if the guest reads the status right then. That is left out.
+
+Lost fields of 2800, old and new, mean of five layouts: Valis 56 and 59, Asuka 119 and 127, Fray 102 and 107. Dracula X 8 and 8, Sapphire 387 and 390 (three layouts). The layouts differ by up to 18.
+The Arcade build had 1 KiB left, so the new code is compiled for size, and that build has 200 instead of 220 `JIT_CHUNKS`.
+
 The patterns of sprites have no such protection. `tests/sprites.py` checks this.
 
 ## Border color
@@ -907,7 +930,7 @@ instruction there also looks for translated code.
 
 | Command | Checks |
 | --- | --- |
-| `tests/turbo.py` | Results of the turbo-tests in `rom_tests`, which compare with a real console, against the list of known failures. The known ones do not depend on where the code is (four `JIT_PAD`) |
+| `tests/turbo.py` | Results of the turbo-tests in `rom_tests`, which compare with a real console, against the list of known failures. `vce` and `geometry` only run if named. The known ones do not depend on where the code is (four `JIT_PAD`) |
 | `tests/marr.py` | After a write to the low byte of MARR alone, reads and copies give the same words as a model on both cores |
 | `tests/lockstep.py` | Both cores compute the same registers, RAM and VDC state on every card in `tests/roms` |
 | `tests/opcodes.py OLDTREE` | Each instruction of the interpreter does the same as in another version of the source, from random states, also with decimal mode and T, which the translator leaves to the interpreter |
