@@ -435,12 +435,18 @@ Fields without progress of the guest for two `JIT_PAD` (0 and 264):
 ### The native CD BIOS
 
 `src/bios/bios.c` does the calls of the System Card 3 in C, as well as its interrupt
-handlers and the start of the disc. `CPU_CORE=c` cannot run CD games. Each entry point in bank 0 is an unused opcode (`FC`), the number of
+handlers and the start of the disc. `CPU_CORE=c` cannot run CD games. Most entry points in bank 0 start with an unused opcode (`FC`), the number of
 the call and an RTS. The interpreter passes it to `bios_trap` with the registers of the
 guest in `g_cpu`. The variables stay where the card has them, as games
 use them directly. Reads from the disc and copies to and from ADPCM RAM stop for each
 event and go on after it, so games still get their VBlanks. They are charged about
 a fifth of the time that the card takes, plus the time of the drive.
+
+Yuna copies the operands of the JMPs at $E063 (EX_JOYSNS) and $E0E1 (PSG_DRIVER) to calls in its VBlank
+handler. With traps there it called $6021 and $604B in its own code and stayed black on the way to the title.
+These two entries now jump to traps one page higher. The opening after START reads 32 sectors straight to VRAM.
+In this mode ($FF) the drive supplies the exact length. Stopping at the 16-bit byte count of zero left the previous
+tiles in place. `tests/cdcopy.py` checks both indirect calls and all 65536 bytes of that transfer.
 
 BIOS code runs at 5 to 6 cycles per instruction, mostly because it is not in the instruction cache (1 KiB, about 26 cycles per
 line of 32 bytes). So what matters is how many lines a call touches:

@@ -1,6 +1,6 @@
 /* The CD BIOS of the System Card in native code.
  *
- * Bank 0 has the usual entry points at $E000, but each is only a trap: an unused
+ * Bank 0 has the usual entry points at $E000, leading to traps: an unused
  * opcode, the number of the call and an RTS. The interpreter passes it to bios_trap
  * with the guest registers in g_cpu. Variables of the BIOS are where the card keeps
  * them, since games read and write them: $20E6-$20FF and $2200-$22FF. Bank 1 has only
@@ -85,15 +85,35 @@ u8 bios_missing[CALLS];
  * that are used in either do not overlap. */
 u8 bios_bank[0x2000] __attribute__((aligned(4)));
 
+/* Yuna copies the JMP operands of these entries into JSRs in its VBlank
+ * handler. Move the traps one page past the entry table. */
+static void install_jump(int n)
+{
+  u8 *p = bios_bank + n * 3;
+  u16 to = ENTRY(n) + 0x100;
+  p[0x100] = BIOS_OPCODE;
+  p[0x101] = n;
+  p[0] = 0x4C;
+  p[1] = to;
+  p[2] = to >> 8;
+}
+
+/* Keep this one-time code away from the interrupt handlers in the
+ * V810 instruction cache layout. */
+static void __attribute__((noinline, section(".text.bios"))) install_jumps(void)
+{
+  install_jump(EX_JOYSNS);
+  install_jump(PSG_DRIVER);
+}
+
 void bios_install(void)
 {
   u8 *const bank = bios_bank;
-  fill32(bank, 0x60606060, sizeof(bios_bank));
+  fill32(bank, 0x60606060, sizeof(bios_bank));  /* includes the RTS after each trap */
   for (int n = 0; n < CALLS; ++n) {
     u8 *p = bank + n * 3;
     p[0] = BIOS_OPCODE;
     p[1] = n;
-    p[2] = 0x60;
   }
   /* The end of the table is also where a reset starts, in fast mode. */
   u8 *p = bank + (ENTRY(RESET) & 0x1FFF);
@@ -107,7 +127,6 @@ void bios_install(void)
     p = bank + (TRAP(n) & 0x1FFF);
     p[0] = BIOS_OPCODE;
     p[1] = n;
-    p[2] = 0x60;
   }
   bank[RTI_AT & 0x1FFF] = 0x40;
   p = bank + (PRINT_AT & 0x1FFF);
@@ -141,6 +160,7 @@ void bios_install(void)
   bank[0x1EC3] = 0;
   bank[0x1FF4] = 0x68;
   bank[0x1FF5] = 0x80;
+  install_jumps();
 }
 
 /* ---- the guest ---- */
@@ -768,7 +788,11 @@ static int read_piece(void)
     need = rd.banks ? 0x2000 : rd.rest << 11;
     set_word(0x20F8, need);
   }
-  n = least(least(need, n), (LEFT / CD_BYTE_CYCLES + 2) & ~1);
+  /* In sector mode the drive gives exactly the data for VRAM. A full
+   * 32-sector load starts with zero in the 16-bit byte counter. */
+  if (rd.vram != 0xFF)
+    n = least(need, n);
+  n = least(n, (LEFT / CD_BYTE_CYCLES + 2) & ~1);
   if (!n)
     return 0;
   if (rd.vram) {

@@ -115,6 +115,17 @@ def program():
     emit(0xA2, 8, *take(5), 0xE6, 0x1F, 0xCA, 0xD0, 0xEE)
     emit(*ack, *ack)	# status and message
     step()
+    # Yuna loads the full 64 KiB of VRAM, then calls the addresses inside
+    # the System Card's JMPs. JSR to a JMP (indirect) uses the same targets.
+    read(DATA_SECTOR, 32, 0, 0xFF)
+    step()
+    put(0x20E7, 0x80)
+    put(0x22D4, 7)
+    for entry in (0xE063, 0xE0E1):
+        emit(0xA0, 0, 0x20, *W16(0x4000 + len(b) + 7), 0x80, 3, 0x6C, *W16(entry + 1))
+        if entry == 0xE063:
+            emit(0x8C, *W16(STEP + 1))  # EX_JOYSNS returns Y = 5
+    step()
     emit(0x80, 0xFE)
     assert len(b) < 0x1800
     return b, steps
@@ -166,6 +177,18 @@ def run(path, defs, frames, program=program, options=()):
     return ram, bank, seen, steps, sym
 
 
+def state(path):
+    data = (path / "state").read_bytes()
+
+    def chunk(name):
+        i = data.index(name) + len(name)
+        return data[i+4:i+4+struct.unpack_from("<I", data, i)[0]]
+    vram = chunk(b"\x04VRAM")
+    assert len(vram) == 0x20000
+    # vdcline.c keeps copies of the sprite table in the last 512 words, which a PC Engine does not have.
+    return vram[:0x1FC00] + bytes(0x400), chunk(b"palette_table")[:1024]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--frames", type=int, default=3400)
@@ -173,6 +196,7 @@ def main():
     args = p.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         ram, bank, seen, steps, sym = run(Path(tmp) / "run", args.defs, args.frames)
+        vram, _ = state(Path(tmp) / "run")
     assert steps in seen, f"stopped in step {max(seen, default=0)} of {steps}"
     first, big = DATA[:RAM_LEN], DATA[8*2048:8*2048+BIG_LEN]
     adpcm = ram[sym["_samples"]:][:0x10000]
@@ -184,6 +208,9 @@ def main():
     assert pages[0x8000:0x8000+BIG_LEN] == big, "disc to RAM"
     own = DATA[OWN_SECTOR*2048:][:3 * 2048]
     assert bank(OWN_BANK)[1:1+len(own)] == own, "disc to RAM without the BIOS"
+    assert vram[:65536] == DATA[:65536], "32 sectors to VRAM"
+    assert ram[STEP + 1] == 5, "indirect EX_JOYSNS"
+    assert ram[0x22D4] == 0x87, "indirect PSG_DRIVER sets tempo"
     print("CD BIOS copies passed")
 
 

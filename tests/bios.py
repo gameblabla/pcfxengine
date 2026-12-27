@@ -17,7 +17,7 @@ import struct
 import tempfile
 
 import cdcopy
-from cdcopy import DATA_SECTOR, STEP, W16
+from cdcopy import DATA_SECTOR, STEP, W16, state
 
 LOG_BANK, RECORD, PER_BANK = 0x68, 256, 32
 # Registers and flags at 0, the zero page from $F0 at 16, $2200 from 32 on
@@ -262,18 +262,6 @@ def program():
     assert len(b) < 0x3C00, len(b)
     assert LOG_BANK + (len(names) - 1) // PER_BANK < 0x74
     return b, 1
-
-
-def state(path):
-    data = (path / "state").read_bytes()
-
-    def chunk(name):
-        i = data.index(name) + len(name)
-        return data[i+4:i+4+struct.unpack_from("<I", data, i)[0]]
-    vram = chunk(b"\x04VRAM")
-    assert len(vram) == 0x20000
-    # vdcline.c keeps copies of the sprite table in the last 512 words, which a PC Engine does not have.
-    return vram[:0x1FC00] + bytes(0x400), chunk(b"palette_table")[:1024]
 
 
 def vdc_registers(ram):
