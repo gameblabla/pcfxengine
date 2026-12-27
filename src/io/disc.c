@@ -231,7 +231,9 @@ void disc_query(const u8 *c, u8 *to, u32 n)
   command();
 }
 
+#if HWTESTS
 u32 disc_state(void) { return state << 24 | attempt << 16 | reads << 8 | was_reset; }
+#endif
 
 int disc_busy(void) { return state != OVER && state != FAILED; }
 

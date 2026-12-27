@@ -247,7 +247,8 @@ before does so too if it gets a `nop` in the same places, so it is a matter of t
 The end of the table's transfer can set its flag a second time on a PC Engine, if the guest reads the status right then. That is left out.
 
 Lost fields of 2800, old and new, mean of five layouts: Valis 56 and 59, Asuka 119 and 127, Fray 102 and 107. Dracula X 8 and 8, Sapphire 387 and 390 (three layouts). The layouts differ by up to 18.
-The Arcade build had 1 KiB left, so the new code is compiled for size, and that build has 200 instead of 220 `JIT_CHUNKS`.
+The Arcade build had 1 KiB left, so the new code is compiled for size. Without the hardware tests and with `-Oz` for the BIOS, the drive,
+the sound driver, the menu and saves it got back 14 KiB, of which 10 went to `JIT_CHUNKS` (220 again). Sapphire loses as many fields as before.
 
 The patterns of sprites have no such protection. `tests/sprites.py` checks this.
 
@@ -589,6 +590,8 @@ routines in `vdc.S` and `memintf.S` for this: if an interrupt comes there, `irq_
 `copy_up` is outside of the range that `irq_kick` looks at, so C code may use it. Assembly with a live countdown has to call `_cpu_kick_check` after it.
 
 ## Hardware tests and the stop screen
+
+`make cd HWTESTS=1` builds a disc with these. Others leave them out, with their entry in the menu, and only return from an NMI (`src/stop.h`).
 
 The first screens show the date and hash of the commit, with a + if the source was changed since.
 
@@ -976,6 +979,9 @@ interpreter alone with `MAKEFLAGS=CPU_CORE=asm python3 tests/...`.
 Only "Chips and pictures", 27 differences.
 
 - N01 to N05: see NMIs on a console.
+- Revision c269992 stopped in C01 with an illegal opcode (ECR FF90) at `_held`, behind the code that the test wrote. It clears 3 entries of the cache
+  from 127 on, and clears end at 127, so the entry with the new return was old. The CPU ran on through the zeros behind the buffer. That is a mistake of the
+  test, which now puts returns everywhere. The translator clears all of the cache.
 - Interrupts were alive to the end (the last line has 0 after IRQ), and the lines of picture P2 wave. So they were not lost to
   the chip tests as such; the first recording had them gone after "Everything".
 - C18, C19: clearing entries of the instruction cache does as told, but ends at entry 127 and does not go on at 0. C02 fits that: its

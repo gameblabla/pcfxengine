@@ -4,7 +4,7 @@
     tests/hwtest.py --write    make that file, after a change of the tests or the emulator, then build again
 
 The results that the console shows are compared with that file, so it has to be up to date before a disc is burned.
-Needs a build of the disc ("make cd CD_MEMORY=both"). Options for the emulator can be set in the environment."""
+Needs a build of the disc with them ("make cd HWTESTS=1"). Options for the emulator can be set in the environment."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os

@@ -85,7 +85,11 @@ void ui_vdc_irq_handler(void)
 
 void ui_7upb_setup(void)
 {
+#if HWTESTS
   irq_set_raw_handler(LVL_7UPB, stop_vblank);	/* calls ui_vdc_irq_handler */
+#else
+  irq_set_handler(LVL_7UPB, ui_vdc_irq_handler);
+#endif
   irq_level_enable(LVL_7UPB);
 
   /* Clears VRAM. Then only the timing matters, for a VBlank interrupt. */
@@ -400,7 +404,7 @@ static const struct { char *name; u8 cd, card; } items[] = {
 };
 /* Below the games */
 enum { SPEED = sizeof(items) / sizeof(items[0]), SAVE_TO, BOOT_DISC, TESTS = BOOT_DISC };
-#define ENTRIES (int)(BOOT_DISC + (DISC_PART == 2 || (DISC_PART == 1 && !again)))
+#define ENTRIES (int)(BOOT_DISC + (DISC_PART == 2 || (HWTESTS && DISC_PART == 1 && !again)))
 /* The Arcade Card took the memory of the HuCard. */
 #define FIRST(again) (CD_OR_HUCARD && PCE_CD_MEMORY == 2 && (again))
 
@@ -501,7 +505,7 @@ static int ask_disc(char *one, char *two)
   return wait_button(BUTTON_I | BUTTON_II) & BUTTON_I;
 }
 
-#if DISC_PART == 1
+#if HWTESTS && DISC_PART == 1
 /* Put the hardware tests in place of the second program and start them. They end with a reset. */
 static void tests(void)
 {
@@ -543,7 +547,7 @@ static int menu(int again)
       if(at < FIRST(again)) at = ENTRIES - 1;
     } else if(at == SPEED) LOW8(LOW_CD_1X) ^= 1;
     else if(at == SAVE_TO) ask_place(0);
-#if DISC_PART == 1
+#if HWTESTS && DISC_PART == 1
     else if(at == TESTS) {
       /* The next menu would go on with the program that this replaced. */
       tests();

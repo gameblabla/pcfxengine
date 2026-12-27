@@ -793,6 +793,10 @@ static KEEP u32 c_changed(int entries)
     return entries == -1 ? bad_at : bad_version;
   bad_at = bad_version = 0;
   int irq = irq_disable();
+  /* Old code from the cache may have no return at its end. Whatever runs on finds one here. */
+  for (int i = 0; i < 1024; ++i)
+    code[i] = 0x181F;
+  __asm__ volatile ("ldsr %0, chcw" : : "r"(0x8003));
   for (int at = 0; at < 1000; at += 7) {
     u16 *p = code + at;
     for (int v = 0; v < 3; ++v) {
@@ -809,6 +813,8 @@ static KEEP u32 c_changed(int entries)
         bad_version += 1 << v * 8;
       }
     }
+    for (int i = 0; i < 8; ++i)
+      p[i] = 0x181F;
   }
   __asm__ volatile ("ldsr %0, chcw" : : "r"(128 << 8 | 3));
   irq_restore(irq);

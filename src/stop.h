@@ -1,5 +1,6 @@
 #ifndef FXENG_STOP_H_
 #define FXENG_STOP_H_
+#if HWTESTS
 /* See stop.S */
 enum { STOP_EXCEPTION = 1, STOP_STUCK, STOP_ASKED };
 void stop_exception(void);
@@ -20,4 +21,16 @@ void stop_result(int result);	/* of the last one: 1 good, 2 failed, 3 tried agai
 /* disc.c and cdrom.c: what they are waiting for, as bytes of a word */
 u32 disc_state(void);
 u32 cd_state(void);
+#else
+/* Builds without the hardware tests have no screen for a program that cannot go on. An NMI after a misaligned load is still
+ * nothing to stop for: the BIOS jumps here, and would never return. See EMULATION.md. */
+static inline void stop_init(void)
+{
+  *(volatile u16*)0x7FF4 = 0x6400;	/* RETI */
+  cache_clear(0, 128);
+}
+#define stop_watch(pad) ((void)0)
+#define stop_command(cdb) ((void)0)
+#define stop_result(result) ((void)0)
+#endif
 #endif
