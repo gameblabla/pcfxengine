@@ -2556,6 +2556,7 @@ static int emit(const Ins *i, int n)
 #endif
     break;
   case ST0: li(i->arg, 7); jump(JAL, vdc_w_sel); break;
+#if PCE_CD_MEMORY
   case ST1: case ST2: {
     /* Yuna rewrites the next raster line in the operands. */
     int pair = i->kind == ST1 && n && i[1].kind == ST2 && !i[1].label;
@@ -2582,6 +2583,23 @@ static int emit(const Ins *i, int n)
     vdc_late_note();
     return 1;
   }
+#else
+  /* HuCard code is read-only. Keep the smaller emitter and its cache layout. */
+  case ST1:
+    if(n && i[1].kind == ST2 && !i[1].label) {
+      r3(ORI, i->arg | (i[1].arg << 8), 0, 7);
+      vdc_late(i + 1);
+      jump(JAL, vdc_w_pair);
+      vdc_late_note();
+      return 1;
+    }
+    li(i->arg, 7);
+    vdc_late(i);
+    jump(JAL, vdc_w_lo);
+    vdc_late_note();
+    break;
+  case ST2: li(i->arg, 7); vdc_late(i); jump(JAL, vdc_w_hi); vdc_late_note(); break;
+#endif
   case TII: if(vram_word(i)) {
     vdc_late(i);
     jump(JAL, vdc_copy);
