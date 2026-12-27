@@ -662,19 +662,28 @@ To try the handler, `PCFXEMU_MISALIGN=3` makes pcfxemu raise an NMI at each of t
 
 ### Clears from an entry past 127 on: C20 to C29
 
-ZFighter 3D works on a console. It unpacks itself over its loader, then writes 0, `FFFF8001` and 2 to CHCW, as the startup code of libpcfx does.
-`FFFF8001` clears from entry 4095 on, which according to the manual clears nothing. pcfxemu starts at entry 0 then (9461d73), since the game does not
-start there otherwise. These tests measure it on all 128 entries, with the first entry that had new code, the last and how many:
-`007F0080` is all, `FFFF0000` none.
+These clear the cache in several ways and look at all 128 entries. The result has the first entry that had new code, the last and how many:
+`007F0080` is all, `FFFF0000` none. C20 clears nothing and C21 all (`00008003`), to check the test itself.
 
-- C20 clears nothing and C21 all (`00008003`). If these differ, the others say nothing.
-- C22 does what ZFighter does, so it should be `007F0080` on a console. C23 only turns the cache off and on: if that clears, pcfxemu has the wrong reason.
-- C24 to C26: `FFFF8001`, `FFFF8003` and 128 entries from 128 on, with the cache on before.
-- C27, C28: 1 entry from 4095 and 4 from 130. pcfxemu's results are a guess: `7F7F0001` and `02050004` would mean that only the lower 7 bits count, `FFFF0000` nothing.
-- C29: 4095 entries from 0 on.
+Results of the console, 2026-12-27 (revision 0c56bbb, 24 differences from pcfxemu 9461d73):
 
-No result of a console yet. The emulator itself always clears 128 from 0 on. The tests are only in the separate program, so builds without
-`HWTESTS=1` are the same as before. With it the Arcade build has 212 `JIT_CHUNKS` instead of 220, as it no longer fit.
+- C22 to C28: a clear that starts past entry 127 clears nothing, as the manual says. That includes `FFFF8001`, which the startup code of libpcfx and
+  the loader of ZFighter 3D write (`movea` extends the sign of `0x8001`). Use `ori 0x8001` to clear all, as we do. C23: off and on clears nothing either.
+- ZFighter 3D works on a console all the same, as its loader is never in the cache: the BIOS starts a program with the cache off. The loader turns it on
+  right before it jumps to its copy, and these last words come from the prefetch queue, not through the cache. pcfxemu put them into the cache, and
+  9461d73 hid that with a clear that does not exist. The rule for the queue (its 4 words, or up to a jump) is derived from the game, not measured directly.
+- C01, C02, C14 to C17: 2 failures, both for the code that goes from entry 127 on into 0 and 1, which are not cleared. pcfxemu had none,
+  as a miss there replaced words behind it that were already valid. The console keeps them.
+- pcfxemu now gives the console's result for all of C01, C02 and C14 to C29. Its timing did not change.
+
+Still different, and not in pcfxemu:
+
+- C04, C05, C07 to C11 and K03: 1 clock per round of the loop. Not the alignment: it was the same loops on discs with other addresses. 1 clock more
+  for a taken branch after a load, store, port access or `mul` fits all of these, but then more rows of FE_game's console tests fail (page 7: 11 instead of 2, fe_lab: 7
+  instead of 3), so that is not the rule. C12 (no cache) is also 1 more, and K04 takes 4 more per word.
+- N01 to N11: NMIs after misaligned loads. N06 to N08 have one in exactly every second round (124999 of 250000), N09 one per round of three loads, N10 and N11 one in two rounds,
+  N01 to N04 one in 8 to 9 loads. N05 and N12 (aligned) have none. That looks like a shortest time between two NMIs, but does not explain why games ran for minutes
+  until the first one.
 
 ## Regression test
 
