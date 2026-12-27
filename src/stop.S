@@ -1,12 +1,30 @@
 /* What to do when the program cannot go on: keep all registers and show them, see stop.c. Shared with src/hwtest.
  *
- * The BIOS sends the CPU to these places in RAM for a division by zero, an FPU error, an NMI or an exception in a handler, TRAP
+ * The BIOS sends the CPU to places in RAM for a division by zero, an FPU error, an NMI or an exception in a handler, TRAP
  * 16-31, and illegal opcodes. Its own code there never returns, so without this the picture just stays as it is while the
  * drive plays on. */
 #include "low.h"
 	.section .text
 	.balign	4
-	.global	_stop_exception, _stop_vblank
+	.global	_stop_exception, _stop_vblank, _stop_nmi
+
+	/* A console raises an NMI now and then, seen twice right after a load from an address that is not a multiple of its size
+	 * (Fray stopped in _rt_stx). We make such loads all the time, as the CPU ignores the lower bits. The load is complete by
+	 * then, so count it and go on. An exception in a handler comes here too, with another code. */
+_stop_nmi:
+	st.w	r1, LOW_NMI+8[r0]
+	stsr	ecr, r1
+	shr	16, r1
+	xori	0xFFD0, r1, r1
+	bne	1f
+	ld.w	LOW_NMI[r0], r1
+	add	1, r1
+	st.w	r1, LOW_NMI[r0]
+	stsr	fepc, r1
+	st.w	r1, LOW_NMI+4[r0]
+	ld.w	LOW_NMI+8[r0], r1
+	reti
+1:	ld.w	LOW_NMI+8[r0], r1
 
 	/* The registers to LOW_STOP, without a stack, as sp may be what is wrong */
 _stop_exception:

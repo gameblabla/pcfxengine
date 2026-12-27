@@ -267,22 +267,24 @@ void drive_start(void)
 /* ---- the bus ---- */
 static u32 t_toc(int i) { return i ? data_at << 8 | audio_track : tracks[0] << 8 | tracks[1]; }
 
-static u32 worst[6];
+static u32 worst[6], mean[6];	/* of 64 */
 static u32 t_unit(int i)
 {
   static const u8 c[6];
   if (i)
-    return worst[i - 1];
+    return i > 6 ? mean[i - 7] >> 6 : worst[i - 1];
   u32 bad = 0;
   for (int k = 0; k < 6; ++k)
-    worst[k] = 0;
+    worst[k] = mean[k] = 0;
   for (int n = 0; n < 64; ++n) {
     if (raw(c, 6, 0, 0))
       ++bad;
     u32 *t = &took.bsy;
-    for (int k = 0; k < 6; ++k)
+    for (int k = 0; k < 6; ++k) {
+      mean[k] += t[k];
       if (t[k] > worst[k])
         worst[k] = t[k];
+    }
     delay(1000 + n * 300);
   }
   return bad;
@@ -595,6 +597,12 @@ const struct test drive_tests[] = {
   {"D07", "to STATUS", t_unit, 4, 1},
   {"D08", "to MESSAGE", t_unit, 5, 1},
   {"D09", "to free", t_unit, 6, 1},
+  {"D51", "mean BSY", t_unit, 7, 1},
+  {"D52", "COMMAND", t_unit, 8, 1},
+  {"D53", "6 bytes", t_unit, 9, 1},
+  {"D54", "STATUS", t_unit, 10, 1},
+  {"D55", "MESSAGE", t_unit, 11, 1},
+  {"D56", "free", t_unit, 12, 1},
   {"D10", "SEL held", t_slow, HOLD, 0},
   {"D11", "slow bytes", t_slow, GAP, 0},
   {"D12", "slow stat.", t_slow, STATUS, 0},
@@ -626,4 +634,4 @@ const struct test drive_tests[] = {
 };
 const int drive_count = sizeof(drive_tests) / sizeof(drive_tests[0]);
 /* D01-D25 use the bus and read, D30-D36 play music, D37-D43 mix. Each part works without the others. */
-const int drive_music = 24, drive_mixed = 31;
+const int drive_music = 30, drive_mixed = 37;

@@ -3,6 +3,7 @@
 /* See stop.S */
 enum { STOP_EXCEPTION = 1, STOP_STUCK, STOP_ASKED };
 void stop_exception(void);
+void stop_nmi(void);
 void stop_vblank(void);
 void stop_show(void);
 void stop_init(void);	/* catch exceptions */

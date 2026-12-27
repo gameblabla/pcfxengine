@@ -219,16 +219,11 @@ static int unpark(int bank);
 static int new_table(void);
 #endif
 
+/* All of it. Changed code on a console was still the old code in 130 of 429 cases when only its own entries were cleared, and in
+ * 3 with all entries (C01 and C02 of the hardware tests). It takes 309 clocks, and 43 for one entry. */
 static void clear_icache(void)
 {
   __asm__ volatile("ldsr %0, chcw" : : "r"(0x8003));
-}
-
-/* Only the start of a new block can be in the cache already, fetched ahead at
- * the end of the last one. */
-static void clear_icache_at(u32 host)
-{
-  __asm__ volatile("ldsr %0, chcw" : : "r"((host >> 3 & 0x7F) << 20 | 6 << 8 | 3));
 }
 
 /* An entry of the tables has no block any more. */
@@ -3534,7 +3529,7 @@ void jit_changed(u16 pc, u16 *head)
   }
   /* Others may jump here. */
   out = head;
-  clear_icache_at((u32)head);
+  clear_icache();
   jump(JAL, rt_exit);
   put16(pc);
 }
@@ -3773,7 +3768,7 @@ static void drop_block(s16 *entry, u16 pc)
   forgotten(entry);
   u16 *keep = out;
   out = BLOCK(e);
-  clear_icache_at((u32)out);
+  clear_icache();
   jump(JAL, rt_exit);
   put16(pc);
   out = keep;
@@ -4170,11 +4165,8 @@ static u32 translate(u16 pc, u32 tab)
     }
   }
 #endif
-  if(cache_old) {
-    clear_icache();	/* what was here before the last flush */
-    cache_old = 0;
-  }
-  clear_icache_at(start);
+  cache_old = 0;
+  clear_icache();
   return (u32)BLOCK(*e);
 }
 

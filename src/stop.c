@@ -25,8 +25,9 @@ void stop_init(void)
 {
   seen = held = stuck = 0;
   LOW8(LOW_STOP_ASK) = 0;
+  LOW32(LOW_NMI) = LOW32(LOW_NMI + 4) = 0;
   for(u32 at = 0x7FEC; at <= 0x7FFC; at += 4) {
-    u32 d = (u32)stop_exception - at;
+    u32 d = (u32)(at == 0x7FF4 ? stop_nmi : stop_exception) - at;
     ((volatile u16*)at)[0] = 0xA800 | (d >> 16 & 0x3FF);	/* JR */
     ((volatile u16*)at)[1] = d;
   }
@@ -86,12 +87,15 @@ void stop_show(void)
   row = 0;
   printstr("STOPPED:", 0, 8, 0);
   printstr(kinds[r[0] & 3], 9, 8, 0);
+  printstr("NMI", 24, 8, 0);
+  column = 28;
+  hex(LOW32(LOW_NMI), 4);
   ++row;
   printstr(REVISION, 0, 16, 0);
   ++row;
   line("ECR"); hex(r[32], 8); hex(r[37], 8);
   line("EI"); hex(r[33], 8); hex(r[34], 8);
-  line("FE"); hex(r[35], 8); hex(r[36], 8);
+  line("FE"); hex(r[35], 8); hex(r[36], 8); hex(LOW32(LOW_NMI + 4), 8);	/* the last is that of the NMI above */
   for(int i = 1; i < 32; ++i) {
     if(i % 3 == 1) {
       line("R");

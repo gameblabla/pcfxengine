@@ -2,15 +2,19 @@
 static const u32 ref[] = {
   0x00000000,	/* A01 VRAM */
   0x913957C7,	/* A02 steps */
-  0x876E1F5D,	/* A03 in turn */
+  0x22476F8C,	/* A03 in turn */
   0x40C090C6,	/* A04 bytes */
   0x12345678,	/* A05 $8000 */
-  0x0000044B,	/* A06 wr off */
-  0x000004D3,	/* A07 wr display */
-  0x0000044B,	/* A08 wr VBlank */
-  0x000006BE,	/* A09 rd off */
-  0x000006BE,	/* A10 rd display */
-  0x000006BE,	/* A11 rd VBlank */
+  0x00120034,	/* A43 written */
+  0x00560078,	/* A44 written */
+  0x12345678,	/* A45 read */
+  0x9A000000,	/* A46 read */
+  0x00000449,	/* A06 wr off */
+  0x000004D1,	/* A07 wr display */
+  0x00000449,	/* A08 wr VBlank */
+  0x000006A8,	/* A09 rd off */
+  0x000006A8,	/* A10 rd display */
+  0x000006A8,	/* A11 rd VBlank */
   0x00150015,	/* A12 RCR 40 */
   0x00160016,	/* A13 RCR 41 */
   0x00750075,	/* A14 RCR A0 */
@@ -30,21 +34,21 @@ static const u32 ref[] = {
   0x00000000,	/* A28 RCR 1 bef. */
   0x00000000,	/* A29 RCR same */
   0x45284EAE,	/* A30 DMA + + */
-  0x00000897,	/* A31 its ticks */
+  0x00000894,	/* A31 its ticks */
   0x44E9965E,	/* A32 DMA - + */
   0x2D69F20B,	/* A33 DMA + - */
   0xF393CBF9,	/* A34 DMA - - */
   0x2FB86BD5,	/* A35 DMA displ. */
-  0x00004C13,	/* A36 its ticks */
-  0x000800F0,	/* A37 SATB auto */
-  0x000800F1,	/* A38 SATB once */
+  0x00004C0F,	/* A36 its ticks */
+  0x000800EC,	/* A37 SATB auto */
+  0x000800F0,	/* A38 SATB once */
   0x0048FFFF,	/* A39 collision */
   0x0048FFFF,	/* A40 16 sprites */
-  0x00480047,	/* A41 17 sprites */
-  0x0002EBE7,	/* A42 8 fields */
+  0x00480048,	/* A41 17 sprites */
+  0x0002EBE6,	/* A42 8 fields */
   0x00000000,	/* B01 VRAM */
   0x913957C7,	/* B02 steps */
-  0x876E1F5D,	/* B03 in turn */
+  0x22476F8C,	/* B03 in turn */
   0x40C090C6,	/* B04 bytes */
   0x12345678,	/* B05 $8000 */
   0x00150015,	/* B12 RCR 40 */
@@ -52,50 +56,67 @@ static const u32 ref[] = {
   0x01060106,	/* B18 VBlank 0 */
   0x00150015,	/* B19 VBlank 1 */
   0x45284EAE,	/* B30 DMA + + */
-  0x00000899,	/* B31 its ticks */
-  0x000800F0,	/* B37 SATB auto */
+  0x00000895,	/* B31 its ticks */
+  0x000800F1,	/* B37 SATB auto */
   0x0048FFFF,	/* B39 collision */
-  0x00480048,	/* B41 17 sprites */
+  0x00480047,	/* B41 17 sprites */
   0x00000000,	/* E01 palette */
   0x01060000,	/* E02 lines */
   0x01060000,	/* E03 last,first */
-  0x00002390,	/* E04 100 lines */
+  0x0000238E,	/* E04 100 lines */
   0x00CB00CA,	/* E05 display */
   0x00000000,	/* E06 fields */
-  0x00000DC0,	/* T01 period 204 */
+  0x00000DBF,	/* T01 period 204 */
   0x00003817,	/* T02 period 50 */
   0x000000C8,	/* T03 counter */
   0x00000061,	/* T04 control */
   0x00440400,	/* I01 masked */
   0x000A007A,	/* I02 raster */
   0x00000000,	/* C01 changed, 3 */
+  0x00000000,	/* C14 place */
+  0x00000000,	/* C15 version */
   0x00000000,	/* C02 changed,128 */
+  0x00000000,	/* C16 place */
+  0x00000000,	/* C17 version */
+  0x0F070301,	/* C18 clear 16 */
+  0x0F070301,	/* C19 clear 125 */
   0x00000A73,	/* C03 nop */
-  0x00000A7A,	/* C04 load */
-  0x00000CBD,	/* C05 store */
-  0x000017FE,	/* C06 div */
-  0x000014DF,	/* C07 mul */
-  0x00000EDA,	/* C08 in 400 */
-  0x00000ED9,	/* C09 in 300 */
-  0x00000EDA,	/* C10 in 602 */
-  0x0000085D,	/* C11 out 500 */
-  0x000006E8,	/* C12 no cache */
+  0x00000B85,	/* C04 load */
+  0x00000BB0,	/* C05 store */
+  0x000017FF,	/* C06 div */
+  0x000014DE,	/* C07 mul */
+  0x00000DB4,	/* C08 in 400 */
+  0x00000DB5,	/* C09 in 300 */
+  0x00000DB5,	/* C10 in 602 */
+  0x00000752,	/* C11 out 500 */
+  0x0000065F,	/* C12 no cache */
+  0x00000000,	/* N01 NMI ld.w */
+  0x00000000,	/* N02 NMI ld.h */
+  0x00000000,	/* N03 2 pages */
+  0x00000000,	/* N04 with timer */
+  0x00000000,	/* N05 aligned */
   0x00000000,	/* K01 KRAM */
   0x00000000,	/* K02 with timer */
-  0x00000807,	/* K03 write */
-  0x0000115D,	/* K04 read */
+  0x00000898,	/* K03 write */
+  0x0000115A,	/* K04 read */
   0x00000003,	/* K05 ADPCM */
-  0x0002D6EB,	/* K06 to half */
-  0x0005AEEE,	/* K07 to end */
+  0x0002D6AA,	/* K06 to half */
+  0x0005AEAD,	/* K07 to end */
   0x00000103,	/* D01 tracks */
   0x00020E03,	/* D02 data,music */
   0x00000000,	/* D03 ready x64 */
   0x00001059,	/* D04 us to BSY */
-  0x00000019,	/* D05 to COMMAND */
-  0x000002E7,	/* D06 6 bytes */
-  0x00002B2C,	/* D07 to STATUS */
-  0x00000040,	/* D08 to MESSAGE */
-  0x000000A6,	/* D09 to free */
+  0x0000001C,	/* D05 to COMMAND */
+  0x000002D7,	/* D06 6 bytes */
+  0x00002B2D,	/* D07 to STATUS */
+  0x00000041,	/* D08 to MESSAGE */
+  0x000000A4,	/* D09 to free */
+  0x00000920,	/* D51 mean BSY */
+  0x00000017,	/* D52 COMMAND */
+  0x000002CE,	/* D53 6 bytes */
+  0x00002B2A,	/* D54 STATUS */
+  0x00000040,	/* D55 MESSAGE */
+  0x0000009A,	/* D56 free */
   0x00000000,	/* D10 SEL held */
   0x00000000,	/* D11 slow bytes */
   0x00000000,	/* D12 slow stat. */
@@ -104,11 +125,11 @@ static const u32 ref[] = {
   0x00000000,	/* D15 SEL 2ms */
   0x00000000,	/* D16 SEL 20ms */
   0x00000000,	/* D17 reset */
-  0x00000040,	/* D18 its fields */
+  0x0000003F,	/* D18 its fields */
   0x00000000,	/* D20 read 1 */
-  0x00000024,	/* D21 its fields */
+  0x00000022,	/* D21 its fields */
   0x00000000,	/* D22 read 32 */
-  0x00000017,	/* D23 its fields */
+  0x00000018,	/* D23 its fields */
   0x00000000,	/* D24 same data */
   0x00000000,	/* D25 with timer */
   0x00000000,	/* D30 D8 scene */
@@ -117,8 +138,8 @@ static const u32 ref[] = {
   0x00000000,	/* D33 slow polls */
   0x00000000,	/* D34 read ahead */
   0x00000000,	/* D35 D8 plays */
-  0x0000002F,	/* D36 its fields */
-  0x00000009,	/* D37 music ends */
+  0x0000002E,	/* D36 its fields */
+  0x00024070,	/* D37 music ends */
   0x00000009,	/* D38 with timer */
   0x00000000,	/* D40 mix */
   0x00000000,	/* D41 with timer */

@@ -553,14 +553,10 @@ _rt_exit:
 	andi	0x03FF, r10, r10
 	ori	0xA800, r10, r10
 	st.h	r10, 0[r19]
-	/* Clear the two cache entries it may touch. */
-	mov	r19, r10
-	shr	3, r10
-	andi	0x7F, r10, r10
-	shl	20, r10
-	movea	0x203, r10, r10
+	ori	0x8003, r0, r10		/* see clear_icache */
 	ldsr	r10, chcw
 	jmp	[r13]
+	.space	10		/* what follows keeps its place in the cache */
 
 /* An event falls inside the block: PC, cost. The block follows right after,
  * starting with a 4-byte ADDI and maybe a load before it tests the flags. Let the block finish
