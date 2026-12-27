@@ -660,6 +660,22 @@ To try the handler, `PCFXEMU_MISALIGN=3` makes pcfxemu raise an NMI at each of t
   D51 to D56 now give the mean as well, before pcfxemu follows that.
 - KRAM is 8% slower to write and 14% to read than in pcfxemu, ports about 8%.
 
+### Clears from an entry past 127 on: C20 to C29
+
+ZFighter 3D works on a console. It unpacks itself over its loader, then writes 0, `FFFF8001` and 2 to CHCW, as the startup code of libpcfx does.
+`FFFF8001` clears from entry 4095 on, which according to the manual clears nothing. pcfxemu starts at entry 0 then (9461d73), since the game does not
+start there otherwise. These tests measure it on all 128 entries, with the first entry that had new code, the last and how many:
+`007F0080` is all, `FFFF0000` none.
+
+- C20 clears nothing and C21 all (`00008003`). If these differ, the others say nothing.
+- C22 does what ZFighter does, so it should be `007F0080` on a console. C23 only turns the cache off and on: if that clears, pcfxemu has the wrong reason.
+- C24 to C26: `FFFF8001`, `FFFF8003` and 128 entries from 128 on, with the cache on before.
+- C27, C28: 1 entry from 4095 and 4 from 130. pcfxemu's results are a guess: `7F7F0001` and `02050004` would mean that only the lower 7 bits count, `FFFF0000` nothing.
+- C29: 4095 entries from 0 on.
+
+No result of a console yet. The emulator itself always clears 128 from 0 on. The tests are only in the separate program, so builds without
+`HWTESTS=1` are the same as before. With it the Arcade build has 212 `JIT_CHUNKS` instead of 220, as it no longer fit.
+
 ## Regression test
 
 Run `python3 tests/headless.py` with the toolchain set up as above

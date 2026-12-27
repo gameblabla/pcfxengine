@@ -25,7 +25,11 @@
 #define JIT_TABLES 24
 #endif
 #ifndef JIT_CHUNKS
+#if HWTESTS && PCE_CD_MEMORY == 2
+#define JIT_CHUNKS 212	/* the stop screen needs room too */
+#else
 #define JIT_CHUNKS 220
+#endif
 #endif
 /* Jumps from a block to an older one, see unlink_old */
 #ifndef JIT_LINKS

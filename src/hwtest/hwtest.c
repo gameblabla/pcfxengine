@@ -850,6 +850,87 @@ static KEEP u32 c_entries(int entry)
   return result;
 }
 
+/* Which entries of the cache three writes to CHCW clear. ZFighter 3D works on a console, but in pcfxemu only if its FFFF8001 clears
+ * all, where the manual says that nothing is cleared from an entry past 127 on. It turns the cache off before that and on after it,
+ * so any of the three could be what does it. 64 entries at a time hold a routine each. The code that runs them is copied to
+ * where the other 64 are, as it must not replace what it looks at.
+ * r6 routines, r7 the first version of one, r8 the three values, r9 where the 64 results go, a byte each */
+extern const u32 chcw_probe[], chcw_probe_end[];
+__asm__ (
+"	.section .text\n"
+"	.balign	4\n"
+"	.global	_chcw_probe, _chcw_probe_end\n"
+"_chcw_probe:\n"
+"	mov	lp, r19\n"
+"	ori	0x8003, r0, r12\n"
+"	ldsr	r12, chcw\n"
+"	jal	3f\n"
+"	movea	504, r6, r14\n"
+"1:	jal	2f\n"			/* the old ones into the cache, the first at the end */
+"	add	-8, r14\n"
+"	cmp	r6, r14\n"
+"	bnl	1b\n"
+"	add	1, r7\n"
+"	jal	3f\n"
+"	ld.w	0[r8], r15\n"
+"	ld.w	4[r8], r16\n"
+"	ld.w	8[r8], r17\n"
+"	ldsr	r15, chcw\n"
+"	ldsr	r16, chcw\n"
+"	ldsr	r17, chcw\n"
+"	mov	r6, r14\n"		/* the first now, as a miss of the last may read on into its entry */
+"	jal	2f\n"
+"	st.b	r10, 0[r9]\n"
+"	movea	504, r6, r14\n"		/* then down from the last, as a miss also reads the words behind it */
+"	movea	63, r9, r15\n"
+"4:	jal	2f\n"
+"	st.b	r10, 0[r15]\n"
+"	add	-1, r15\n"
+"	add	-8, r14\n"
+"	cmp	r6, r14\n"
+"	bne	4b\n"
+"	jmp	[r19]\n"
+"2:	jmp	[r14]\n"		/* it returns to the caller of this */
+"3:	movea	504, r6, r14\n"		/* write the routines */
+"5:	st.w	r7, 0[r14]\n"
+"	add	-8, r14\n"
+"	cmp	r6, r14\n"
+"	bnl	5b\n"
+"	jmp	[lp]\n"
+"	.balign	4\n"
+"_chcw_probe_end:\n"
+"	.previous\n");
+
+/* The first entry with new code, the last, and how many: 007F0080 all, FFFF0000 none */
+static KEEP u32 c_chcw(int which)
+{
+  static const u32 values[][3] = {
+    {2, 2, 2}, {2, 0x00008003, 2}, {0, 0xFFFF8001, 2}, {0, 2, 2}, {2, 0xFFFF8001, 2}, {2, 0xFFFF8003, 2},
+    {2, 0x08008003, 2}, {2, 0xFFF00103, 2}, {2, 0x08200403, 2}, {2, 0x000FFF03, 2},
+  };
+  u32 first = 0xFF, last = 0xFF, count = 0;
+  int irq = irq_disable();
+  for (int half = 0; half < 2; ++half) {
+    static u8 got[64];
+    u32 *routines = (u32*)code + half * 128, *probe = (u32*)code + 256 + !half * 128 + 32;
+    for (int i = 0; i < 512; ++i)
+      ((u32*)code)[i] = 0x181F181F;	/* jmp [lp] */
+    for (int i = 0; i < chcw_probe_end - chcw_probe; ++i)
+      probe[i] = chcw_probe[i];
+    __asm__ volatile ("ldsr %0, chcw" : : "r"(0x8003) : "memory");
+    /* mov 1, r10; jmp [lp]. The second version has a 2. */
+    ((void (*)(u32*, u32, const u32*, u8*))probe)(routines, 0x181F4141, values[which], got);
+    for (int i = 0; i < 64; ++i)
+      if (((volatile u8*)got)[i] == 2) {
+        last = half * 64 + i;
+        if (!count++) first = last;
+      }
+  }
+  __asm__ volatile ("ldsr %0, chcw" : : "r"(0x8003));
+  irq_restore(irq);
+  return first << 24 | last << 16 | count;
+}
+
 /* NMIs in 2 million loads, most of them from addresses that are not multiples of the size. arg: 1 halfwords, 2 with stores to
  * another page of the DRAM between them, 4 with the timer, 8 aligned */
 static u32 far_words[2048];
@@ -1080,6 +1161,16 @@ const struct test chip_tests[] = {
   {"C17", "version", c_changed, -2, 0},
   {"C18", "clear 16", c_entries, 16, 0},
   {"C19", "clear 125", c_entries, 125, 0},
+  {"C20", "no clear", c_chcw, 0, 0},
+  {"C21", "all", c_chcw, 1, 0},
+  {"C22", "ZFighter", c_chcw, 2, 0},
+  {"C23", "off, on", c_chcw, 3, 0},
+  {"C24", "FFFF8001", c_chcw, 4, 0},
+  {"C25", "FFFF8003", c_chcw, 5, 0},
+  {"C26", "from 128", c_chcw, 6, 0},
+  {"C27", "4095, 1", c_chcw, 7, 0},
+  {"C28", "130, 4", c_chcw, 8, 0},
+  {"C29", "0, 4095", c_chcw, 9, 0},
   {"C03", "nop", c_speed, 0, 6},
   {"C04", "load", c_speed, 1, 6},
   {"C05", "store", c_speed, 2, 6},
