@@ -899,9 +899,14 @@ the reasoning behind the design. What was built differs in a few points:
   changing bytes at run time, while keeping a single word write for adjacent ST1 and ST2, took the title
   from 184 to 226 guest frames in 700 fields and the start of the animated opening from 182 to 224.
   These were fields 3000 to 3700 in pcfxemu, with the English v1.0 disc inserted at 1400 and RUN at 2200
-  to skip the story. For the opening, RUN and I alternated every 70 fields from 2200. Both scenes still run
-  at about a third of full speed. `tests/cdcopy.py` checks the words with either operand changing or both,
+  to skip the story. For the opening, RUN and I alternated every 70 fields from 2200.
+  `tests/cdcopy.py` checks the words with either operand changing or both,
   including separate writes.
+- Yuna checks eight possible splits on every scanline. In the Super CD build, `yuna_at` checks the instructions
+  of the interrupt handler and its subroutine, wherever they moved in the current overlay. During a wait for the
+  frame counter or a bit of $2043, `yuna_lines` advances the counter and the two operands together, up to the
+  next split or other event. The guest still runs the callbacks, the end of the frame and interrupts during
+  active work. The same 700 fields now give 700 guest frames on the title and about 635 in the opening.
 - A bank of CD RAM with translated code is write protected. A store that
   hits translated bytes drops all code of that bank. `LOW_JCODE` has the map of
   translated bytes for each page, so other stores to the bank are quick.
@@ -984,6 +989,7 @@ instruction there also looks for translated code.
 | `tests/kernels.py` | The same for the loops in `kernel_at` and `loops.c` |
 | `tests/lines.py` | The native raster interrupt handler leaves the same state as the guest code, and the lines it does together show the same picture |
 | `tests/latesites.py` | A raster interrupt for the next line is asked for in time by translated code if it is by the interpreter, with hundreds of other blocks that write to the VDC |
+| `tests/yuna.py` | Yuna's two raster waits run faster with identical pictures, callbacks and counters. Checks busy code and a change to the handler too |
 | `tests/rows.py` | The native version of Sapphire's raster interrupt routine shows the same picture and leaves the same variables as the guest code, and is faster. No line may be wrong in any of 31 frames in a row |
 | `tests/cdcopy.py` | The BIOS calls that copy move the right data between the disc, RAM, VRAM and ADPCM RAM |
 | `tests/bios.py` | About 200 calls leave the same registers, variables, VRAM, colors and ADPCM RAM with the native BIOS as the System Card did, of which `tests/bios.json.gz` is a recording. What the card's loops leave behind by chance is listed there and skipped |

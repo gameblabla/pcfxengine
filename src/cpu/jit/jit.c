@@ -3384,6 +3384,46 @@ static int cost_of(int a, int b)
   return cost;
 }
 
+/* Yuna's IRQ1 handler tests eight possible splits on every line. Match just the
+ * path that calls none of them, including the INCs of the ST1/ST2 operands.
+ * Both the handler and the subroutine move between overlays. */
+#define YUNA_LINES (PCE_CD_MEMORY == 1 && CD_GAMES && !DET && !NO_KERNELS)
+#if YUNA_LINES
+static int __attribute__((noinline)) yuna_at(u16 pc)
+{
+  static const u8 head[] = {0x48, 0xDA, 0x5A, 0xAD, 0, 0, 0x85, 0xF6, 0x5F, 0xF6, 0x43};
+  static const u8 tail[] = {0x2F, 0xF6, 6, 0x6F, 0xF5, 3, 0x20};
+  static const u8 restore[] = {0xA5, 0xF7, 0x8D, 0, 0, 0x7A, 0xFA, 0x68, 0x40};
+  static const u8 tests[] = {
+    0xA5, 0x45, 0x82,
+    0x0F, 0x44, 4, 0xC5, 0x46, 0xF0, 56, 0xE8, 0x1F, 0x44, 4, 0xC5, 0x47, 0xF0, 48, 0xE8,
+    0x2F, 0x44, 4, 0xC5, 0x48, 0xF0, 40, 0xE8, 0x3F, 0x44, 4, 0xC5, 0x49, 0xF0, 32, 0xE8,
+    0x4F, 0x44, 4, 0xC5, 0x4A, 0xF0, 24, 0xE8, 0x5F, 0x44, 4, 0xC5, 0x4B, 0xF0, 16, 0xE8,
+    0x6F, 0x44, 4, 0xC5, 0x4C, 0xF0, 8, 0xE8, 0x7F, 0x44, 22, 0xC5, 0x4D, 0xD0, 18};
+  static const u8 step[] = {0xA5, 0x45, 0xC9, 0xF0, 0xB0, 4, 0xE6, 0x45, 0x80, 12};
+  int a = pc & 0x1FFF;
+  const u8 *b = block_code + a;
+  if(!block_ram || block_page != 2 || a + 0x60 > 0x2000 || memcmp8(b, head, sizeof(head))
+     || memcmp8(b + 0x4E, tail, sizeof(tail)) || memcmp8(b + 0x57, restore, sizeof(restore))) return 0;
+  int sub = b[0x55] | b[0x56] << 8, s = sub & 0x1FFF;
+  if(sub >> 13 != 2 || s + 0x79 > 0x2000 || (s < a + 0x60 && a < s + 0x79)) return 0;
+  const u8 *r = block_code + s;
+  if(memcmp8(r, tests, sizeof(tests)) || memcmp8(r + 0x54, step, sizeof(step))
+     || r[0x6A] != 0xEE || (r[0x6B] | r[0x6C] << 8) != sub + 0x75 || r[0x6D] != 0xD0 || r[0x6E] != 3
+     || r[0x6F] != 0xEE || (r[0x70] | r[0x71] << 8) != sub + 0x77 || r[0x72] != 3 || r[0x73] != 6
+     || r[0x74] != 0x13 || r[0x76] != 0x23 || r[0x78] != 0x60) return 0;
+  /* Protect only the instructions above. The callback and the two operands change. */
+  const int ranges[][2] = {{a, a + 11}, {a + 0x4E, a + 0x60}, {s, s + 0x42}, {s + 0x54, s + 0x5E},
+                          {s + 0x6A, s + 0x75}, {s + 0x76, s + 0x77}, {s + 0x78, s + 0x79}};
+  for(unsigned j = 0; j < sizeof(ranges) / sizeof(*ranges); ++j)
+    for(int i = ranges[j][0]; i < ranges[j][1]; ++i) if(patched(i)) return 0;
+  depends_far(block_bank, a, a + 0x5F);
+  depends_far(block_bank, s, s + 0x78);
+  for(unsigned j = 0; j < sizeof(ranges) / sizeof(*ranges); ++j) cover(ranges[j][0], ranges[j][1]);
+  return 1;
+}
+#endif
+
 /* Returns 1 + the number of the handler at pc, or 0 if it is not one. */
 static int lines_at(u16 pc)
 {
@@ -3391,6 +3431,11 @@ static int lines_at(u16 pc)
   int ofs = pc & 0x1FFF;
   const u8 *b = block_code + ofs;
   if(*b != 0x48 || io_pages != 1 || ofs + HEAD > 0x2000) return 0;
+#if YUNA_LINES
+  /* rt_lines gets the IRQ address directly for Yuna, outside the range
+   * of Valis's handler numbers. */
+  if(b[3] == 0xAD && yuna_at(pc)) return pc + 1;
+#endif
   for(int i = 0; i < HEAD - 2; ++i)
     if(patched(ofs + i) || (b[i] != head[i] && i != 4 && i != 5 && i != 10 && i != 12 && i != 14)) return 0;
   if(b[10] != b[12] || (b[14] != 0x20 && b[14] != 0x08)) return 0;
@@ -3651,6 +3696,16 @@ static void emit_block(int n, int end)
     put16(lz == 2 ? block_pc - 0x35 : block_pc);
     put16(0);
   } else if(kernel) {
+#if YUNA_LINES
+    /* During decompression there is no wait loop. Leave the IRQ to the
+     * ordinary block below and save the trip through C on every line. */
+    if(kernel == rt_lines && kernel_data[0] >= LINE_HANDLERS) {
+      r3(LDH, LOW_IDLED, 0, 10);
+      r2(CMPI, 0, 10);
+      bcc_to(out, CC_Z, out + 9); /* skip kernel call, data and rt_bail */
+      ++out;
+    }
+#endif
     jump(JAL, kernel);
     put16(kernel_data[0]);
     put16(kernel_data[1]);
@@ -4632,8 +4687,117 @@ static inline void put_m16(u16 a, int v)
   M(a + 1) = v >> 8;
 }
 
+/* Reading the status takes the interrupt back. A VBlank might have
+ * arrived since the initial status check. */
+#define TAKE_RASTER() do { \
+  u32 psw; \
+  __asm__ volatile("stsr psw, %0\n\tori 0x1000, %0, r10\n\tldsr r10, psw" : "=r"(psw) : : "r10", "memory"); \
+  int now = vdc_flags == 4; \
+  if(now) { \
+    vdc_flags = 0; \
+    g_cpu.irq_pend &= ~2; \
+  } \
+  __asm__ volatile("ldsr %0, psw" : : "r"(psw) : "memory"); \
+  if(!now) return NOT_LINES; \
+} while(0)
+
+#if YUNA_LINES
+/* Only these two waits stay unchanged across a run of empty lines. */
+static int yuna_wait(u16 back)
+{
+  int page = back >> 13, offset = back & 0x1FFF;
+  if(!IS_RAM(g_mprmap_val[page]) || offset > 0x1FFB) return 0;
+  const u8 *p = g_mprmap[page] + offset;
+  /* CMP $2241 / BEQ back, or BBS3 $43 to itself. */
+  if(p[0] == 0xCD && p[1] == 0x41 && p[2] == 0x22 && p[3] == 0xF0 && p[4] == 0xFB
+     && g_cpu.a == M(0x2241) && (M(0x2101 + g_cpu.s) & (PFLG_N | PFLG_Z | PFLG_C)) == (PFLG_Z | PFLG_C))
+    return 9;
+  if(p[0] == 0xBF && p[1] == 0x43 && p[2] == 0xFD && (M(0x2043) & 8)) return 8;
+  return 0;
+}
+
+static s32 __attribute__((noinline)) yuna_lines(s32 left, int pc)
+{
+  /* IRQ and the System Card's BBS1 $F5 / JMP ($2202). */
+  const int entry = IRQ_COST + 8 + 7;
+  int stack = 0x2100 + g_cpu.s;
+  if(vdc_flags != 4 || left <= 250 || g_cpu.frame_left <= 0 || g_cpu.s > 0xFC || g_cpu.s < 4 || (M(stack + 1) & (PFLG_I | PFLG_D | PFLG_T))
+     || (M(0x20F5) & 0x42) != 0x42 || M16(0x2202) != pc || g_mprmap_val[7] != 0 || !g_cd_mode
+     || (g_cpu.irq_mask & 2) || (g_cpu.irq_pend & ~g_cpu.irq_mask & 5)) return NOT_LINES;
+  u8 *bank = g_mprmap[2];
+  int period = yuna_wait(M16(stack + 2));
+  if(!period) return NOT_LINES;
+  int a = pc & 0x1FFF;
+  int lo = ((bank[a + 0x55] | bank[a + 0x56] << 8) & 0x1FFF) + 0x75, hi = lo + 2;
+  int rcr = bank[lo] | bank[hi] << 8;
+  int at = M(0x2045), stop = 240, mask = M(0x2044);
+  if(rcr != vdc_regbuf[6] || rcr < 0x40 || rcr >= 0x130) return NOT_LINES;
+  /* A different block might still have either operand as a constant. */
+  const u8 *map = code_map[g_mprmap_val[2] - RAM_FIRST];
+  if((map[lo >> 3] & (1 << (lo & 7))) || (map[hi >> 3] & (1 << (hi & 7)))) return NOT_LINES;
+  /* Through ST2: 46 to enter the subroutine, 84 to skip all eight
+   * comparisons, 18 for the line counter, 11 for INC/BNE and 15 for ST0-2.
+   * RTS through RTI takes another 36. */
+  int cost = 210;
+  for(int i = 0; i < 8; ++i) if(mask & (1 << i)) {
+    int line = M(0x2046 + i);
+    if(line >= at && line < stop) stop = line;
+    cost += i == 7 ? 6 : 4;
+  }
+  if(at >= stop || LOW8(LOW_KICK)) return NOT_LINES;
+  TAKE_RASTER();
+  M(0x20F6) = 4;
+  M(stack) = g_cpu.a;
+  M(stack - 1) = g_cpu.x;
+  M(stack - 2) = g_cpu.y;
+  M(stack - 3) = (pc + 0x56) >> 8;
+  M(stack - 4) = pc + 0x56;
+
+  int span = g_cpu.span;
+  ++at;
+  vdc_regbuf[6] = ++rcr;
+  left -= cost + (rcr == 256 ? 5 : 0);
+  int cut = vdc_line_write(6, left + 36, 0, 0);
+  if(cut > entry + 260 && left > cut && !LOW8(LOW_DUE) && !LOW8(LOW_KICK) && at < stop && rcr < 0x130) {
+    /* Until the original deadline, leave time for the IRQ and a full
+     * iteration of the wait. Each carry adds five cycles. */
+    int n = 1 + (cut - entry - 260) / LINE_CYCLES;
+    if(n > stop - at) n = stop - at;
+    if(n > 0x130 - rcr) n = 0x130 - rcr;
+    int elapsed = (n - 1) * LINE_CYCLES;
+    int carry = rcr < 256 && rcr + n > 256 ? 5 : 0;
+    /* The next interrupt is taken at the end of a wait iteration. Sum
+     * only the cycles spent waiting to recover the phase on the last line. */
+    int wait_cycles = left - cut + elapsed - (n - 1) * (entry + cost) - carry;
+    int lag = (period - wait_cycles % period) % period;
+    at += n;
+    rcr += n;
+    /* Restore the original deadline and schedule only the last write. */
+    g_cpu.span = span;
+    g_cpu.raster_left = 0x40000000;
+    vdc_regbuf[6] = rcr;
+    left = cut - elapsed - lag - entry - cost - (rcr == 256 ? 5 : 0);
+    cut = vdc_line_write(6, left + 36, 0, 0);
+  }
+  if(cut < 0) {
+    g_cpu.span -= left;
+    left = 0;
+  } else left -= cut;
+  M(0x2045) = at;
+  bank[lo] = rcr;
+  bank[hi] = rcr >> 8;
+  u8 select = M(0x20F7) & 0x1F;
+  LOW8(LOW_VDC + 1) = select;
+  out16(0x400, select);
+  return left;
+}
+#endif
+
 s32 jit_lines(s32 left, int n)
 {
+#if YUNA_LINES
+  if(n >= LINE_HANDLERS) return yuna_lines(left, n);
+#endif
   const Lines *l = &lines[n];
   const int longest = l->cost + l->cost_wrap + 5;	/* for a carry */
   u16 table = M16(l->table);
@@ -4659,16 +4823,7 @@ s32 jit_lines(s32 left, int n)
   }
   const s32 span = g_cpu.span;	/* up to the next event */
 #endif
-  /* Reading the status takes the interrupt back. */
-  u32 psw;
-  __asm__ volatile("stsr psw, %0\n\tori 0x1000, %0, r10\n\tldsr r10, psw" : "=r"(psw) : : "r10", "memory");
-  int now = vdc_flags == 4;
-  if(now) {
-    vdc_flags = 0;
-    g_cpu.irq_pend &= ~2;
-  }
-  __asm__ volatile("ldsr %0, psw" : : "r"(psw) : "memory");
-  if(!now) return NOT_LINES;	/* a VBlank just came */
+  TAKE_RASTER();
 
   for(;;) {
     int cost = l->cost, late = 0;

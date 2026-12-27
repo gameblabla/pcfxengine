@@ -93,11 +93,11 @@ def program(seed):
     return bytes(image)
 
 
-def build(path, defs):
+def build(path, defs, memory=2):
     shutil.copytree(ROOT / "src", path / "src", ignore=shutil.ignore_patterns("*.o", "*.pce"))
     shutil.copy(ROOT / "Makefile", path)
     (path / "cdlink.txt").write_text((ROOT / "cdlink.txt").read_text().replace("./out.bin", "./fxeng.bin"))
-    subprocess.run(["make", "-sj8", "HUCARD=", "CD_MEMORY=2", "TEST_DEFS=" + defs], cwd=path, check=True, stderr=subprocess.DEVNULL)
+    subprocess.run(["make", "-sj8", "HUCARD=", f"CD_MEMORY={memory}", "TEST_DEFS=" + defs], cwd=path, check=True, stderr=subprocess.DEVNULL)
     subprocess.run(["pcfx-cdlink", "cdlink.txt", "boot"], cwd=path, check=True, stdout=subprocess.DEVNULL)
 
 
