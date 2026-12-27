@@ -1326,6 +1326,9 @@ static void io_read(u16 a)
 /* Operand -> r10 with junk above bit 7: the sign for memory. If ext8 is set
  * it is zero-extended already, and the host Z flag is that of r10. load_to
  * uses reg instead if that costs nothing, and returns where the value is. */
+#if !DET
+static void vdc_late_note(void);
+#endif
 static int hoisted, ext8, load_reg = 10;
 static const Ins *both;	/* write to VDC port 3 that goes with an earlier one to port 2, see hold_low */
 static int tight;	/* the block is a loop, which probably stays in the instruction cache */
@@ -1385,8 +1388,16 @@ static void load(const Ins *i)
     r3(LDB, 0x2000, idx, load_reg);
     return;
   case AB: case IMAB:
-    if(is_io(a)) io_read(a);
-    else if(MAY_BE_PORT(a)) break;
+    if(is_io(a)) {
+      io_read(a);
+#if !DET
+      if((a & 0x1C03) == 0) {	/* the status: see vdc_contact_read */
+        late_known = block_cost - i->before - i->cyc;
+        if(late_known < 0) late_known = 0;
+        vdc_late_note();
+      }
+#endif
+    } else if(MAY_BE_PORT(a)) break;
     else if(work_ram(a)) r3(LDB, work_ram(a), 0, load_reg);
     else if(a >> 13 == block_page) {
       u32 h = (u32)block_code + (a & 0x1FFF);
@@ -1447,7 +1458,7 @@ static void vdc_late(const Ins *i)
   late_known = 0;
   for(const Ins *j = i; j-- > ins;)
     if(j->kind == ST0) {
-      if(!late || j->arg < 5 || j->arg > 8) return;
+      if(!late || j->arg < 5 || (j->arg > 8 && j->arg < 15)) return;
       li(late, 10);
       r3(STH, LOW_JIT_LATE, 0, 10);
       return;
@@ -4607,7 +4618,7 @@ s32 jit_lines(s32 left, int n)
     left -= cut;
     vdc_line_write(7, left - l->cost_bxr - late, 0, 0);
     left -= cost + late;
-    if(!waiting || LOW8(LOW_KICK) || g_cpu.span != g_cpu.raster_left) break;
+    if(!waiting || LOW8(LOW_KICK) || LOW8(LOW_DUE) || g_cpu.span != g_cpu.raster_left) break;
     s32 next = span - g_cpu.raster_left;	/* countdown at the next interrupt */
     if(left < 0) next += left;
     next -= IRQ_COST;

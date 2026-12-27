@@ -22,6 +22,9 @@ FAILS = {
     "raster": set(),
     "vdc": set(),
     "vram": set(),
+    "satb": set(),
+    "dma": set(),
+    "sprites": set(),
 }
 STATES = "-", "pass", "FAIL", "SYNC"
 
@@ -30,7 +33,7 @@ def run(name, options):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
         games.build(path, games.ROOT / f"rom_tests/{name}.pce", *options)
-        games.run(path, 3000, "--dump", "ram", "ram")
+        games.run(path, 5000, "--dump", "ram", "ram")
         table = (path / "ram").read_bytes()[0x2200:0x2400]
     assert table[:8] == b"TURBOTST" and table[9] == 2, f"{name} did not finish"
     rows = [table[16 + 8*i:24 + 8*i] for i in range(table[10])]

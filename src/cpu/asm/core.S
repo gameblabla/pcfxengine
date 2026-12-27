@@ -100,7 +100,7 @@ _cpu_run:
 	st.b	r10, LOW_RUN[r0]
 	jr	cpu_event
 
-	.global	event_go, event_mask, event_take, event_step, event_grant, cpu_event, opcode_end
+	.global	event_go, event_frame, event_pace, event_mask, event_take, event_step, event_grant, cpu_event, opcode_end
 	.global	_cpu_live, _cpu_live_end, _cpu_live2, _cpu_live2_end
 _cpu_live:
 /* What instructions share is here, next to the fetch of the next one, so that it stays in the instruction cache. */
@@ -519,6 +519,9 @@ event_timer_go:
 	ld.w	CPU_RASTER[ERG_CPU], r13
 	sub	r10, r13
 	bgt	1f
+	ld.b	LOW_DUE[r0], r12
+	cmp	0, r12
+	bne	event_due_far
 	ld.b	LOW_VDC[r0], r12
 	ori	4, r12, r12
 	st.b	r12, LOW_VDC[r0]
@@ -537,7 +540,7 @@ event_frame:	/* r10 = elapsed cycles */
 	ld.w	CPU_RASTER[ERG_CPU], r13
 	movea	RASTER_LEAD*455, r0, r12
 	cmp	r12, r13
-	ble	1f		/* on time */
+	ble	event_near_far	/* on time */
 	movhi	2, r0, r12
 	cmp	r12, r13
 	bge	1f		/* none to come */
@@ -597,6 +600,7 @@ event_frame:	/* r10 = elapsed cycles */
 	ori	2, r12, r12
 	st.b	r12, 17[ERG_CPU]
 1:
+event_pace:
 	mov	0, r15		/* 1 = a frame starts, -1 = it ends */
 	/* Guest frame pacing. The 7up handler restarts the frame when it
 	 * delivers a VBlank to a guest that already ran a whole frame. */
@@ -638,6 +642,9 @@ event_frame:	/* r10 = elapsed cycles */
 	ble	6f
 	addi	-LATE_START, r12, r0
 	bge	6f
+	ld.b	LOW_WARN[r0], r12
+	cmp	0, r12
+	be	6f		/* the guest would see that its frame is longer */
 	movea	4*455, r0, r13
 	br	3f
 6:
@@ -798,6 +805,12 @@ event_grant:
 	br	event_done
 event_late_far:
 	jr	_event_late
+#if !DET
+event_due_far:
+	jr	_event_due
+event_near_far:
+	jr	_event_near
+#endif
 event_stepped_far:
 	jr	_event_stepped
 

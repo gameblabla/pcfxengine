@@ -167,7 +167,7 @@ void cpu_frame_end(void)
 {
   vdc_frame_end();
   int was = LOW8(LOW_BLANK_WAS) & 8;	/* what counts is CR as it was, so do not let the guest go on */
-  if(!was && !(vdc_regbuf[5] & 0x0C)) return;
+  if(!was && !(vdc_regbuf[5] & 0x0C) && !LOW8(LOW_HOLD)) return;
   /* idle_spend holds wait loops, but only if the guest will get this interrupt. */
   if(!was && *(volatile u16*)LOW_IDLED && vdc_vblank_enabled() && !(g_cpu.irq_mask & 2)) return;
 #if JIT

@@ -131,6 +131,29 @@ _event_timer:
 	st.b	r11, 18[ERG_CPU]
 1:	jr	event_timer_go
 
+#if !DET
+/* From cpu_event, interrupts off: what is due is a transfer of the VDC, not a raster interrupt. r10 = elapsed cycles */
+	.global	_event_due, _event_near
+_event_due:
+	add	-4, sp
+	st.w	r10, 0[sp]
+	mov	r10, r6
+	jal	_vdc_dma_event
+	ld.w	0[sp], r10
+	add	4, sp
+	movhi	hi(_g_cpu), r0, ERG_CPU
+	movea	lo(_g_cpu), ERG_CPU, ERG_CPU
+	jr	event_frame
+/* The display warned the guest of the next split, but all that is near is a transfer. Look again after it. */
+_event_near:
+	ld.b	LOW_DUE[r0], r12
+	cmp	0, r12
+	be	1f
+	mov	1, r12
+	st.b	r12, LOW_RP_LATE[r0]
+1:	jr	event_pace
+#endif
+
 #if JIT
 /* From translated code: there is no last instruction for _event_late to look at. */
 	.global	_event_jit
@@ -151,6 +174,9 @@ _bail_frame:
 	be	1f
 	ld.b	LOW_BLANK_WAS[r0], r15
 	andi	1, r15, r0
+	bne	1f
+	ld.b	LOW_HOLD[r0], r15
+	cmp	0, r15
 	be	2f
 1:	jr	_rt_interp
 2:	jr	bail_timer
@@ -164,6 +190,44 @@ _bail_frame:
 	.global	_vdc_wait_live, _vdc_wait_live_end, _vdc_w_wait, _vdc_io_r_wait
 	.balign	4
 _vdc_wait_live:
+/* A read of the status that finds something, r10 = flags. _status_take: with interrupts off, r13 = PSW from before */
+	.global	_status_some, _status_take
+_status_some:
+	stsr	psw, r13
+	ori	0x1000, r13, r12
+	ldsr	r12, psw
+	ld.b	LOW_VDC[r0], r10
+_status_take:
+	st.b	r0, LOW_VDC[r0]
+	ld.b	LOW_CPU+0x11[r0], r12
+	andi	0x7F, r10, r10		/* bit 7 is for vdc_status_late */
+	andi	~2, r12, r12		/* IRQ_IRQ1 */
+	st.b	r12, LOW_CPU+0x11[r0]
+	ldsr	r13, psw
+	ld.b	LOW_SYNC[r0], r11
+	cmp	0, r11
+	bne	1f
+2:	jmp	[lp]
+1:	andi	3, r10, r0
+	be	2b
+	/* From now on the VDC can say so again. */
+	add	-8, sp
+	st.w	lp, 0[sp]
+	st.w	r10, 4[sp]
+	mov	r20, r6
+	mov	lp, r7			/* for jit_late_sites */
+	jal	_vdc_contact_read
+	cmp	0, r10
+	blt	1f
+	sub	r10, r20
+	jal	_cpu_kick_check
+	br	2f
+1:	jal	_cpu_force_event
+2:	ld.w	4[sp], r10
+	ld.w	0[sp], lp
+	add	8, sp
+	jmp	[lp]
+	.balign	4
 /* From _vdc_io_w: r7 = byte, Z for the low one */
 _vdc_w_wait:
 	ld.b	LOW_VDC+1[r0], r10	/* register */

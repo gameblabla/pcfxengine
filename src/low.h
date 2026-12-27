@@ -41,6 +41,10 @@
 #define LOW_VRAM_KIND	0x11A6	/* the last access of the interpreter to VRAM that keeps the VDC busy: 1 MARR, 2 VWR, 3 a read */
 #define LOW_VRAM_REQ	0x11A8	/* and the countdown after it. cpu_event forgets it. */
 #define LOW_VRAM_MAX	0x11AC	/* cycles that it may take, or -1 in access mode 3, see vram_done in vdcline.c */
+#define LOW_DUE		0x11B0	/* not 0: raster_left ends with a transfer of the VDC, see due_next in vdcline.c */
+#define LOW_HOLD	0x11B1	/* not 0: the guest can see when its frame ends by what the VDC does then, see hold in vdcline.c */
+#define LOW_SYNC	0x11B2	/* not 0: the guest wants to know of sprites that touch, or are too many, see vdc_contact_read in vdcline.c */
+#define LOW_WARN	0x11B3	/* what the warning puts in LOW_RP_LATE: 1, or 0 for none */
 #define LOW_IDLE_NEG	0x1200	/* 64 branches known not to be wait loops */
 /* Replay of raster effects, see io/vdcline.c */
 #define LOW_RP_NEXT	0x1280	/* entry for the next 7up raster interrupt */

@@ -66,7 +66,7 @@ _vdc_late_handler:
 	st.w	r12, 8[sp]
 	st.w	r13, 12[sp]
 	out.h	r0, TIMER_CONTROL[r0]
-	mov	1, r10
+	ld.b	LOW_WARN[r0], r10
 	st.b	r10, LOW_RP_LATE[r0]
 	jr	irq_kick
 
@@ -144,7 +144,7 @@ _vdc_irq_handler:
 	ld.h	-6[r11], r12
 	st.h	r12, LOW_RP_DISP[r0]
 	ld.h	REGBUF+10[r0], r13
-	andi	0xFF33, r13, r13
+	andi	0xFF30, r13, r13
 	or	r13, r12
 	ori	0x0C, r12, r12
 	mov	5, r13
@@ -214,7 +214,7 @@ _vdc_irq_handler:
 2:	ld.h	2[r11], r12
 	st.h	r12, LOW_RP_DISP[r0]
 	ld.h	REGBUF+10[r0], r13
-	andi	0xFF33, r13, r13
+	andi	0xFF30, r13, r13
 	or	r13, r12
 	ori	0x0C, r12, r12
 	mov	5, r13
@@ -351,19 +351,8 @@ _vdc_io_r:
 	cmp	0, r20
 	blt	vdc_status_late
 	cmp	0, r10
-	be	2f
-	stsr	psw, r13
-	ori	0x1000, r13, r12
-	ldsr	r12, psw
-	ld.b	FLAGS[r0], r10
-vdc_status:
-	st.b	r0, FLAGS[r0]
-	ld.b	LOW_CPU+0x11[r0], r12
-	andi	0x7F, r10, r10		/* bit 7 is for vdc_status_late */
-	andi	~2, r12, r12 /* IRQ_IRQ1 */
-	st.b	r12, LOW_CPU+0x11[r0]
-	ldsr	r13, psw
-2:	jmp	[lp]
+	bne	vdc_some_far
+	jmp	[lp]
 #endif
 /* Zero */
 1:
@@ -395,6 +384,10 @@ _vdc_io_w_now:
 /* Rare cases, in late.S */
 vdc_marr_far:
 	jr	_vdc_marr_new
+#if !DET
+vdc_some_far:
+	jr	_status_some
+#endif
 vdc_marr_low_far:
 	jr	_vdc_marr_low
 
@@ -485,16 +478,17 @@ _vdc_w_lo:
 	be	3f		/* MAWR */
 	cmp	2, r10
 	be	vdc_marr_low_far
+#if DET
 	xori	36, r10, r0
 	be	2f
+#endif
 #if !DET
 	addi	-10, r10, r1
 	cmp	6, r1
 	bnh	vdc_w_line
-	addi	-30, r10, r0
-	be	vdc_w_dcr
-	xori	38, r10, r0
-	be	vdc_w_sat
+	addi	-30, r10, r1
+	cmp	8, r1
+	bnh	vdc_w_dma_lo
 #endif
 3:	ld.h	REGBUF[r10], r1
 	out.h	r1, VDC_BASE+4[r0]
@@ -541,10 +535,9 @@ _vdc_w_hi:
 	addi	-10, r10, r1
 	cmp	6, r1
 	bnh	vdc_w_line
-	addi	-30, r10, r0
-	be	vdc_w_dcr
-	xori	38, r10, r0
-	be	vdc_w_sat
+	addi	-30, r10, r1
+	cmp	8, r1
+	bnh	vdc_w_dma_hi
 #endif
 	out.h	r7, VDC_BASE+4[r0]
 	cmp	2, r10
@@ -584,17 +577,13 @@ _vdc_copy:
 1:	jr	_vdc_w_pair
 
 #if !DET
-/* The 7up only copies the sprite table when vdcline.c says so, see show_sprites. */
-vdc_w_dcr:
-	ld.h	REGBUF+30[r0], r1
-	andi	0xFFEF, r1, r1
-	out.h	r1, VDC_BASE+4[r0]
-	jmp	[lp]
-vdc_w_sat:
-	mov	1, r1
-	st.b	r1, LOW_SAT[r0]
-	jmp	[lp]
-
+/* DCR, SOUR, DESR, LENR or DVSSR: the 7up does none of these transfers on its own, see dma_write in vdcline.c. Which byte it
+ * was goes along with the register. */
+vdc_w_dma_lo:
+	ori	0x200, r10, r10
+	br	vdc_w_line
+vdc_w_dma_hi:
+	ori	0x400, r10, r10
 /* CR, RCR, BXR or BYR, r10 = register * 2. Nothing that callers need lives
  * in r6-r19: stores to the CD ports go through C as well.
  * This passes on the countdown, so it is left out of _kick_ranges. There the 7up handler or the timer would end
@@ -687,6 +676,9 @@ vdc_status_late:
 	stsr	psw, r13
 	ori	0x1000, r13, r12
 	ldsr	r12, psw
+	ld.b	LOW_DUE[r0], r11
+	cmp	0, r11
+	bne	vdc_status_due		/* the end of a transfer comes after the read */
 	ld.w	LOW_CPU+32[r0], r11	/* span */
 	sub	r20, r11
 	ld.w	LOW_CPU+44[r0], r12	/* raster_left */
@@ -717,6 +709,10 @@ vdc_status_late:
 	andi	0x3F, r10, r10
 	ldsr	r13, psw
 	jmp	[lp]
+vdc_status_due:
+	ld.b	FLAGS[r0], r10
+vdc_status:
+	jr	_status_take
 #endif
 _vdc_text_end:
 
