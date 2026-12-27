@@ -12,9 +12,9 @@ static const u32 ref[] = {
   0x00000449,	/* A06 wr off */
   0x000004D1,	/* A07 wr display */
   0x00000449,	/* A08 wr VBlank */
-  0x000006A8,	/* A09 rd off */
-  0x000006A8,	/* A10 rd display */
-  0x000006A8,	/* A11 rd VBlank */
+  0x000006A7,	/* A09 rd off */
+  0x000006A7,	/* A10 rd display */
+  0x000006A7,	/* A11 rd VBlank */
   0x00150015,	/* A12 RCR 40 */
   0x00160016,	/* A13 RCR 41 */
   0x00750075,	/* A14 RCR A0 */
@@ -40,12 +40,12 @@ static const u32 ref[] = {
   0xF393CBF9,	/* A34 DMA - - */
   0x2FB86BD5,	/* A35 DMA displ. */
   0x00004C0F,	/* A36 its ticks */
-  0x000800EC,	/* A37 SATB auto */
+  0x000800F1,	/* A37 SATB auto */
   0x000800F0,	/* A38 SATB once */
   0x0048FFFF,	/* A39 collision */
   0x0048FFFF,	/* A40 16 sprites */
   0x00480048,	/* A41 17 sprites */
-  0x0002EBE6,	/* A42 8 fields */
+  0x0002EBE2,	/* A42 8 fields */
   0x00000000,	/* B01 VRAM */
   0x913957C7,	/* B02 steps */
   0x22476F8C,	/* B03 in turn */
@@ -57,7 +57,7 @@ static const u32 ref[] = {
   0x00150015,	/* B19 VBlank 1 */
   0x45284EAE,	/* B30 DMA + + */
   0x00000895,	/* B31 its ticks */
-  0x000800F1,	/* B37 SATB auto */
+  0x000800EB,	/* B37 SATB auto */
   0x0048FFFF,	/* B39 collision */
   0x00480047,	/* B41 17 sprites */
   0x00000000,	/* E01 palette */
@@ -85,10 +85,10 @@ static const u32 ref[] = {
   0x00000BB0,	/* C05 store */
   0x000017FF,	/* C06 div */
   0x000014DE,	/* C07 mul */
-  0x00000DB4,	/* C08 in 400 */
+  0x00000DB5,	/* C08 in 400 */
   0x00000DB5,	/* C09 in 300 */
   0x00000DB5,	/* C10 in 602 */
-  0x00000752,	/* C11 out 500 */
+  0x00000751,	/* C11 out 500 */
   0x0000065F,	/* C12 no cache */
   0x00000000,	/* N01 NMI ld.w */
   0x00000000,	/* N02 NMI ld.h */
@@ -97,26 +97,26 @@ static const u32 ref[] = {
   0x00000000,	/* N05 aligned */
   0x00000000,	/* K01 KRAM */
   0x00000000,	/* K02 with timer */
-  0x00000898,	/* K03 write */
-  0x0000115A,	/* K04 read */
+  0x00000897,	/* K03 write */
+  0x0000115B,	/* K04 read */
   0x00000003,	/* K05 ADPCM */
-  0x0002D6AA,	/* K06 to half */
-  0x0005AEAD,	/* K07 to end */
+  0x0002D7B7,	/* K06 to half */
+  0x0005AFBA,	/* K07 to end */
   0x00000103,	/* D01 tracks */
   0x00020E03,	/* D02 data,music */
   0x00000000,	/* D03 ready x64 */
-  0x00001059,	/* D04 us to BSY */
-  0x0000001C,	/* D05 to COMMAND */
-  0x000002D7,	/* D06 6 bytes */
-  0x00002B2D,	/* D07 to STATUS */
-  0x00000041,	/* D08 to MESSAGE */
-  0x000000A4,	/* D09 to free */
+  0x00001058,	/* D04 us to BSY */
+  0x00000019,	/* D05 to COMMAND */
+  0x000002D8,	/* D06 6 bytes */
+  0x00002B2E,	/* D07 to STATUS */
+  0x00000058,	/* D08 to MESSAGE */
+  0x000000BD,	/* D09 to free */
   0x00000920,	/* D51 mean BSY */
   0x00000017,	/* D52 COMMAND */
-  0x000002CE,	/* D53 6 bytes */
-  0x00002B2A,	/* D54 STATUS */
+  0x000002CF,	/* D53 6 bytes */
+  0x00002B2B,	/* D54 STATUS */
   0x00000040,	/* D55 MESSAGE */
-  0x0000009A,	/* D56 free */
+  0x0000009B,	/* D56 free */
   0x00000000,	/* D10 SEL held */
   0x00000000,	/* D11 slow bytes */
   0x00000000,	/* D12 slow stat. */
@@ -138,8 +138,8 @@ static const u32 ref[] = {
   0x00000000,	/* D33 slow polls */
   0x00000000,	/* D34 read ahead */
   0x00000000,	/* D35 D8 plays */
-  0x0000002E,	/* D36 its fields */
-  0x00024070,	/* D37 music ends */
+  0x0000002F,	/* D36 its fields */
+  0x00000009,	/* D37 music ends */
   0x00000009,	/* D38 with timer */
   0x00000000,	/* D40 mix */
   0x00000000,	/* D41 with timer */
