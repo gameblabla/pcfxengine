@@ -2556,20 +2556,32 @@ static int emit(const Ins *i, int n)
 #endif
     break;
   case ST0: li(i->arg, 7); jump(JAL, vdc_w_sel); break;
-  case ST1:
-    if(n && i[1].kind == ST2 && !i[1].label) {
+  case ST1: case ST2: {
+    /* Yuna rewrites the next raster line in the operands. */
+    int pair = i->kind == ST1 && n && i[1].kind == ST2 && !i[1].label;
+    if(pair && i->mode == IM && i[1].mode == IM)
       r3(ORI, i->arg | (i[1].arg << 8), 0, 7);
-      vdc_late(i + 1);
-      jump(JAL, vdc_w_pair);
-      vdc_late_note();
-      return 1;
+    else {
+      if(i->mode == IM) li(i->arg, 7);
+      else load8(i, 7);
+      if(!pair) {
+        vdc_late(i);
+        jump(JAL, i->kind == ST1 ? vdc_w_lo : vdc_w_hi);
+        vdc_late_note();
+        break;
+      }
+      if(i[1].mode == IM) r3(ORI, i[1].arg << 8, 7, 7);
+      else {
+        load8(i + 1, 10);
+        r2(SHLI, 8, 10);
+        r2(ORR, 10, 7);
+      }
     }
-    li(i->arg, 7);
-    vdc_late(i);
-    jump(JAL, vdc_w_lo);
+    vdc_late(i + 1);
+    jump(JAL, vdc_w_pair);
     vdc_late_note();
-    break;
-  case ST2: li(i->arg, 7); vdc_late(i); jump(JAL, vdc_w_hi); vdc_late_note(); break;
+    return 1;
+  }
   case TII: if(vram_word(i)) {
     vdc_late(i);
     jump(JAL, vdc_copy);
@@ -2683,7 +2695,7 @@ static int live_operand(Ins *i, int ofs, int len)
   if(i->mode != IM) return 0;
   switch(i->kind) {
   case ORA: case AND: case EOR: case ADC: case SBC: case LDA: case CMP:
-  case LDX: case LDY: case CPX: case CPY:
+  case LDX: case LDY: case CPX: case CPY: case ST1: case ST2:
     i->mode = AB;
     i->arg = i->pc + 1;
     return 1;

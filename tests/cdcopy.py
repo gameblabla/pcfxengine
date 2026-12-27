@@ -26,6 +26,7 @@ DATA_SECTOR = 20	# of the track
 TRACK_LBA, OWN_SECTOR, OWN_BANK = 525, 12, 0x79
 R = random.Random(1)
 DATA = bytearray(R.randbytes(2048 * 40))
+PATCHES = [(1, 0, 0), (0, 1, 0), (1, 1, 0), (1, 1, 1)]
 RAM_LEN, VRAM_LEN, BIG_LEN = 5001, 6002, 9000
 
 
@@ -115,6 +116,17 @@ def program():
     emit(0xA2, 8, *take(5), 0xE6, 0x1F, 0xCA, 0xD0, 0xEE)
     emit(*ack, *ack)	# status and message
     step()
+    # Change the immediate bytes of ST1 and ST2 in CD RAM on every pass,
+    # as Yuna does for RCR. Use VWR here so we can check every result.
+    emit(0x03, 0, 0x13, 0, 0x23, 0, 0x03, 2)
+    for low, high, gap in PATCHES:
+        emit(0xA2, 128)
+        top = len(b)
+        emit(0x13, 0x41, *([0xEA] * gap), 0x23, 0xFA)
+        if low: emit(0xEE, *W16(0x4000 + top + 1))
+        if high: emit(0xCE, *W16(0x4000 + top + 3 + gap))
+        emit(0xCA, 0xD0, (top - len(b) - 3) & 255)
+    emit(0x03, 1, 0x13, 0, 0x23, 0, 0x03, 2, 0xF3, 2, 0, 0, 0x38, 0, 4)
     # Yuna loads the full 64 KiB of VRAM, then calls the addresses inside
     # the System Card's JMPs. JSR to a JMP (indirect) uses the same targets.
     read(DATA_SECTOR, 32, 0, 0xFF)
@@ -208,6 +220,8 @@ def main():
     assert pages[0x8000:0x8000+BIG_LEN] == big, "disc to RAM"
     own = DATA[OWN_SECTOR*2048:][:3 * 2048]
     assert bank(OWN_BANK)[1:1+len(own)] == own, "disc to RAM without the BIOS"
+    words = bytes(v for low, high, _ in PATCHES for i in range(128) for v in (0x41 + low*i, 0xFA - high*i))
+    assert ram[0x3800:0x3C00] == words, "patched ST1 and ST2"
     assert vram[:65536] == DATA[:65536], "32 sectors to VRAM"
     assert ram[STEP + 1] == 5, "indirect EX_JOYSNS"
     assert ram[0x22D4] == 0x87, "indirect PSG_DRIVER sets tempo"
