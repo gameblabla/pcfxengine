@@ -155,7 +155,11 @@ All 22 tests of `interrupts` and all 14 of `raster` pass now. What they needed:
   dot clock and the width of the picture (`set_timing` in `vdcline.c`). What an instruction takes past the end of a frame counts for the next one.
 - A new RCR counts for a line if it is written more than 2 cycles before the interrupt, the enable bits in CR until right before it. If the write to CR falls
   in the instruction in which the frame ends, the old value decides about the VBlank interrupt (`LOW_BLANK_WAS`).
-- Writes to the VDC in translated code that do not know which register is selected leave the cycles charged ahead in `jit_late_sites`. `vdc_line_write` looks there.
+- Writes to the VDC in translated code that do not know which register is selected leave the cycles charged ahead in a list, where `vdc_line_write` finds them (`jit_late_at`).
+  That was a table of 64 entries, which some 350 such writes shared, so for most of them the cycles were lost and the write counted as up to 120 cycles too late.
+  Sapphire hung in stage 2, before the boss: a scrolling zone ends one line before the end of the picture's list of zones, so its handler asks for the
+  next line twice in a row. The second time came 14 cycles after that line instead of 25 before it. The interrupt did not come, and the main program waited for it (`$43`) for good.
+  `tests/latesites.py` checks this.
 - A read of the status in the cycle in which a raster interrupt is due takes the flag, but at high speed the interrupt still comes (`vdc_status_late`).
 - The timer starts 2 cycles after the write (`TIMER_START`). After a stop that requests an interrupt one more instruction runs. On a PC Engine it is two at high
   speed, which is what is left of test 20 of `timer`.
@@ -578,6 +582,10 @@ In the fight with a boss in stage 1 the game ran at less than half its speed, fo
 - Products come from a table of 128 KiB on the card, some 260 times per frame. That takes three writes to registers and two reads of the port each. The table
   is in the VRAM of 7up-B, so `rt_card_mul` reads one word instead (`mul_at` in `jit.c`).
 
+The BIOS part of a raster interrupt took 216 cycles up to the game's routine, but takes 176 on the card, and 29 instead of 22 after it (counted from its code). One line of
+Sapphire's routine takes 385 with that (`ROW_CYCLES`), which was also measured with the guest code. This gives two such interrupts in a row 80 cycles more to spare.
+Lost fields of 2500, old and new, mean of three layouts: Valis 56 and 58, Asuka 129 and 133, Dracula X 8 and 8, Sapphire 378 and 361. Fray 100 and 102 (nine layouts).
+
 From a state at the start of that fight, 90 of 1200 fields are lost instead of 235, and 126 instead of 253 with the player firing. About 47 of
 these are the load of the next section.
 
@@ -955,6 +963,7 @@ instruction there also looks for translated code.
 | `tests/unpack.py` | The native decompressor for Valis leaves the same state as the guest code, on random data with interrupts in between |
 | `tests/kernels.py` | The same for the loops in `kernel_at` and `loops.c` |
 | `tests/lines.py` | The native raster interrupt handler leaves the same state as the guest code, and the lines it does together show the same picture |
+| `tests/latesites.py` | A raster interrupt for the next line is asked for in time by translated code if it is by the interpreter, with hundreds of other blocks that write to the VDC |
 | `tests/rows.py` | The native version of Sapphire's raster interrupt routine shows the same picture and leaves the same variables as the guest code, and is faster. No line may be wrong in any of 31 frames in a row |
 | `tests/cdcopy.py` | The BIOS calls that copy move the right data between the disc, RAM, VRAM and ADPCM RAM |
 | `tests/bios.py` | About 200 calls leave the same registers, variables, VRAM, colors and ADPCM RAM with the native BIOS as the System Card did, of which `tests/bios.json.gz` is a recording. What the card's loops leave behind by chance is listed there and skipped |

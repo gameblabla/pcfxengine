@@ -499,18 +499,12 @@ static void __attribute__((noinline)) blank_written(int ended)
 }
 
 #if JIT
-/* See vdc_late in jit.c. */
-static inline s32 late_at(u32 from)
-{
-  extern struct { u32 at; s32 late; } jit_late_sites[64];
-  int n = (from >> 1) & 63;
-  return jit_late_sites[n].at == from ? jit_late_sites[n].late : 0;
-}
+extern s32 jit_late_at(u32 from);	/* see vdc_late in jit.c */
 #endif
 
 /* The guest wrote register reg (5 to 8) with left cycles on its countdown,
  * late of which are for instructions after the write. If that is 0, from may be
- * the return address of a call that jit_late_sites knows. Returns the cycles to
+ * the return address of a call that jit_late_at knows. Returns the cycles to
  * take off the countdown because the next raster interrupt falls inside the
  * current span, or -1 if one is due and the span has to end. */
 int vdc_line_write(int reg, s32 left, s32 late, u32 from)
@@ -524,13 +518,13 @@ int vdc_line_write(int reg, s32 left, s32 late, u32 from)
     rcr_now = vdc_regbuf[6];
   } else if(reg >= 15) {
 #if JIT
-    if(!late) late = late_at(from);
+    if(!late) late = jit_late_at(from);
 #endif
     s32 elapsed = g_cpu.span - left;
     return dma_write(reg, POS + elapsed - late, elapsed);
   } else if(over || !count || (reg == 7 && rec[count-1].bxr == vdc_regbuf[7])) return 0;
 #if JIT
-  if(!late) late = late_at(from);
+  if(!late) late = jit_late_at(from);
 #endif
   s32 elapsed = g_cpu.span - left;
   s32 pos = POS + elapsed - late;
@@ -1384,7 +1378,7 @@ SMALL int vdc_contact_read(s32 left, u32 from)
 {
   s32 elapsed = g_cpu.span - left, pos = POS + elapsed;
 #if JIT
-  pos -= late_at(from);
+  pos -= jit_late_at(from);
 #endif
   due_raster();
   set_dots();

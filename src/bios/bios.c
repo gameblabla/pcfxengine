@@ -1329,7 +1329,7 @@ static void stream_cancel(void)
  * from a table. This does it for all lines that end before the next event, but for the last, where the routine
  * starts the next zone. The interrupt has written BXR and BYR already. */
 #define ROWS_AT 0x35AA
-#define ROW_CYCLES 408	/* those of the routine and the BIOS for one line */
+#define ROW_CYCLES 385	/* those of the routine and the BIOS for one line, see irq1 */
 #define ROWS_SUM 0xE8A7AC2A	/* of its code, see below */
 static int rows(void)
 {
@@ -1367,7 +1367,7 @@ static int rows(void)
   set_word(0x2000 + AT, at + n);
   charge((n - 1) * ROW_CYCLES);
   bios_vdc_w(6, at + n);
-  charge(200);
+  charge(193);	/* irq1 does the rest of ROW_CYCLES */
   return 1;
 }
 #else
@@ -1383,6 +1383,17 @@ static int rows(void) { return 0; }
 #define RELEASE() vdc_line_release()
 #endif
 
+/* Cycles of the card for a raster interrupt. These have to be right: Sapphire asks for the next line in the interrupt of
+ * the one before, twice in a row, and waits for good if the second time comes after that line. The trap has charged
+ * IRQ_ENTRY before (the interrupt itself, BBS, the opcode and BIOS_STAT_CYCLES), and TRAP_BACK when the game's routine returns. */
+#define IRQ_ENTRY 36
+#define TRAP_BACK 22
+#define RASTER_SCROLL (155 - IRQ_ENTRY)	/* until BYR is written. BXR would be 36 earlier, which is the same line. */
+#define RASTER_PLAIN (55 - IRQ_ENTRY)	/* the game wants no scroll */
+#define RASTER_CALL 21	/* from there to its routine */
+#define RASTER_SKIP 8	/* there is none */
+#define RASTER_BACK 29	/* from there on */
+
 /* The rest of the VBlank or raster interrupt, from a stage on. The user's routines
  * run in between, with the registers on the stack as the card leaves them. */
 static void irq1(int stage)
@@ -1396,10 +1407,10 @@ static void irq1(int stage)
   } while (0)
   switch (stage) {
   case IRQ1:
-    charge(120);
     Z(VDC_STATUS) = bios_status(0);
     if (!(Z(VDC_STATUS) & 0x20))
       goto raster;
+    charge(120);
     bios_vdc_w(5, Z(CR_LOW) | Z(CR_HIGH) << 8);
     ++R(FRAMES);
     if (Z(IRQ_HOOKS) & 0x20)
@@ -1422,18 +1433,25 @@ static void irq1(int stage)
   case IRQ1_VSYNC:
   raster:
     if (Z(VDC_STATUS) & 4) {
-      if (!(Z(IRQ_HOOKS) & 0x80)) {
+      int plain = Z(IRQ_HOOKS) & 0x80;
+      charge(plain ? RASTER_PLAIN : RASTER_SCROLL);
+      if (!plain) {
         HOLD(Z(IRQ_HOOKS) & 0x40);
         bios_vdc_w(7, W(BXR_RCR));
         bios_vdc_w(8, W(BYR_RCR));
         HOLD(0);
-        charge(60);
       }
-      if ((Z(IRQ_HOOKS) & 0x40) && !rows())
+      if ((Z(IRQ_HOOKS) & 0x40) && !rows()) {
+        charge(RASTER_CALL);
         CALL(W(V_RCR), IRQ1_RCR);
+      }
+      if (!stacked)
+        charge(RASTER_SKIP + RASTER_BACK);
     }
     /* fall through */
   case IRQ1_RCR:
+    if (stage == IRQ1_RCR)
+      charge(RASTER_BACK - TRAP_BACK);
     RELEASE();
     io_w(0, Z(VDC_SELECT));
     if (stacked)

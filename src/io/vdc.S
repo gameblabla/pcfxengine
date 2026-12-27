@@ -598,7 +598,7 @@ vdc_w_line:
 	mov	r20, r7
 	ld.h	LOW_JIT_LATE[r0], r8
 	st.h	r0, LOW_JIT_LATE[r0]
-	mov	lp, r9			/* for jit_late_sites */
+	mov	lp, r9			/* for jit_late_at */
 	jal	_vdc_line_write
 	ld.w	0[sp], lp
 	add	4, sp

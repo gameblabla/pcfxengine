@@ -215,7 +215,7 @@ _status_take:
 	st.w	lp, 0[sp]
 	st.w	r10, 4[sp]
 	mov	r20, r6
-	mov	lp, r7			/* for jit_late_sites */
+	mov	lp, r7			/* for jit_late_at */
 	jal	_vdc_contact_read
 	cmp	0, r10
 	blt	1f

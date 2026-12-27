@@ -332,10 +332,56 @@ static struct Close {
 #endif
 
 /* Calls that write to a VDC register that was not known when they were translated, and the cycles charged for what comes
- * after them, see vdc_late. vdc_line_write looks here. */
-struct LateSite { u32 at; s32 late; } jit_late_sites[64];
+ * after them, see vdc_late. vdc_line_write asks jit_late_at. */
 #if !DET
+static struct LateSite { u32 at; s32 late; } late_recent[64];
 static int late_known;
+/* There are several hundred, so many share an entry of late_recent. This has all that are not 0, in the order of the
+ * cache, for a binary search: halfwords from its start << 8 | cycles. Sapphire hung in stage 2 without: a write to RCR that was in time
+ * looked 39 cycles later than it was. */
+#define LATE_SITES (JIT_CACHE_SIZE > 0x40000 ? 1024 : 512)
+static u32 late_sites[LATE_SITES];
+static u32 late_in, late_out;	/* newest + 1 and oldest, both count on */
+static u32 late_done;		/* late_in without the block that is being translated */
+#define LATE_SITE(i) late_sites[(i) % LATE_SITES]
+#define LATE_OFFSET(at) (((u32)(at) - (u32)jit_cache) >> 1)
+
+s32 jit_late_at(u32 from)
+{
+  struct LateSite *s = &late_recent[(from >> 1) & 63];
+  if(s->at == from) return s->late;
+  if(from - (u32)jit_cache >= JIT_CACHE_SIZE) return 0;	/* the interpreter */
+  u32 lo = late_out, hi = late_in, late = 0;
+  if(lo != hi) {
+    /* The cache is a ring: count from the oldest */
+    const u32 first = LATE_SITE(lo) >> 8;
+    u32 at = LATE_OFFSET(from);
+    if(at < first) at += JIT_CACHE_SIZE / 2;
+    while(lo != hi) {
+      u32 mid = lo + (hi - lo) / 2, e = LATE_SITE(mid), a = e >> 8;
+      if(a < first) a += JIT_CACHE_SIZE / 2;
+      if(a == at) {
+        late = e & 0xFF;
+        break;
+      }
+      if(a < at) lo = mid + 1;
+      else hi = mid;
+    }
+  }
+  s->at = from;
+  s->late = late;
+  return late;
+}
+
+#if JIT_SPARSE
+/* This part of the cache is about to be used again. */
+static void late_drop(u32 from, u32 to)
+{
+  from = LATE_OFFSET(from);
+  to = LATE_OFFSET(to);
+  while(late_out != late_in && LATE_SITE(late_out) >> 8 >= from && LATE_SITE(late_out) >> 8 < to) ++late_out;
+}
+#endif
 #endif
 
 /* Forget all entries of table t, which belongs to this page. */
@@ -374,7 +420,10 @@ static void jit_flush(void)
   fill32(chunk_of, 0, JIT_CHUNKS);
 #endif
   line_handlers = 0;
-  fill32(jit_late_sites, 0, sizeof(jit_late_sites));
+#if !DET
+  fill32(late_recent, 0, sizeof(late_recent));
+  late_in = late_out = late_done = 0;
+#endif
 #if WORK_CHAIN
   fill32(work_map, 0, sizeof(work_map));
   fill32(work_stores, 0, sizeof(work_stores));
@@ -1475,9 +1524,12 @@ static void vdc_late(const Ins *i)
 static void vdc_late_note(void)
 {
   u32 at = (u32)out;
-  struct LateSite *s = &jit_late_sites[(at >> 1) & 63];
+  struct LateSite *s = &late_recent[(at >> 1) & 63];
   s->at = at;
   s->late = late_known;
+  if(!late_known) return;
+  if(late_in - late_out == LATE_SITES) ++late_out;
+  LATE_SITE(late_in++) = LATE_OFFSET(at) << 8 | (late_known < 255 ? late_known : 255);
 }
 #else
 #define vdc_late_note()
@@ -3553,6 +3605,9 @@ static void emit_block(int n, int end)
   u16 next = ins[n].pc;
   u16 *host[MAXINS];
   int idle = 0;
+#if !DET
+  late_in = late_done;	/* the same block may have been emitted at another place just now */
+#endif
   block_cost = ins[n].before;
   tight = n <= 20 && (end == END_LOOP || last->kind == BRA || last->kind == JMP) && last->target == block_pc;
   if(end == END_LOOP) {
@@ -3986,6 +4041,9 @@ static void unlink_old(u32 from, u32 to)
 static void make_room(void)
 {
   if((u32)cache_pos > (u32)jit_cache + JIT_CACHE_SIZE - 0x1000) {
+#if !DET
+    late_drop((u32)cache_pos, (u32)jit_cache + JIT_CACHE_SIZE);
+#endif
     if((u32)cache_pos <= (u32)jit_cache + JIT_CACHE_SIZE) *(u32*)(cache_pos - 2) = 0;
     cache_pos = CACHE_START;
     cache_oldest = (u32*)(cache_pos - 2);
@@ -3996,6 +4054,9 @@ static void make_room(void)
   while((u32)cache_pos > cache_free - 0x1000) cache_free += 1 << JIT_PART;
   if(cache_free > (u32)jit_cache + JIT_CACHE_SIZE) cache_free = (u32)jit_cache + JIT_CACHE_SIZE;
   unlink_old(first, cache_free);
+#if !DET
+  late_drop((u32)cache_pos, cache_free);
+#endif
   /* Going through all tables instead took longer than a frame. */
   for(u32 next; (u32)cache_oldest < cache_free && (next = *cache_oldest); cache_oldest = (u32*)((u32)cache_oldest + (next >> 17) * 2)) {
     s16 *e = &chunks[0][next & 0x1FFFF];
@@ -4152,6 +4213,9 @@ static u32 translate(u16 pc, u32 tab)
   u32 *head = (u32*)(cache_pos - 2);
 #endif
   cache_pos = (u16*)(((u32)(out + NEXT_ROOM / 2) + 7) & ~7);
+#if !DET
+  late_done = late_in;
+#endif
 #if JIT_SPARSE
   *head = (u32)(e - &chunks[0][0]) | ((u32)(cache_pos - 2) - (u32)head) / 2 << 17;
   ++chunk_blocks[(u32)(e - &chunks[0][0]) / CHUNK];
