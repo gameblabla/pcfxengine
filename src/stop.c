@@ -89,7 +89,9 @@ void stop_show(void)
   printstr(kinds[r[0] & 3], 9, 8, 0);
   printstr("NMI", 24, 8, 0);
   column = 28;
+  row = 1;
   hex(LOW32(LOW_NMI), 4);
+  row = 0;
   ++row;
   printstr(REVISION, 0, 16, 0);
   ++row;
