@@ -49,12 +49,17 @@ DET           ?= 0
 PAD_SCRIPT    ?= 0
 # The MODE switches show the registers of the guest and stop it, instead of going back to the menu
 DEBUGGER      ?= 0
-DEFS           = -DDEBUGGER=$(DEBUGGER) -DDET=$(DET) -DPAD_SCRIPT=$(PAD_SCRIPT) $(TEST_DEFS)
+# 1: hardware tests in the menu and on the disc (src/hwtest), and a screen with the registers if the program stops (src/stop.c)
+HWTESTS       ?= 0
+DEFS           = -DHWTESTS=$(HWTESTS) -DDEBUGGER=$(DEBUGGER) -DDET=$(DET) -DPAD_SCRIPT=$(PAD_SCRIPT) $(TEST_DEFS)
 CFLAGS        += $(DEFS)
 ASFLAGS       += $(DEFS)
 
 CD_OBJECTS     =
-OBJECTS        = src/main.o src/emu.o src/save.o src/det.o src/stop.o src/stopc.o \
+ifeq ($(HWTESTS),1)
+STOP_OBJECTS   = src/stop.o src/stopc.o
+endif
+OBJECTS        = src/main.o src/emu.o src/save.o src/det.o $(STOP_OBJECTS) \
 		src/mem.o src/memintf.o \
 		src/rom/hes.o src/rom/rom.o src/rom/tmprom.o \
 		src/cpu/cpu.o src/cpu/idle.o \
@@ -187,6 +192,10 @@ $(O)revision.h: .FORCE
 # Nothing here has to be fast, and the Arcade build needs the room.
 $(O)src/save.o $(O)src/stopc.o $(O)src/ui/ui.o $(O)src/main.o $(O)src/io/disc.o $(O)src/bios/bios.o: CFLAGS += -Os
 $(O)src/mem.o: CFLAGS += -O2
+ifeq ($(CD_MEMORY)$(TOOLCHAIN),2llvm)
+# Room for JIT_CHUNKS. The last two do run in a game, but these are not what it waits for.
+$(O)src/save.o $(O)src/ui/ui.o $(O)src/io/disc.o $(O)src/bios/bios.o $(O)src/io/cdrom.o $(O)src/bios/psg.o: CFLAGS += -Oz
+endif
 $(O)src/io/disc.o: src/io/disc.h src/cdmem.h
 $(O)src/io/cdrom.o: src/io/disc.h src/io/adpcm.h src/bios/bios.h
 $(O)src/bios/bios.o $(O)src/bios/psg.o: src/bios/bios.h src/bios/psgdata.h src/low.h .FORCE
@@ -228,7 +237,7 @@ cd: $(TARGETS)
 	make all -C .
 	bincat out.bin lbas.h $(BIN_TARGET) $(ADD_FILES)
 	pcfx-cdlink cdlink.txt $(CDOUT)
-ifeq ($(CD_MEMORY),both)
+ifeq ($(CD_MEMORY)$(HWTESTS),both1)
 	$(MAKE) obj/hwtest.bin
 	@test $$(wc -c < out.bin) -le $$((198 * 2048)) || { echo "The program reaches the hardware tests on the disc"; exit 1; }
 	@test $$(wc -c < obj/hwtest.bin) -le $$((32 * 2048)) || { echo "The hardware tests are too large"; exit 1; }

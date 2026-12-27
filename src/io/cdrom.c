@@ -58,7 +58,9 @@ static u8 behind;	/* the drive of the PC-FX is later than that */
 /* Guest time in fast clocks, as of the last event */
 static u32 now(void) { return g_cpu.frames * DRIVE_CYCLES - g_cpu.frame_left; }
 
+#if HWTESTS
 u32 cd_state(void) { return phase << 24 | ordered << 20 | asked << 16 | cmd[0] << 8 | port[3]; }
+#endif
 
 int cd_waiting(void) { return phase == WAIT; }
 
@@ -777,7 +779,9 @@ static void where_audio(int ok)
 
 void cd_poll(void)
 {
+#if HWTESTS
   ++g_alive;
+#endif
   if (ordered) {
     int state = disc_poll();
     if (state && ordered == LATER) {
