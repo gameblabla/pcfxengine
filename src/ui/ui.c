@@ -69,6 +69,23 @@ u32 pad_now(void)
   return pad;
 }
 
+/* 7up-A follows the game. Only 7up-B has fixed timing. Its interrupt
+ * can still arrive late (e.g. after a disc command), so check TETSU
+ * before each bank and leave any remaining bits for the next field. */
+static void send_colors(void)
+{
+  u32 dirty = LOW32(LOW_PAL_DIRTY);
+  if(!dirty) return;
+  unsigned reg = in16(VCE_BASE) & 31;  /* interrupted between select and data */
+  for(unsigned first = 0; dirty; first += 16, dirty >>= 1) {
+    if(!(dirty & 1)) continue;
+    if(!vce_blank_before(20)) break;
+    tetsu_set_palette_n(first, (const u16*)LOW_PAL_YUV + first, 16);
+    LOW32(LOW_PAL_DIRTY) &= ~(1u << (first >> 4));
+  }
+  out16(VCE_BASE, reg);
+}
+
 void ui_vdc_irq_handler(void)
 {
   in16(0x500);
@@ -78,6 +95,7 @@ void ui_vdc_irq_handler(void)
   pad_asked = 1;
   if(booting) boot_pad = pad;
   else {
+    if(!ui_debugging()) send_colors();
     ui_update(pad);
     stop_watch(pad);
   }
@@ -97,8 +115,10 @@ void ui_7upb_setup(void)
   for(int reg = VDC_REG_DVSSR; reg >= VDC_REG_CR; --reg) vdc_setreg(1, reg, 0);
   vdc_setreg(1, VDC_REG_HSR, 0x0202);
   vdc_setreg(1, VDC_REG_HDR, 0x041F);
-  vdc_setreg(1, VDC_REG_VPR, 0x0F02);
-  vdc_setreg(1, VDC_REG_VCR, 0x00EF);
+  /* Hardware test B18: VBlank at TETSU line 262, not 21 (B19). */
+  vdc_setreg(1, VDC_REG_VPR, 0x1102);
+  vdc_setreg(1, VDC_REG_VDR, 0x00EF);
+  vdc_setreg(1, VDC_REG_VCR, 2);
   vdc_setreg(1, VDC_REG_CR, VDC_CR_IRQ_VC);
 }
 
@@ -130,6 +150,7 @@ void ui_tetsu_set_pal(void)
 void ui_text(void)
 {
   ui_king_setup();
+  vce_wait_blank();
   ui_tetsu_set_pal();
   tetsu_set_palette(0, 0x18a7);
   tetsu_set_palette(KING_PAL_BASE+2, 0xd0b3);
@@ -346,6 +367,7 @@ void ui_update(u32 pad)
   }
 
   if(!ui_dbgdisp && dbgdisp) { /* turn on */
+    if(!vce_blank_before(18)) return;
     backdrop_off();
     ui_tetsu_set_mode(1);
     ui_tetsu_set_pal();
@@ -583,7 +605,9 @@ void ui_boot(int again)
     clear_menu();
     ui_setup();
   }
+  vce_wait_blank();
   tetsu_set_palette(0, 0x0088);
 #endif
+  LOW32(LOW_PAL_DIRTY) = 0;
   booting = 0;
 }

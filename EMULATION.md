@@ -21,6 +21,19 @@ timing is approximate. TETSU uses its faster clock for both higher
 PC Engine pixel rates. The C core does not implement the assembly
 interpreter's timer accounting.
 
+## Palette timing
+
+The HuC6261 manual (C6261, sections 2.1.3 and 2.2.3) warns that accessing palette RAM during display puts noise on the screen.
+The guest can be several lines or whole fields behind the PC-FX. Even a guest VBlank handler can write in the middle of
+the picture. Yuna keeps sending entries $70 through $7F while waiting for a button in the alley dialogue.
+
+Byte writes and TIA update the guest's 512 colors in RAM immediately. `vce.S` also keeps the converted YUV values and sets
+one bit per changed bank of 16. The VBlank of 7up-B comes at TETSU line 262 (hardware test B18), independent of the timing
+the game gives 7up-A. Its handler in `ui.c` sends these banks through the auto-incrementing palette port. Before each bank
+it checks two matching status reads and leaves at least two lines before display starts at 22. An interrupt delayed past
+that window leaves the remaining banks for the next field. This can delay a color change by a field and coalesces changes
+to the same entry within a field. Raster effects that need multiple colors at one index in the same picture are approximate.
+
 ## Raster effects
 
 Writing BYR restarts the background's line counter at the current line, so
@@ -1020,7 +1033,7 @@ instruction there also looks for translated code.
 | `tests/blocks.py` | Block transfers through several banks, with any overlap and to VRAM, move the same bytes as a model |
 | `tests/valisbar.py CUE [DISC]` | The status bar of Valis stays in place in random fights, where the guest is late. Prints lost fields too |
 | `tests/border.py` | The border and the area behind a small picture have their own colors |
-| `tests/palette.py` | Block transfers of colors give the same palette as a model |
+| `tests/palette.py` | Byte writes and block transfers match a model in both guest and TETSU RAM, with no active-display writes in pcfxemu |
 | `tests/waitloop.py` | Skipping wait loops with subroutine calls leaves the same state as running them |
 | `tests/unpack.py` | The native decompressor for Valis leaves the same state as the guest code, on random data with interrupts in between |
 | `tests/kernels.py` | The same for the loops in `kernel_at` and `loops.c` |

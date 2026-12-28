@@ -186,7 +186,8 @@ $(O)src/rom/tmprom.o: .FORCE
 $(O)src/mem.o $(O)src/io/arcade.o: src/cdmem.h .FORCE
 $(O)src/save.o: src/save.h src/low.h
 $(O)src/ui/ui.o $(O)src/stopc.o: $(O)revision.h src/stop.h src/low.h
-$(O)src/stop.o: src/low.h
+$(O)src/stop.o $(O)src/io/vce.o $(O)src/cpu/asm/core.o: src/low.h
+$(O)src/main.o $(O)src/ui/ui.o: src/io/vce.h
 $(O)src/stopc.o: src/stop.c
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $< -c -o $@

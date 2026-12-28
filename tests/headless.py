@@ -60,8 +60,8 @@ def check(mode):
                 "emu_run();", """
   /* Main RAM below the space of the HuCard, both pages of KRAM, 7up-B, see cdmem.h */
   static const u32 offsets[] = {0, 0xcffff, 0x110000, 0x110001, 0x18ffff, 0x190000, 0x1fffff};
-  for(i = 0; i < 7; ++i) arcade_ram_write(offsets[i], 0x51+i);
-  for(i = 0; i < 7; ++i) g_hwmap[0xf8][16+i] = arcade_ram_read(offsets[i]);
+  for(int i = 0; i < 7; ++i) arcade_ram_write(offsets[i], 0x51+i);
+  for(int i = 0; i < 7; ++i) g_hwmap[0xf8][16+i] = arcade_ram_read(offsets[i]);
   emu_run();"""))
         subprocess.run(["make", "-s", "-j4", "HUCARD=src/rom/shanghai.pce", "BOOT_HUCARD=1", f"CD_MEMORY={mode}"],
                        cwd=tmp, check=True)

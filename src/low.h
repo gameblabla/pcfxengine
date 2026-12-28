@@ -45,6 +45,8 @@
 #define LOW_HOLD	0x11B1	/* not 0: the guest can see when its frame ends by what the VDC does then, see hold in vdcline.c */
 #define LOW_SYNC	0x11B2	/* not 0: the guest wants to know of sprites that touch, or are too many, see vdc_contact_read in vdcline.c */
 #define LOW_WARN	0x11B3	/* what the warning puts in LOW_RP_LATE: 1, or 0 for none */
+#define LOW_PAL_DIRTY	0x11B4	/* one bit per bank of 16 TETSU colors */
+#define LOW_FETCH	0x11B8	/* 12 bytes: an instruction that is not all in one bank, see fetch_slow */
 #define LOW_IDLE_NEG	0x1200	/* 64 branches known not to be wait loops */
 /* Replay of raster effects, see io/vdcline.c */
 #define LOW_RP_NEXT	0x1280	/* entry for the next 7up raster interrupt */
@@ -67,7 +69,8 @@
 /* The table of the interpreter, see cpu_tbl_base: in the same page of the DRAM (2 KiB) as the bank pointers above, as
  * going from one page to another takes 3 clocks */
 #define LOW_OPS		0x1400	/* 256 words */
-#define LOW_FETCH	0x1800	/* 12 bytes: an instruction that is not all in one bank, see fetch_slow */
+#define LOW_PAL_GRB	0x1800	/* 512 colors as seen by the guest */
+#define LOW_PAL_YUV	0x1C00	/* 512 halfwords for the next physical VBlank */
 
 /* Bank F8 sits at its usual logical address, so a guest address in
  * $2000-$3FFF is also its host address. */

@@ -1,19 +1,23 @@
-"""Check block transfers of colors (TIA to $0404) against a model.
+"""Check VCE byte writes, transfers (TIA to $0404) and physical palette timing.
 
 usage: palette.py [--seeds N]
 
 Each card sends random parts of a palette in work RAM, at any alignment and
 length and past the last color, changing a few bytes in between. The table of
-guest colors must end up as computed here.
+guest colors must end up as computed here. Check the converted values in
+TETSU too, with pcfxemu logging writes that would cause visible dots.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 import random
 import struct
 import tempfile
 
+import cdcopy
 import games
+from raster import reg
 
 W16 = lambda a: [a & 255, a >> 8]
 
@@ -23,6 +27,9 @@ def card(seed):
     data = bytearray(r.randbytes(0x600))
     colors = [None] * 512
     b = bytearray([0x78, 0xD4, 0xA9, 0xFF, 0x53, 1, 0xA9, 0xF8, 0x53, 2, 0xA9, 1, 0x53, 4, 0xA2, 0xFF, 0x9A])
+    # Full size so the border doesn't borrow entries 0 and $110.
+    b += reg(10, 0x0202) + reg(11, 0x031f) + reg(12, 0x0f02) + reg(13, 0xef) + reg(14, 3)
+    b += bytes.fromhex("9c 00 04")  # enable 7up planes, unlike the PC-FX BIOS palette clear
     b += bytes([0x73, *W16(0x4000), *W16(0x2200), *W16(0x600)])
     first = True
     while len(b) < 0x1E00:
@@ -39,7 +46,13 @@ def card(seed):
         b += bytes([0xE3, *W16(0x2200 + src), *W16(0x0404), *W16(size)])
         for k in range(size // 2):
             colors[(start + k) % 512] = struct.unpack_from("<H", data, src + 2 * k)[0] & 0x1FF
-    b += bytes([0x80, 0xFE])
+    # Change just the high byte at 511, wrap to 0, write just its low
+    # byte and read it back immediately. No further writes to the VCE.
+    colors[511] ^= 0x100
+    colors[0] ^= 0xff
+    b += bytes.fromhex("a9 ff 8d 02 04 8d 03 04")
+    b += bytes([0xa9, colors[511] >> 8, 0x8d, 5, 4, 0xa9, colors[0] & 255, 0x8d, 4, 4])
+    b += bytes.fromhex("ad 04 04 85 10 ad 05 04 85 11 80 fe")
     rom = bytearray(0x4000)
     rom[:len(b)] = b
     rom[0x1FF6:0x2000] = bytes(W16(0xE000) * 5)
@@ -56,12 +69,21 @@ def check(seed):
         path = tmp / "work"
         path.mkdir()
         games.build(path, tmp / "palette.pce")
-        games.run(path, 1500, "--dump", "ram", "ram")
+        games.run(path, 1500, "--dump", "ram", "ram", "--state-out", "state",
+                  env=dict(os.environ, PCFX_PALETTE_DOTS="1", PCFX_PALETTE_DOTS_LOG="1"))
+        dots = [line for line in (path / "run.log").read_text().splitlines()
+                if "[PALDOT]" in line and " pm 0000 " not in line]
+        assert not dots, f"seed {seed}: {len(dots)} visible writes, first {dots[0]}"
         ram = (path / "ram").read_bytes()
-        got = struct.unpack_from("<512H", ram, games.symbols(path)["_vce_palcache"])
+        symbols = games.symbols(path)
+        got = struct.unpack_from("<512H", ram, symbols["_vce_palcache"])
+        assert struct.unpack_from("<H", ram, 0x2010)[0] == colors[0] | 0xfe00
+        yuv = struct.unpack_from("<512H", ram, symbols["_rgb2yuv_tbl"])
+        _, palette = cdcopy.state(path)
+        assert palette == struct.pack("<512H", *(yuv[c] for c in colors)), f"seed {seed}: stale TETSU colors"
     bad = [n for n in range(512) if got[n] != colors[n]]
     assert not bad, f"seed {seed}: {len(bad)} colors differ, first {bad[0]}: {got[bad[0]]:03x} for {colors[bad[0]]:03x}"
-    return f"seed {seed}: 512 colors match"
+    return f"seed {seed}: 512 guest and TETSU colors match, no palette dots"
 
 
 if __name__ == "__main__":

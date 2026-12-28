@@ -38,7 +38,7 @@ void menu_return(void)
 
 int main(int argc, char *argv[])
 {
-  int i, again = LOW32(LOW_AGAIN) == AGAIN;
+  int again = LOW32(LOW_AGAIN) == AGAIN;
   LOW32(LOW_AGAIN) = 0;
   if(!again && DISC_PART != 2) LOW32(LOW_KEEP) = 0;
   *(volatile u16*)LOW_KEEP = 1;
@@ -47,17 +47,13 @@ int main(int argc, char *argv[])
   irq_enable();
 
   /* Basic setup for the VCE */
-	tetsu_init();
-	tetsu_set_priorities(0, 0, 1, 2, 3, 4, 5);
-	tetsu_set_king_palette(KING_PAL_BASE,KING_PAL_BASE,KING_PAL_BASE,KING_PAL_BASE);
+  vce_wait_blank();
+  tetsu_init();
+  tetsu_set_priorities(0, 0, 1, 2, 3, 4, 5);
+  tetsu_set_king_palette(KING_PAL_BASE, KING_PAL_BASE, KING_PAL_BASE, KING_PAL_BASE);
   /* Set the 7up palettes */
   out16(VCE_BASE+0, 0x04);
   out16(VCE_BASE+4, 0x8000);
-
-
-  for(i = 0; i < KING_PAL_BASE; i++)
-    tetsu_set_palette(i, (i << 12) ^ (i << 8) ^ (i << 1) ^ (i << 4) ^ (i >> 3));
-
   g_running = 1;
 
   ui_init();

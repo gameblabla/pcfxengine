@@ -2,9 +2,27 @@
 #define FXENG_IO_VCE_H_
 
 void vce_init(void);
-/* Show all guest colors again */
+/* HuC6261 §2.1.3: lines 22..261 display, and one raster read can
+ * be indeterminate. Leave time to finish the transfer before line 22. */
+static inline int vce_blank_before(unsigned limit)
+{
+  unsigned status;
+  do {
+    status = in16(0x300);
+  } while(status != in16(0x300));
+  unsigned line = (status >> 5) & 511;
+  return !(status & 0x8000) && (line == 262 || line < limit);
+}
+
+/* Only at startup, before running the guest. */
+static inline void vce_wait_blank(void)
+{
+  while(!vce_blank_before(4)) {}
+}
+
+/* Queue all guest colors again */
 void vce_refresh(void);
-/* Show a guest color (9 bits) in a TETSU entry */
+/* Queue a guest color (9 bits) in a TETSU entry */
 void vce_show(u32 entry, u32 color);
 static inline int vce_mode(void)
 {
