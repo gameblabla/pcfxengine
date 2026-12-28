@@ -137,6 +137,22 @@ def program():
         emit(0xA0, 0, 0x20, *W16(0x4000 + len(b) + 7), 0x80, 3, 0x6C, *W16(entry + 1))
         if entry == 0xE063:
             emit(0x8C, *W16(STEP + 1))  # EX_JOYSNS returns Y = 5
+    # Fray can be holding a tile byte in A when VBlank takes a palette command.
+    # Try both the BIOS alone and a game hook that changes A before returning.
+    emit(0x78, 0x20, *W16(0xE084))  # SEI / EX_IRQON
+    put(0x2208, 0x90)
+    put(0x2209, 0x3F)
+    put(0x3F90, 0x62)  # CLA / RTS
+    put(0x3F91, 0x60)
+    put(0x2220, 0)
+    put(0x2221, 0x60)
+    put(0x2222, 1)
+    put(0x2225, 0)
+    for i, hooks in enumerate((4, 0x14)):
+        put(0x20F5, hooks)
+        put(0x221F, 2)
+        emit(0xA9, 0xD0 + i, 0x58, 0xAE, 0x1F, 0x22, 0xD0, 0xFB, 0x78)  # CLI / LDX COLOR_CMD / BNE / SEI
+        emit(0x85, 0x41 + i)
     step()
     emit(0x80, 0xFE)
     assert len(b) < 0x1800
@@ -225,6 +241,7 @@ def main():
     assert vram[:65536] == DATA[:65536], "32 sectors to VRAM"
     assert ram[STEP + 1] == 5, "indirect EX_JOYSNS"
     assert ram[0x22D4] == 0x87, "indirect PSG_DRIVER sets tempo"
+    assert ram[0x2041:0x2043] == b"\xd0\xd1", f"VBlank color command changed A: {ram[0x2041:0x2043].hex()}"
     print("CD BIOS copies passed")
 
 

@@ -469,6 +469,12 @@ These two entries now jump to traps one page higher. The opening after START rea
 In this mode ($FF) the drive supplies the exact length. Stopping at the 16-bit byte count of zero left the previous
 tiles in place. `tests/cdcopy.py` checks both indirect calls and all 65536 bytes of that transfer.
 
+Fray redraws the map on the way to the water dragon while requesting palette transfers. At $447D it holds the
+low byte of a tile in A. The VBlank handler used to leave the result of EX_COLORCMD in A before saving the
+registers for the game's hook. That changed tile $10D0 to $1001 at VRAM word $0274 until the area loaded again.
+Only a direct call to EX_COLORCMD now sets A. `tests/cdcopy.py` checks that A survives a palette transfer
+with and without a VBlank hook.
+
 BIOS code runs at 5 to 6 cycles per instruction, mostly because it is not in the instruction cache (1 KiB, about 26 cycles per
 line of 32 bytes). So what matters is how many lines a call touches:
 

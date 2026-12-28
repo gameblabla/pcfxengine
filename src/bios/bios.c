@@ -370,11 +370,12 @@ static int screen_mode(u8 mode, u8 columns, u8 rows)
   return bad;
 }
 
-/* Colors that the game asked for, on the next VBlank */
-static void color_command(void)
+/* Only an explicit EX_COLORCMD returns a result in A. During VBlank the
+ * interrupted registers are still live until irq1 calls a game hook. */
+static int color_command(void)
 {
   if (!R(COLOR_CMD))
-    return;
+    return 0;
   int read = R(COLOR_CMD) & 1;
   for (int sprites = 0; sprites < 2; ++sprites) {
     u16 at = W(sprites ? SPR_COLORS : BG_COLORS);
@@ -403,7 +404,7 @@ static void color_command(void)
     charge(n * 6);
   }
   R(COLOR_CMD) = 0;
-  A = 1;
+  return 1;
 }
 
 static void sprite_put(void)
@@ -2462,7 +2463,10 @@ static int simple(int n)
     X = 3;
     set_c(0);
     break;
-  case EX_COLORCMD: color_command(); break;
+  case EX_COLORCMD:
+    if (color_command())
+      A = 1;
+    break;
   case PSG_BIOS:
     A = psg_call(Z(DH), Z(AL), Z(AH));
     set_nz(X);	/* the card restores X last */
