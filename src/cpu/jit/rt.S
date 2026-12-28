@@ -856,28 +856,28 @@ _rt_rti:
 	/* Straight back to translated code if the stack does not wrap, D and T are clear and no event is due */
 	andi	0xFF, ERG_S, r10
 	addi	-0xFC, r10, r0
-	bgt	9f
 	ld.b	1[ERG_S], r11
 	ld.h	LOW_CPU+0x10[r0], r12
+	bgt	9f
 	andi	PFLG_D|PFLG_T, r11, r0
-	bne	9f
 	ld.b	LOW_KICK[r0], r15
+	ld.b	2[ERG_S], r29
+	bne	9f
 	not	r12, r13
 	shr	8, r12
 	and	r13, r12
 	andi	7, r12, r12
 	or	r15, r12
+	ld.b	3[ERG_S], r14
 	bne	9f
 	cmp	0, ERG_LEFT
+	mov	r11, r21
 	ble	9f
-	ld.b	2[ERG_S], r29
-	ld.b	3[ERG_S], r12
 	andi	PFLG_C, r11, r22
 	andi	0xFF, r29, r29
-	shl	8, r12
-	or	r12, r29
+	shl	8, r14
+	or	r14, r29
 	add	3, ERG_S
-	mov	r11, r21
 	shl	1, r21
 	andi	PFLG_Z, r11, r23
 	xori	PFLG_Z, r23, r23

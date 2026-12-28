@@ -27,9 +27,10 @@ jit_event:
 	sub	ERG_LEFT, r10
 	ld.w	LOW_CPU+CPU_RASTER[r0], r13
 	sub	r10, r11
-	ble	jit_event_slow
 	ld.w	LOW_CPU+28[r0], r12
+	ble	jit_event_slow
 	sub	r10, r13
+	ld.b	LOW_RP_LATE[r0], r6
 	ble	jit_event_slow
 	mov	r11, r9
 	cmp	r13, r9
@@ -42,16 +43,15 @@ jit_event:
 	cmp	r12, r9
 	ble	1f
 	mov	r12, r9
-1:	ld.b	LOW_RP_LATE[r0], r6
-	ld.b	LOW_CPU+CPU_FRAME_RESTART[r0], r8
+1:	ld.b	LOW_CPU+CPU_FRAME_RESTART[r0], r8
 	ld.b	LOW_IRQ_STEP[r0], r15
 	or	r8, r6
 	ld.b	LOW_CPU+17[r0], r7
 	or	r15, r6
-	bne	jit_event_slow
 	ld.w	LOW_CPU+20[r0], r16
-	ld.b	LOW_CPU+18[r0], r6
-	cmp	0, r6
+	ld.b	LOW_CPU+18[r0], r8
+	bne	jit_event_slow
+	cmp	0, r8
 	be	2f
 	sub	r10, r16
 	bgt	1f
@@ -63,8 +63,8 @@ jit_event:
 	ble	2f
 	mov	r16, r9
 2:	andi	PFLG_I, ERG_P, r0
-	bne	3f
 	ld.b	LOW_CPU+16[r0], r8
+	bne	3f
 	not	r8, r8
 	and	r7, r8
 	andi	7, r8, r8
@@ -82,12 +82,12 @@ jit_event:
 	cmp	3, r6
 	blt	jit_event_slow
 	cmp	0, r15
+	mov	ERG_P, r17
+	mov	r29, r6
 	be	jit_event_slow
 #if WORK_CHAIN
 	st.h	r0, LOW_CHAINED[r0]
 #endif
-	mov	ERG_P, r17
-	mov	r29, r6
 	JIT_FOLD_TO r17
 	shr	8, r6
 	andi	~PFLG_B, r17, r17

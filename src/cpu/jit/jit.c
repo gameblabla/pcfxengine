@@ -334,7 +334,8 @@ static struct Close {
 /* Calls that write to a VDC register that was not known when they were translated, and the cycles charged for what comes
  * after them, see vdc_late. vdc_line_write asks jit_late_at. */
 #if !DET
-static struct LateSite { u32 at; s32 late; } late_recent[64];
+#define LATE_RECENT (PCE_CD_MEMORY == 1 ? 256 : 64)
+static struct LateSite { u32 at; s32 late; } late_recent[LATE_RECENT];
 static int late_known;
 /* There are several hundred, so many share an entry of late_recent. This has all that are not 0, in the order of the
  * cache, for a binary search: halfwords from its start << 8 | cycles. Sapphire hung in stage 2 without: a write to RCR that was in time
@@ -348,7 +349,7 @@ static u32 late_done;		/* late_in without the block that is being translated */
 
 s32 jit_late_at(u32 from)
 {
-  struct LateSite *s = &late_recent[(from >> 1) & 63];
+  struct LateSite *s = &late_recent[(from >> 1) & (LATE_RECENT - 1)];
   if(s->at == from) return s->late;
   if(from - (u32)jit_cache >= JIT_CACHE_SIZE) return 0;	/* the interpreter */
   u32 lo = late_out, hi = late_in, late = 0;
@@ -1524,7 +1525,7 @@ static void vdc_late(const Ins *i)
 static void vdc_late_note(void)
 {
   u32 at = (u32)out;
-  struct LateSite *s = &late_recent[(at >> 1) & 63];
+  struct LateSite *s = &late_recent[(at >> 1) & (LATE_RECENT - 1)];
   s->at = at;
   s->late = late_known;
   if(!late_known) return;
