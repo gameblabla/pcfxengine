@@ -104,6 +104,33 @@ def check_bounce(core):
     return core, sum(b != usual for b in below), tops
 
 
+def moving_split():
+    """Alternate between switching BAT halves at the split and a line later.
+    In the latter frame the first BYR just continues the line counter."""
+    c = setup()
+    c += reg(9, 0x50) + reg(7, 0) + reg(8, 0) + reg(6, 0x44) + reg(5, 0x8c)
+    c += bytes.fromhex("a9 05 8d 02 14 64 20 58 80 fe")
+    # The lower half of the 64-row BAT is blank. Keep the split at the same
+    # line for two frames so both versions get replayed before the next move.
+    line = 96
+    # Spend enough real time after the second interrupt for the first split to be on screen.
+    work = bytes.fromhex("f8 a2 c0") + b"\xea" * 10 + bytes.fromhex("ca d0 f3 d8")
+    later = reg(8, line) + bytes.fromhex("a2 40 ca d0 fd") + reg(8, 0x100 + line + 1)
+    first = reg(8, 0x100 + line)
+    split = bytes.fromhex("a5 20 29 02 f0") + bytes([len(later) + 2]) + later + bytes([0x80, len(first)]) + first
+    top = reg(7, 1) + reg(8, 4) + reg(6, 0x40 + line) + bytes.fromhex("fa 68 40")
+    split = bytes.fromhex("e6 21 a5 21 c9 01 d0") + bytes([len(top)]) + top + reg(6, 0x44) + split + work
+    irq = bytes.fromhex("48 da a2 10 ca d0 fd ad 00 00 29 20 d0") + bytes([len(split) + 3]) + split + bytes.fromhex("fa 68 40")
+    irq += bytes.fromhex("e6 20 64 21") + reg(7, 0) + reg(8, 0) + bytes.fromhex("fa 68 40")
+    return finish(c, irq)
+
+
+def check_move(core):
+    frames = record(core, moving_split())[0]
+    assert len({f[94*256:96*256] for f in frames}) >= 2, "split did not move"
+    return core, sum(len(set(f[104*256:180*256])) > 2 for f in frames)
+
+
 def pad_rom():
     """Count pad reads that are not "nothing pressed" in $20. Sprite DMA
     interrupts hit them at any point, which must not change the result."""
@@ -181,6 +208,7 @@ def main():
     with ThreadPoolExecutor(6) as pool:
         waves = pool.map(check_wave, ("asm", "jit"))
         bounces = pool.map(check_bounce, ("asm", "jit"))
+        moves = pool.map(check_move, ("asm", "jit"))
         pads = pool.map(check_pad, ("asm", "jit"))
         results = list(pool.map(lambda a: check(*a), [(c, d) for c in ("asm", "jit") for d in (1, 200)]))
     for core, delay, moved, place in results:
@@ -192,6 +220,9 @@ def main():
     for core, moved, tops in bounces:
         print(f"{core}, moving top: {moved} of {CHECKED} frames moved below the split, {tops} positions above")
         assert moved <= 2 and tops > 10
+    for core, bad in moves:
+        print(f"{core}: {bad} frames missing the switch to the lower BAT")
+        assert bad <= 2
     for core, bad in pads:
         print(f"{core}: {bad} wrong pad reads")
         assert not bad

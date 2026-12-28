@@ -290,8 +290,12 @@ static void update(Split *l, int reg)
   if(held & 2) new.byr = to->byr;
   if(count > 1) {
     if(half(to->bxr, new.bxr)) new.bxr = to->bxr;
+    /* A write that continues the line counter is still a possible half-write.
+     * Compare the actual value before NO_BYR hides its low byte. Otherwise
+     * moving a reload down one line can cancel it in the old frame, which
+     * has no entry on the next line to take its place. */
     if(new.byr & NO_BYR) {
-      if(reg != 8 && reg != ALL) new.byr = to->byr;
+      if((reg != 8 && reg != ALL) || half(to->byr, vdc_regbuf[8] & 0x1FF)) new.byr = to->byr;
     } else if(!(to->byr & NO_BYR) && half(to->byr, new.byr)) new.byr = to->byr;
   }
   u32 psw = irq_off();
