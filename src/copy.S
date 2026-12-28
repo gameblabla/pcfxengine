@@ -1,4 +1,4 @@
-/* Copies for the BIOS, the disc, ADPCM RAM and block transfers. This is linked last, so that it moves nothing else
+/* Copies for the BIOS, the disc, ADPCM RAM and block transfers. Outside the Arcade build this is linked last, so it moves nothing else
  * in the instruction cache. It is not in _kick_ranges (vdc.S), so C code can use it, and code with a live
  * countdown has to call _cpu_kick_check after it.
  *

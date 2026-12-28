@@ -60,10 +60,90 @@ def seen(ram):
     return ram[0x3008], ram[0x3009]
 
 
+DIR = b"PCFXENG    "
+
+
+def layout(data, offset):
+    sector, per, reserved, fats, entries, sectors, _, length = struct.unpack_from("<HBHBHHBH", data, offset + 11)
+    root = offset + (reserved + fats * length) * sector
+    start = root + entries * 32
+    unit = sector * per
+    return root, start, unit, (offset + sectors * sector - start) // unit + 2
+
+
+def entry(data, start, end, name):
+    for i in range(start, end, 32):
+        if not data[i]:
+            break
+        if data[i:i+11] == name:
+            return i
+    return None
+
+
 def saved(path):
-    """How many files of ours are in the internal memory and on the card, 32 KiB each here"""
+    """Check live directory entries, ignoring deleted entries and stale bytes in free blocks."""
     data = (path / "sram/game.cue.srm").read_bytes()
-    return data[:0x8000].count(FILE), data[0x8000:].count(FILE)
+    result = []
+    for offset in (0, 0x8000):
+        if data[offset+3:offset+11] not in (b"PCFXSram", b"PCFXCard"):
+            result.append(0)
+            continue
+        root, start, unit, _ = layout(data, offset)
+        folder = entry(data, root, start, DIR)
+        loose = entry(data, root, start, FILE)
+        if folder is None:
+            result.append("root" if loose else 0)
+            continue
+        assert data[folder+11] == 0x10
+        sub = start + (struct.unpack_from("<H", data, folder+26)[0] - 2) * unit
+        file = entry(data, sub, sub + unit, FILE)
+        if file is not None:
+            assert data[file+11] == 0x20 and struct.unpack_from("<I", data, file+28)[0] == 2048
+        result.append(("both" if file else "root") if loose else int(file is not None))
+    return tuple(result)
+
+
+def set_cluster(data, offset, c, value):
+    sector, _, reserved, fats, _, _, _, length = struct.unpack_from("<HBHBHHBH", data, offset + 11)
+    for fat in range(fats):
+        i = offset + (reserved + fat * length) * sector + c * 3 // 2
+        v = struct.unpack_from("<H", data, i)[0]
+        struct.pack_into("<H", data, i, v & 15 | value << 4 if c & 1 else v & 0xF000 | value)
+
+
+def migrate(path, boot, device, scenario):
+    """Turn a fresh save into a legacy root file, keeping its entire cluster chain."""
+    play(path, boot, "a", answer(device))
+    memory = path / "sram/game.cue.srm"
+    data = bytearray(memory.read_bytes())
+    offset = device * 0x8000
+    root, start, unit, limit = layout(data, offset)
+    assert data[root:root+11] == DIR and data[root+26] == 2
+    file = entry(data, start, start + unit, FILE)
+    if scenario == "empty":
+        data[root+32:root+64] = data[file:file+32]
+        data[file+26:file+32] = bytes(6)
+    else:
+        data[root:root+32] = data[file:file+32]
+        set_cluster(data, offset, 2, 0)
+    if scenario in ("full", "tight"):
+        # Fresh image allocates the directory and file consecutively from cluster 2.
+        free = 0 if scenario == "full" else 2048 // unit
+        for c in range(2, limit - free):
+            if c == 2 or c >= 3 + 2048 // unit:
+                set_cluster(data, offset, c, 0xFFF)
+    memory.write_bytes(data)
+    label = f"migration {device} {scenario}"
+    got = seen(play(path, boot, "b", answer(0)))
+    yield label + " loaded", got == (0x5A, 0xA5) or got
+    want = ["root" if scenario in ("full", "tight") else 1, 0]
+    if device:
+        want.reverse()
+    yield label + " layout", saved(path) == tuple(want) or saved(path)
+    if scenario in ("tight", "full"):
+        yield label + " no directory allocated", entry(memory.read_bytes(), root, start, DIR) is None
+    got = seen(play(path, boot, "a", answer(0)))
+    yield label + " updated after reboot", got == (0x77, 0xA5) or got
 
 
 def place(path, boot, downs, *want):
@@ -86,15 +166,10 @@ def full(path, boot):
     play(path, boot, "a", answer(2))
     memory = path / "sram/game.cue.srm"
     data = bytearray(memory.read_bytes())
-    bytes_per, per_cluster, reserved, fats, root, sectors, _, per_fat = struct.unpack_from("<HBHBHHBH", data, 11)
-    start = (reserved + fats * per_fat) * bytes_per + root * 32
-    clusters = 2 + (sectors * bytes_per - start) // (per_cluster * bytes_per)
-    for fat in range(fats):
-        at = (reserved + fat * per_fat) * bytes_per
-        for c in range(2 + 3, clusters):	# all but three, as the end of a file
-            i = at + c * 3 // 2
-            v = struct.unpack_from("<H", data, i)[0]
-            struct.pack_into("<H", data, i, v & 15 | 0xFFF0 if c & 1 else v & 0xF000 | 0xFFF)
+    _, _, unit, clusters = layout(data, 0)
+    # Room for exactly the file, with no block left for its parent.
+    for c in range(2 + 2048 // unit, clusters):
+        set_cluster(data, 0, c, 0xFFF)
     memory.write_bytes(data)
     got = seen(play(path, boot, "a", answer(0)))
     # The question starts at the card then.
@@ -141,6 +216,8 @@ def main():
 
         cases = [("internal", place, 0, 1, 0), ("card", place, 1, 0, 1), ("nowhere", place, 2, 0, 0), ("no_card", no_card), ("full", full), ("back_a", back, "a", 0x1000), ("back_noisy", back, "noisy", 0x4000),
                  ("back_card", back, "card", 0x1000)]
+        cases += [(f"legacy_{device}_{scenario}", migrate, device, scenario)
+                  for device, scenario in [(0, "plain"), (1, "plain"), (0, "empty"), (0, "full"), (0, "tight")]]
         with ThreadPoolExecutor(8) as pool:
             results = [r for rs in pool.map(case, cases) for r in rs]
     for name, good in results:

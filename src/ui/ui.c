@@ -484,7 +484,7 @@ static void ask_place(int first)
       else print_free(free[i], 17, ROW(i + 1));
     }
     ink = 2;
-    if(at < 2 && state[at] == PLACE_FULL) printstr("Too full, 2K are needed.", 4, 158, 1);
+    if(at < 2 && state[at] == PLACE_FULL) printstr("Not enough free space.", 4, 158, 1);
     if(at == 2 || state[at] < PLACE_FREE) printstr("Saves end with the power.", 4, 176, 1);
     help("Up/Down  Move   I  Select");
     u32 down = wait_button(UP | DOWN | BUTTON_I);

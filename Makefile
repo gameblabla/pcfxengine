@@ -70,6 +70,11 @@ OBJECTS        = src/main.o src/emu.o src/save.o src/det.o $(STOP_OBJECTS) \
 			src/io/vce.o src/io/backdrop.o src/io/vdc.o src/io/vdcline.o \
 		src/ui/ui.o
 
+# Fit the copy routines in alignment padding before the assembly core in the Arcade build.
+ifeq ($(CD_MEMORY),2)
+OBJECTS       += src/copy.o
+endif
+
 ifeq ($(CPU_CORE),c)
 CFLAGS        += -DCPUCORE_C=1
 OBJECTS       += src/cpu/$(CPU_CORE)/core.o
@@ -93,8 +98,10 @@ endif
 
 CFLAGS        += -std=gnu99 -ffreestanding
 
-# At the end, see there
+# Otherwise link last, see src/copy.S
+ifneq ($(CD_MEMORY),2)
 OBJECTS       += src/copy.o
+endif
 OBJECTS       := $(addprefix $(O),$(OBJECTS))
 
 ELF_TARGET     = $(O)fxeng.elf

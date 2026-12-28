@@ -320,10 +320,14 @@ Press I after closing the drive, or II to go back. The game starts at once.
 
 When the console starts, it asks where to keep the saves of CD games: in its internal memory, on an FX-BMP, or nowhere. The cursor starts
 where there are saves already, else where there is room. The menu can change this later. `src/save.c` keeps
-the 2 KiB of backup RAM, which all games share as on a PC Engine, in `/SRAM/PCEBRAM.SAV` or `/CARD/PCEBRAM.SAV`:
+the 2 KiB of backup RAM, which all games share as on a PC Engine, in `/SRAM/PCFXENG/PCEBRAM.SAV` or `/CARD/PCFXENG/PCEBRAM.SAV`.
 
-- It is read before a game starts, and written half a second after the last change (`save_poll`), so wait a second before the power goes off.
-- The question shows the free memory, and warns if there are less than 2 KiB, no card, or one without a format. It never formats anything.
+- When a game starts, a 2 KiB file with the `HUBM` header in the folder takes precedence. If it is missing or invalid,
+  the engine tries the old `PCEBRAM.SAV` in the selected device’s root. It copies that file into the folder and
+  reads it back byte for byte before removing the original. If the copy fails, the engine keeps using the original
+  and tries to move it again the next time a game starts.
+- The engine writes backup RAM half a second after the last change (`save_poll`), so wait a second before the power goes off.
+- The menu counts space for both the file and its folder. It warns about full, missing or unformatted devices. It never formats anything.
 - A game is not told if writing fails. The backup RAM then lasts until the power goes off. It is tried again
   after the next change. A place without a file gets what the last game left.
 - The file system is that of the BIOS. `src/bios/fsys.S` calls it with our own gp, since libgamefx lets it write to $1F0000, where
@@ -1028,7 +1032,7 @@ instruction there also looks for translated code.
 | `tests/bios.py` | About 200 calls leave the same registers, variables, VRAM, colors and ADPCM RAM with the native BIOS as the System Card did, of which `tests/bios.json.gz` is a recording. What the card's loops leave behind by chance is listed there and skipped |
 | `tests/onedisc.py` | The disc with two programs starts the right one, also if a game looks for the Arcade Card late, with sound and interrupts running |
 | `tests/drivehang.py` | Audio plays on after the drive stopped for good in the middle of an answer, in each phase of the bus. Needs a pcfxemu with `PCFX_CD_SUBQ_HANG` |
-| `tests/saves.py` | Saves get to the chosen place and back after the power was off, also with a full memory or no card. MODE switches lead back to the menu from both programs |
+| `tests/saves.py` | Checks folder layout, migration from root, cold boots, full memory and missing cards. MODE switches lead back to the menu from both programs |
 | `tests/arcade.py` | Random use of the ports, registers and shifter of the Arcade Card gives the same as a model, with addresses around the borders between its kinds of memory, and so does Sapphire's multiplication |
 | `tests/speed.py` | Speed, and that no card froze |
 | `tests/jitdump.py` | Disassembles translated blocks from a RAM dump, with `v810-objdump` |

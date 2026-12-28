@@ -8,39 +8,86 @@
 #include <pcfx/filesys.h>
 
 #if CD_GAMES
-static const char *const files[] = {0, FILESYS_PATH_INTERNAL "/PCEBRAM.SAV", FILESYS_PATH_EXTERNAL "/PCEBRAM.SAV"};
-static const char *const roots[] = {0, FILESYS_PATH_INTERNAL, FILESYS_PATH_EXTERNAL};
+#define PATHS(suffix) {0, FILESYS_PATH_INTERNAL suffix, FILESYS_PATH_EXTERNAL suffix}
+#define DIR "/PCFXENG"
+#define FILE_NAME "/PCEBRAM.SAV"
+static const char *const dirs[] = PATHS(DIR);
+static const char *const files[] = PATHS(DIR FILE_NAME);
+static const char *const old[] = PATHS(FILE_NAME);
+static const char *const roots[] = PATHS("");
 static u32 saved, last;	/* sums of what is in the file, and at the last look */
 
 /* The BIOS needs 8 KiB for the time of a call, which the Arcade build has nowhere else, and is started again each
  * time, since it does not like that we use the drive without it. Interrupts would find its gp. */
-static int start(void)
+static u8 *start(void)
 {
   u8 *room = cd_borrow();
-  return room && filesys_init(room, 8192) >= 0;
+  return room && filesys_init(room, 8192) >= 0 ? room + 8192 : 0;
 }
 
-static int look(int place, int *free)
+static int formatted(const u8 *p) { return p[0] == 'H' && p[1] == 'U' && p[2] == 'B' && p[3] == 'M'; }
+
+/* Read one extra byte to reject oversized images. The disc buffer has 16 KiB,
+ * of which the first 8 KiB belong to the BIOS. */
+static int read_image(const char *path, u8 *room, int *size)
+{
+  u32 got = 0;
+  int rc = filesys_load_file(path, room, BACKUP_SIZE + 1, &got);
+  if (size) *size = rc < 0 ? rc : (int)got;
+  return rc >= 0 && got == BACKUP_SIZE && formatted(room);
+}
+
+/* Both legacy states count as saved in the menu. Only PLACE_MOVE has
+ * space for a second copy, including the directory if needed. */
+enum { PLACE_OLD = PLACE_USED + 1, PLACE_MOVE };
+
+static int look(int place, int *free, u8 *room)
 {
   int left = filesys_diskfree(roots[place]), unit = filesys_getblocks(roots[place]);
   *free = left < 0 ? 0 : left;
   if (left < 0 || unit <= 0)
     return left == FILESYS_ERR_PATH_UNAVAILABLE || left == FILESYS_ERR_DEVICE_UNAVAILABLE ? PLACE_MISSING : PLACE_UNFORMATTED;
-  int fd = filesys_open(files[place], FILESYS_OPEN_READ);
-  if (fd >= 0) {	/* it keeps its room when it is written again */
-    filesys_close(fd);
-    return PLACE_USED;
+  int size;
+  if (read_image(files[place], room, &size)) return PLACE_USED;
+  int legacy = read_image(old[place], room, 0);
+  int need = (BACKUP_SIZE + unit - 1) / unit;
+  if (size >= 0)
+    need -= (size + unit - 1) / unit;
+  else {
+    /* Opening a directory as a file gives a type mismatch. */
+    int fd = filesys_open(dirs[place], FILESYS_OPEN_READ);
+    if (fd >= 0) filesys_close(fd);
+    if (fd == FILESYS_ERR_NOT_FOUND) ++need;
   }
-  return left < (BACKUP_SIZE + unit - 1) / unit * unit ? PLACE_FULL : PLACE_FREE;
+  if (legacy) return left < need * unit ? PLACE_OLD : PLACE_MOVE;
+  return left < need * unit ? PLACE_FULL : PLACE_FREE;
 }
 
 int save_look(int place, int *free)
 {
   int irq = irq_disable();
   *free = 0;
-  int r = start() ? look(place, free) : PLACE_MISSING;
+  u8 *room = start();
+  int r = room ? look(place, free, room) : PLACE_MISSING;
   irq_restore(irq);
-  return r;
+  return r >= PLACE_USED ? PLACE_USED : r;
+}
+
+/* Only for a missing or invalid destination. Recreate even an empty file:
+ * the BIOS can report success writing to an entry without a cluster. */
+static int create(int place, u8 *room)
+{
+  int rc = filesys_mkdir(dirs[place]);
+  if (rc < 0 && rc != FILESYS_ERR_ALREADY_EXISTS) return 0;
+  filesys_remove(files[place]);
+  if (filesys_save_file(files[place], g_backup, BACKUP_SIZE) == 0 &&
+      read_image(files[place], room, 0)) {
+    int i = 0;
+    while (i < BACKUP_SIZE && room[i] == g_backup[i]) ++i;
+    if (i == BACKUP_SIZE) return 1;
+  }
+  filesys_remove(files[place]);
+  return 0;
 }
 
 static u32 sum(void)
@@ -52,22 +99,22 @@ static u32 sum(void)
   return s;
 }
 
-static int formatted(const u8 *p) { return p[0] == 'H' && p[1] == 'U' && p[2] == 'B' && p[3] == 'M'; }
-
 void save_load(void)
 {
   int place = LOW8(LOW_SAVE_TO), irq = irq_disable();
-  u32 got = 0;
+  int free;
   /* If there is no file, what the last game left stays, to be written there. */
   last = 0;
   g_backup_touched = 1;
   saved = g_backup[16] | g_backup[17] ? 0 : sum();
-  if (place && start()) {
-    u8 *room = cd_borrow() + 8192;
-    if (filesys_load_file(files[place], room, BACKUP_SIZE, &got) >= 0 && got == BACKUP_SIZE && formatted(room)) {
+  u8 *room = place ? start() : 0;
+  if (room) {
+    int state = look(place, &free, room);
+    if (state >= PLACE_USED) {
       for (int i = 0; i < BACKUP_SIZE; ++i)
         g_backup[i] = room[i];
       saved = sum();
+      if (state == PLACE_MOVE && create(place, room)) filesys_remove(old[place]);
     }
   }
   irq_restore(irq);
@@ -76,11 +123,20 @@ void save_load(void)
 static void store(u32 now)
 {
   int place = LOW8(LOW_SAVE_TO), free, irq = irq_disable();
-  if (start()) {
+  u8 *room = start();
+  if (room) {
     saved = now;	/* also if it fails: try again after the next change, not all the time */
-    int state = look(place, &free);
-    if (state >= PLACE_FREE && filesys_save_file(files[place], g_backup, BACKUP_SIZE) < 0 && state == PLACE_FREE)
-      filesys_remove(files[place]);
+    int state = look(place, &free, room);
+    if (state == PLACE_FREE) create(place, room);
+    if (state == PLACE_USED) filesys_save_file(files[place], g_backup, BACKUP_SIZE);
+    if (state >= PLACE_OLD) {
+      /* Migration could not finish. Update only the existing file, even on a full card. */
+      int fd = filesys_open(old[place], FILESYS_OPEN_READWRITE);
+      if (fd >= 0) {
+        filesys_write(fd, g_backup, BACKUP_SIZE);
+        filesys_close(fd);
+      }
+    }
   }
   irq_restore(irq);
 }
