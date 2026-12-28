@@ -254,6 +254,24 @@ jit_miss:
 	add	4, sp
 	jmp	[lp]
 
+/* Slow path of _rt_tam1 (I/O bank or Arcade Card ports), kept out of _jit_live. */
+	.balign	4
+rt_tam_slow:
+	ld.h	2[lp], r11
+	andi	7, r11, r11
+	addi	-4, sp, sp
+	st.w	lp, 0[sp]
+	mov	r11, r6
+	mov	ERG_A, r7
+	jal	_mem_setmpr
+	ld.w	0[sp], lp
+	add	4, sp
+	ld.h	4[lp], r10
+	add	r10, ERG_LEFT
+	ld.h	0[lp], r29
+	andi	0xFFFF, r29, r29
+	jr	_rt_dispatch
+
 /* ---- What nearly every block needs. It is in one piece and right before
  * _vdc_hot in the instruction cache (RT_PAD), so none of it evicts the rest. */
 	.balign	1024
@@ -389,11 +407,11 @@ _rt_dispatch:
 	ld.w	LOW_JTAB[r10], r11
 	add	r11, r12
 	cmp	2, r11
+	movhi	hi(_jit_cache), r0, r10
 	bnh	dispatch_miss
 	ld.h	0[r12], r13
-	mov	r12, r11		/* for jit_miss */
 	cmp	0, r13
-	movhi	hi(_jit_cache), r0, r10
+	mov	r12, r11		/* for jit_miss */
 	movea	lo(_jit_cache), r10, r10
 	ble	dispatch_miss
 	shl	JIT_SHIFT, r13
@@ -637,14 +655,23 @@ _rt_cli:
 	.global	_rt_tam1
 	.balign	4
 _rt_tam1:
-	addi	-0xFF, ERG_A, r0
 	ld.h	2[lp], r12
+	addi	-0xFF, ERG_A, r0
 	mov	ERG_A, r13
-	be	rt_tam_slow		/* I/O */
+	be	rt_tam_slow_j		/* I/O */
+	andi	7, r12, r15
+	ld.b	LOW_MPRVAL[r15], r10
 #if PCE_CD_MEMORY == 2
-	ld.b	LOW_PORTS[r0], r10
-	cmp	0, r10
-	bne	rt_tam_slow		/* not all tables may be used now */
+	ld.b	LOW_PORTS[r0], r11
+#endif
+	andi	0xFF, r10, r10
+	cmp	ERG_A, r10
+	mov	r12, r16
+	mov	r12, r17
+	be	4f
+#if PCE_CD_MEMORY == 2
+	cmp	0, r11
+	bne	rt_tam_slow_j		/* not all tables may be used now */
 #endif
 	shl	2, r13
 	movhi	hi(_g_hwmap), r13, r10
@@ -655,11 +682,8 @@ _rt_tam1:
 	ld.b	lo(_bank_protected)[r14], r14
 #if PCE_CD_MEMORY == 2
 	cmp	0, r10
-	be	rt_tam_slow		/* ports of the Arcade Card */
+	be	rt_tam_slow_j		/* ports of the Arcade Card */
 #endif
-	andi	7, r12, r15
-	mov	r12, r16
-	mov	r12, r17
 	shl	13, r16			/* page base */
 	st.b	ERG_A, LOW_MPRVAL[r15]
 	shl	2, r17			/* index for LOW_JRD */
@@ -692,9 +716,9 @@ _rt_tam1:
 	st.w	r11, LOW_JWR[r17]
 	bne	2f
 	/* Page 4 is also reached by indexing past $7FFF. */
+	cmp	1, r11
 	movhi	0xFFFF, r10, r10
 	st.w	r10, LOW_JRD+16[r0]
-	cmp	1, r11
 	be	1f
 	movhi	0xFFFF, r11, r11
 1:	st.w	r11, LOW_JWR+16[r0]
@@ -731,23 +755,11 @@ _rt_tam1:
 	sub	r16, r13
 	mov	r13, r17
 3:	st.w	r17, LOW_JTAB[r15]
-	add	6, lp
+4:	add	6, lp
 	jmp	[lp]
-rt_tam_slow:
-	ld.h	2[lp], r11
-	andi	7, r11, r11
-	addi	-4, sp, sp
-	st.w	lp, 0[sp]
-	mov	r11, r6
-	mov	ERG_A, r7
-	jal	_mem_setmpr
-	ld.w	0[sp], lp
-	add	4, sp
-	ld.h	4[lp], r10
-	add	r10, ERG_LEFT
-	ld.h	0[lp], r29
-	andi	0xFFFF, r29, r29
-	jr	_rt_dispatch
+rt_tam_slow_j:
+	jr	rt_tam_slow
+	.space	32		/* keep _rt_tam.._jit_live_end at their original cache slots */
 
 /* TAM: next PC, mask */
 	.global	_rt_tam

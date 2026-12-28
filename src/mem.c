@@ -13,10 +13,8 @@ size_t g_romsize;
 /* 192 KiB of a Super System Card plus 64 KiB of the CD interface */
 static u8 cd_ram[0x40000] __attribute__((aligned(4)));
 #endif
-/* Keep the byte store path branch-free for read-only banks. */
-static u8 g_rom_sink[0x2000];
-u8 *g_hw_write[256];
 u8 *g_hwmap[0x100]; /* Every 0x2000 */
+u8 *g_hw_write[256];
 MmioR8 g_iormap[0x8]; /* Every 0x400 */
 MmioW8 g_iowmap[0x8]; /* Every 0x400 */
 
@@ -29,13 +27,16 @@ u8 g_backup[BACKUP_SIZE + 8192] __attribute__((aligned(4))) =
 u8 g_backup_touched;
 #define unmapped (g_backup + BACKUP_SIZE)	/* all $FF, as is the rest of bank F7 */
 
+static u8 g_rom_sink[0x2000];	/* branch-free sink for stores to read-only banks */
+
 void mem_backup_enable(int enabled)
 {
   u8 *ptr = enabled ? g_backup : unmapped;
   g_backup_touched |= enabled;
   if(g_hwmap[0xf7] == ptr) return;
   g_hwmap[0xf7] = ptr;
-  g_hw_write[0xf7] = enabled ? g_backup : g_rom_sink;
+  g_hw_write[0xf7] = enabled ? g_backup : unmapped;
+  if(!enabled) g_hw_write[0xf7] = g_rom_sink;
   for(int i=0; i<8; ++i)
     if(g_mprmap_val[i]==0xf7) mem_setmpr(i,0xf7);
 }
