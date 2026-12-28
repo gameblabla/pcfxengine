@@ -203,6 +203,7 @@ $(O)src/mem.o: CFLAGS += -O2
 ifeq ($(CD_MEMORY)$(TOOLCHAIN),2llvm)
 # Room for JIT_CHUNKS. The last two do run in a game, but these are not what it waits for.
 $(O)src/save.o $(O)src/ui/ui.o $(O)src/io/disc.o $(O)src/bios/bios.o $(O)src/io/cdrom.o $(O)src/bios/psg.o: CFLAGS += -Oz
+$(O)src/io/vdcline.o: CFLAGS += -Os
 endif
 $(O)src/io/disc.o: src/io/disc.h src/cdmem.h
 $(O)src/io/cdrom.o: src/io/disc.h src/io/adpcm.h src/bios/bios.h

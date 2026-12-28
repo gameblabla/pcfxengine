@@ -64,24 +64,50 @@ typedef struct {	/* offsets known to vdc.S */
 #define VDC_PORT 0x400
 
 static Split splits[3][LINES+2] __attribute__((aligned(4)));
-static Split *rec;	/* being recorded */
-static int count;	/* entries in it, 0 once it was handed over */
-/* How far it was compared with each of the splits[]: entries of it and of the other.
- * Some effects have a split on every line, so do not start over each time. */
-static struct Match { int rec, l; } match[3];
-/* RCR of the first raster interrupt that was due when the guest started the frame in each of the
- * splits[], or END. Many games set it for the next frame along with their last split. */
-static u16 due[3];
-/* BYR less the line for the last entry and the one before. A write that only
- * goes on counting from there needs no replay. */
-static int byr_base, byr_prev;
+typedef struct {
+  Split *rec;	/* being recorded */
+  s32 next_due, due_extra;	/* from the next of them to the raster interrupt */
+  s32 line_base_cyc;
+  s32 last_x_lo;
+  /* Values that took effect, or -1 */
+  int cr_now, rcr_now;
+  s32 sat_due, copy_due, arm_due;	/* cycles of the frame, or NEVER */
+  s32 look_due, contact_due, over_due;	/* the same for sprites, see contact_look */
+  /* BYR less the line for the last entry and the one before. A write that only
+   * goes on counting from there needs no replay. */
+  s16 count, byr_base, byr_prev, last_n;
+  u16 last_vdr;
+  /* RCR of the first raster interrupt that was due when the guest started the frame in each of the
+   * splits[], or END. Many games set it for the next frame along with their last split. */
+  u16 due[3];
+  /* How far it was compared with each of the splits[]: entries of it and of the other.
+   * Some effects have a split on every line, so do not start over each time. */
+  struct Match { u16 ri, l; } match[3];
+  s8 held;
+} LineState;
+
+static LineState rp;
 /* Set while the BIOS writes BXR and BYR before it calls the raster interrupt routine of the game, which often
  * writes others a few lines later. The display could get there in between, so it keeps the old values
  * until then. held has 1 for BXR and 2 for BYR that were written like this. */
 int vdc_line_hold;
-static int held;
-/* Values that took effect, or -1 */
-static int cr_now = -1, rcr_now = -1;
+
+#define rec rp.rec
+#define count rp.count
+#define match rp.match
+#define due rp.due
+#define byr_base rp.byr_base
+#define byr_prev rp.byr_prev
+#define held rp.held
+#define cr_now rp.cr_now
+#define rcr_now rp.rcr_now
+#define sat_due rp.sat_due
+#define copy_due rp.copy_due
+#define arm_due rp.arm_due
+#define look_due rp.look_due
+#define contact_due rp.contact_due
+#define over_due rp.over_due
+#define due_extra rp.due_extra
 
 static inline u32 irq_off(void)
 {
@@ -153,13 +179,43 @@ static u8 scrolls;	/* frames of the guest with a split that scrolls, less those 
 static u8 sat_now;	/* the VDC copies the table in this VBlank */
 static u8 sat_shot;	/* and the 7up has got a copy already */
 
+SMALL static __attribute__((noinline)) void update_line_origin(u16 vdr)
+{
+  rp.last_vdr = vdr;
+  s32 height = (vdr & 0x1FF) + 1;
+  rp.line_base_cyc = (lines - (height > 243 ? 243 : height) - 1) * LINE + RASTER_PHASE;
+  rp.last_x_lo = 0x40000000;
+}
+
+static inline __attribute__((always_inline)) void sync_line_origin(void)
+{
+  u16 vdr = vdc_regbuf[13];
+  if(vdr != rp.last_vdr) update_line_origin(vdr);
+}
+
+static inline void reset_line_origin(void)
+{
+  update_line_origin(vdc_regbuf[13]);
+}
+
+SMALL static __attribute__((noinline)) void update_next_due(void)
+{
+  s32 t = sat_due < copy_due ? sat_due : copy_due;
+  if(arm_due < t) t = arm_due;
+  if(look_due < t) t = look_due;
+  if(contact_due < t) t = contact_due;
+  if(over_due < t) t = over_due;
+  rp.next_due = t;
+}
+
 /* Schedule the next raster interrupt more than margin cycles after guest cycle pos of the frame. */
 static inline __attribute__((always_inline)) void schedule(s32 pos, int margin)
 {
   s32 line = (vdc_regbuf[6] & 0x3FF) - 0x40;
   g_cpu.raster_left = NEVER;
   if(!(CR & 4) || line < 0 || line >= lines) return;
-  s32 t = (top() + line - 1) * LINE + RASTER_PHASE;
+  sync_line_origin();
+  s32 t = rp.line_base_cyc + line * LINE;
   if(t >= FRAME) t -= FRAME;
   if(t > pos + margin) g_cpu.raster_left = t - pos;
 }
@@ -193,6 +249,7 @@ void vdc_line_reset(void)
   LOW8(LOW_RP_LATE) = 0;
   g_cpu.raster_left = NEVER;
   dma_reset();
+  reset_line_origin();
   write_cr();
   out16(VDC_PORT, 6);
   out16(VDC_PORT+4, END);
@@ -214,12 +271,9 @@ static inline int still(const Split *s)
   return (s->byr & NO_BYR) && s->bxr == s[-1].bxr;
 }
 
-/* The entry of frame l for the last one recorded, or 0 if the splits so far are not
- * the same. */
-static Split *find(Split *l)
+SMALL static __attribute__((noinline)) Split *find_slow(Split *l, struct Match *m, int last)
 {
-  struct Match *m = match_of(l);
-  int i = m->rec, j = m->l, last = count - 1;
+  int i = m->ri, j = m->l;
   Split *found = 0;
   for(;;) {
     u32 a = rec[i].rcr, b = l[j].rcr;
@@ -238,9 +292,22 @@ static Split *find(Split *l)
       ++j;
     }
   }
-  m->rec = i;
+  m->ri = i;
   m->l = j;
   return found;
+}
+
+/* The entry of frame l for the last one recorded, or 0 if the splits so far are not
+ * the same. */
+static inline __attribute__((always_inline)) Split *find_at(Split *l, struct Match *m, int last)
+{
+  if(m->ri == last && rec[m->ri].rcr == l[m->l].rcr) return &l[m->l];
+  return find_slow(l, m, last);
+}
+
+static Split *find(Split *l)
+{
+  return find_at(l, match_of(l), count - 1);
 }
 
 /* Does b differ from a in the high byte only? Then the guest probably wrote the low one
@@ -256,7 +323,7 @@ static inline int half(int a, int b)
  * of the frames, but the status bar in the middle of the picture. So if the split has moved a bit, move it
  * as well (2), and otherwise leave the old frame alone until the new one is complete (0). */
 #define MOVED 16
-static int in_step(Split *l, int reg)
+SMALL static __attribute__((noinline)) int in_step(Split *l, int reg)
 {
   int was = due[match_of(l) - match], now = due[match_of(rec) - match];
   int late = l[1].rcr - was;	/* the guest may have had its interrupts off for some lines */
@@ -273,22 +340,30 @@ static int in_step(Split *l, int reg)
 #define ALL 0	/* for reg: what was held */
 static void update(Split *l, int reg)
 {
-  Split *to = find(l);
+  struct Match *m = match_of(l);
+  int last = count - 1;
+  Split *to = find_at(l, m, last);
+  if(!to) return;
   int step = 1;
-  if(!to || (count == 1 && reg != 5 && !(step = in_step(l, reg)))) return;
-  Split new = rec[count-1];
+  if(!last && reg != 5 && !(step = in_step(l, reg))) return;
+  typedef u32 __attribute__((may_alias)) Word;
+  const Word *src = (const Word*)&rec[last];
+  union { Split s; Word w[2]; } nw;
+  nw.w[0] = src[0];
+  nw.w[1] = src[1];
+  Split new = nw.s;
   /* The entry starts out with what the end of the last frame or the split before had. Sapphire
    * turns the sprites off for its status bar, and its VBlank handler sets the scroll first and turns
    * them on later. If the display starts in between, it must not take the old value for the new one. */
   if(reg != 5) new.disp = to->disp;
   /* Nor may it take what the last split left for the other scroll register. */
-  if(count == 1) {
+  if(!last) {
     if((reg == 5 || reg == 8) && step != 2) new.bxr = to->bxr;	/* it was left out before if the split moves */
     if(reg == 5 || reg == 7) new.byr = to->byr;
   }
   if(held & 1) new.bxr = to->bxr;
   if(held & 2) new.byr = to->byr;
-  if(count > 1) {
+  if(last) {
     if(half(to->bxr, new.bxr)) new.bxr = to->bxr;
     /* A write that continues the line counter is still a possible half-write.
      * Compare the actual value before NO_BYR hides its low byte. Otherwise
@@ -298,13 +373,19 @@ static void update(Split *l, int reg)
       if((reg != 8 && reg != ALL) || half(to->byr, vdc_regbuf[8] & 0x1FF)) new.byr = to->byr;
     } else if(!(to->byr & NO_BYR) && half(to->byr, new.byr)) new.byr = to->byr;
   }
+  const Word *tw = (const Word*)to;
+  nw.s = new;
+  if(step != 2 && tw[0] == nw.w[0] && tw[1] == nw.w[1]) return;
   u32 psw = irq_off();
   if(RP_LIVE == l || (LOW8(LOW_RP_READY) && RP_SPARE == l)) {
     /* The picture may start any time, and has to begin with the scroll and the split of the same frame. */
-    if(step != 2) *to = new;
-    else if(l != RP_LIVE || !LOW8(LOW_RP_STARTED)) {
-      *to = new;
-      l[1].rcr = due[match_of(l) - match] = due[match_of(rec) - match];
+    if(step != 2) {
+      ((Word*)to)[0] = nw.w[0];
+      ((Word*)to)[1] = nw.w[1];
+    } else if(l != RP_LIVE || !LOW8(LOW_RP_STARTED)) {
+      ((Word*)to)[0] = nw.w[0];
+      ((Word*)to)[1] = nw.w[1];
+      l[1].rcr = due[m - match] = due[match_of(rec) - match];
     }
   }
   irq_back(psw);
@@ -312,7 +393,7 @@ static void update(Split *l, int reg)
 
 /* The last entry to the frame on display. If the guest is late, the frame before this one may still wait for its
  * VBlank. The guest has changed VRAM since, so that needs the new values too. */
-static void show_entry(int reg)
+static inline __attribute__((always_inline)) void show_entry(int reg)
 {
   u32 psw = irq_off();
   Split *live = RP_LIVE, *next = LOW8(LOW_RP_READY) ? RP_SPARE : 0;
@@ -554,6 +635,7 @@ void vdc_frame_start(void)
   *(volatile s16*)LOW_RP_TOP = top() + LINES - lines - RCR_OF(0) - RASTER_LEAD;
   SKEW = LAG = 0;
   if(LOW8(LOW_RP_LATE) == 2) LOW8(LOW_RP_LATE) = 0;
+  reset_line_origin();
   schedule(POS, 0);
   dma_frame(cycles, dots);
   s32 line = (vdc_regbuf[6] & 0x3FF) - 0x40;
@@ -572,111 +654,105 @@ static void __attribute__((noinline)) blank_written(int ended)
 extern s32 jit_late_at(u32 from);	/* see vdc_late in jit.c */
 #endif
 
-/* The guest wrote register reg (5 to 8) with left cycles on its countdown,
- * late of which are for instructions after the write. If that is 0, from may be
- * the return address of a call that jit_late_at knows. Returns the cycles to
- * take off the countdown because the next raster interrupt falls inside the
- * current span, or -1 if one is due and the span has to end. */
-int vdc_line_write(int reg, s32 left, s32 late, u32 from)
+static inline __attribute__((always_inline)) s32 line_of(s32 pos)
 {
-  int over = g_cpu.frame_left <= 0;
-  /* Handlers often write all registers whether they changed or not. */
-  if(reg == 5) {
-    if(CR == cr_now) return 0;
-  } else if(reg == 6) {
-    if(vdc_regbuf[6] == rcr_now) return 0;
-    rcr_now = vdc_regbuf[6];
-  } else if(reg >= 15) {
-#if JIT
-    if(!late) late = jit_late_at(from);
+  sync_line_origin();
+  s32 x = pos - LAG - (rp.line_base_cyc + LATCH);
+  if(x < 0) return 0;
+  if((u32)(x - rp.last_x_lo) < LINE) return rp.last_n;
+  s32 n = x / LINE + 1;
+  rp.last_x_lo = (n - 1) * LINE;
+  rp.last_n = n;
+  return n;
+}
+
+static inline __attribute__((always_inline)) void record_entry(int reg, s32 n, u16 disp)
+{
+  Split *s = &rec[count-1];
+  if(reg >= 7 || s->disp != disp) {
+    if(n > (count > 1 ? s->rcr - RCR_OF(0) : 0)) {
+      typedef u32 __attribute__((may_alias)) Word;
+      const Word *sw = (const Word*)s;
+      Word *dw = (Word*)(s + 1);
+      dw[0] = sw[0];
+      dw[1] = sw[1];
+      ++s;
+      held = 0;
+      byr_prev = byr_base;
+      s->rcr = RCR_OF(n);
+      s->byr = NO_BYR;
+      ++count;
+    }
+    s->disp = disp;
+    s->bxr = vdc_regbuf[7];
+    if(reg == 8) {
+      s->byr = vdc_regbuf[8] & 0x1FF;
+      if(count > 1) {
+        byr_base = (s->byr - n) & 0x1FF;
+        if(byr_base == byr_prev) s->byr = NO_BYR;
+      }
+    }
+    if(vdc_line_hold) held |= reg - 6;
+    else {
+      if(reg >= 7) held &= ~(reg - 6);
+      show_entry(reg);
+    }
+  }
+}
+
+#if PCE_CD_MEMORY == 2
+SMALL
 #endif
-    s32 elapsed = g_cpu.span - left;
-    return dma_write(reg, POS + elapsed - late, elapsed);
-  } else if(over || !count || (reg == 7 && rec[count-1].bxr == vdc_regbuf[7])) return 0;
+static __attribute__((noinline)) int line_write_ctl(int reg, s32 left, s32 late, u32 from)
+{
+  static const u8 steps[4] = {1, 32, 64, 128};
+  int over = g_cpu.frame_left <= 0;
 #if JIT
   if(!late) late = jit_late_at(from);
 #endif
   s32 elapsed = g_cpu.span - left;
   s32 pos = POS + elapsed - late;
   s32 cut = 0, cr_old = CR;
-
-  if(reg == 6 || reg == 5) {
-    static const u8 steps[4] = {1, 32, 64, 128};
-    if(reg == 5) {
-      STEP = steps[(CR >> 11) & 3];
-      if(burst < 0 && !over) burst_check(pos);
-      cr_old = cr_now;
-      if((CR ^ cr_now) & 8) blank_written(!over && cr_now >= 0 && g_cpu.frame_left <= elapsed - late);
-      cr_now = CR;
-      if(CR & 3) {
-        exact = 255;
-        if(!BAR) LOW8(LOW_HOLD) = 255;
-      }
-      LOW8(LOW_SYNC) = CR & 3;
+  if(reg == 5) {
+    STEP = steps[(CR >> 11) & 3];
+    if(burst < 0 && !over) burst_check(pos);
+    cr_old = cr_now;
+    if((CR ^ cr_now) & 8) blank_written(!over && cr_now >= 0 && g_cpu.frame_left <= elapsed - late);
+    cr_now = CR;
+    if(CR & 3) {
+      exact = 255;
+      if(!BAR) LOW8(LOW_HOLD) = 255;
     }
-    due_raster();
-    s32 old = g_cpu.raster_left;
-    int due = 0;
-    /* The VDC compares the line 3 cycles before the interrupt, and looks at the enable bit right before it. */
-    if(old != NEVER && old <= elapsed - late + (reg == 6 ? 2 : 0)) {
-      /* The previous one was due before this write. */
-      u32 psw = irq_off();
-      vdc_flags |= 4;
-      g_cpu.irq_pend |= 2;
-      irq_back(psw);
-      due = 1;
-    }
-    schedule(over ? FRAME : pos, reg == 6 ? 2 : due ? 0 : -1);
-    /* The countdown in progress still has to be taken off. */
-    if(g_cpu.raster_left != NEVER) g_cpu.raster_left += elapsed - late;
-    if((CR ^ cr_old) & 0x43 && contact_change(pos, cr_old)) due = 1;
-    due_next();
-    if(due) cut = -1;
-    else if(g_cpu.raster_left < g_cpu.span) {
-      /* The 7up handler leaves the span alone while C code runs. */
-      cut = g_cpu.span - g_cpu.raster_left;
-      g_cpu.span -= cut;
-    }
-    if(reg == 6) return cut;
+    LOW8(LOW_SYNC) = CR & 3;
   }
-
-  s32 n = LINES;
-  if(!over && count) {
-    /* The BIOS runs in one go and games turn interrupts off, so a raster interrupt may come some lines late.
-     * The handler means the line it asked for: Fray would show a line of its status bar in between. */
-    n = pos - LAG - ((top() - 1) * LINE + RASTER_PHASE + LATCH);
-    n = n < 0 ? 0 : n / LINE + 1;
+  due_raster();
+  s32 old = g_cpu.raster_left;
+  int is_due = 0;
+  /* The VDC compares the line 3 cycles before the interrupt, and looks at the enable bit right before it. */
+  if(old != NEVER && old <= elapsed - late + (reg == 6 ? 2 : 0)) {
+    /* The previous one was due before this write. */
+    u32 psw = irq_off();
+    vdc_flags |= 4;
+    g_cpu.irq_pend |= 2;
+    irq_back(psw);
+    is_due = 1;
   }
+  schedule(over ? FRAME : pos, reg == 6 ? 2 : is_due ? 0 : -1);
+  /* The countdown in progress still has to be taken off. */
+  if(g_cpu.raster_left != NEVER) g_cpu.raster_left += elapsed - late;
+  if((CR ^ cr_old) & 0x43 && contact_change(pos, cr_old)) is_due = 1;
+  due_next();
+  if(is_due) cut = -1;
+  else if(g_cpu.raster_left < g_cpu.span) {
+    /* The 7up handler leaves the span alone while C code runs. */
+    cut = g_cpu.span - g_cpu.raster_left;
+    g_cpu.span -= cut;
+  }
+  if(reg == 6) return cut;
+
+  s32 n = !over && count ? line_of(pos) : LINES;
   u16 disp = CR & DISP;
-  if(n < lines - top()) {
-    Split *s = &rec[count-1];
-    if(reg >= 7 || s->disp != disp) {
-      if(n > (count > 1 ? s->rcr - RCR_OF(0) : 0)) {
-        s[1] = *s;
-        ++s;
-        held = 0;
-        byr_prev = byr_base;
-        s->rcr = RCR_OF(n);
-        s->byr = NO_BYR;
-        ++count;
-      }
-      s->disp = disp;
-      s->bxr = vdc_regbuf[7];
-      if(reg == 8) {
-        s->byr = vdc_regbuf[8] & 0x1FF;
-        if(count > 1) {
-          byr_base = (s->byr - n) & 0x1FF;
-          if(byr_base == byr_prev) s->byr = NO_BYR;
-        }
-      }
-      if(vdc_line_hold) held |= reg - 6;
-      else {
-        if(reg >= 7) held &= ~(reg - 6);
-        show_entry(reg);
-      }
-    }
-  }
-  if(reg >= 7) return 0;
+  if(n < lines - top()) record_entry(reg, n, disp);
 
   u32 psw = irq_off();
   if(RP_LIVE[1].rcr == END || (n == 0 && !LOW8(LOW_RP_STARTED))) {
@@ -686,6 +762,40 @@ int vdc_line_write(int reg, s32 left, s32 late, u32 from)
   write_cr();
   irq_back(psw);
   return cut;
+}
+
+/* The guest wrote register reg (5 to 8) with left cycles on its countdown,
+ * late of which are for instructions after the write. If that is 0, from may be
+ * the return address of a call that jit_late_at knows. Returns the cycles to
+ * take off the countdown because the next raster interrupt falls inside the
+ * current span, or -1 if one is due and the span has to end. */
+int vdc_line_write(int reg, s32 left, s32 late, u32 from)
+{
+  /* Handlers often write all registers whether they changed or not. */
+  if(reg == 5) {
+    if(CR == cr_now) return 0;
+    return line_write_ctl(reg, left, late, from);
+  }
+  if(reg == 6) {
+    if(vdc_regbuf[6] == rcr_now) return 0;
+    rcr_now = vdc_regbuf[6];
+    return line_write_ctl(reg, left, late, from);
+  }
+  if(reg >= 15) {
+#if JIT
+    if(!late) late = jit_late_at(from);
+#endif
+    s32 elapsed = g_cpu.span - left;
+    return dma_write(reg, POS + elapsed - late, elapsed);
+  }
+  if(g_cpu.frame_left <= 0 || !count || (reg == 7 && rec[count-1].bxr == vdc_regbuf[7])) return 0;
+#if JIT
+  if(!late) late = jit_late_at(from);
+#endif
+  s32 pos = POS + (g_cpu.span - left) - late;
+  s32 n = line_of(pos);
+  if(n < lines - top()) record_entry(reg, n, CR & DISP);
+  return 0;
 }
 
 /* Up to want interrupts in a row, each of which sets BXR to base plus the next word of
@@ -726,7 +836,7 @@ int vdc_line_run(s32 elapsed, int rcr, int want, const u8 *table, volatile u8 *i
       if(l->rcr == (head & 0xFFFF)) {
         ((Word*)l)[1] = x;
         l->disp = disp;
-        ++m->rec;
+        ++m->ri;
         ++m->l;
       } else l = 0;
     }
@@ -772,7 +882,7 @@ int vdc_line_rows(int line, int n, const u8 *table, int high)
     for(int i = 0; i < 2; ++i) if(l[i]) {
       if((++l[i])->rcr == (head & 0xFFFF)) {
         ((Word*)l[i])[1] = y;
-        ++m[i]->rec;
+        ++m[i]->ri;
         ++m[i]->l;
       } else l[i] = 0;
     }
@@ -1036,9 +1146,6 @@ static void set_timing(void)
 #define ARM 30	/* cycles before the end of the frame, see exact */
 #define UNDO 128
 
-static s32 sat_due, copy_due, arm_due;	/* cycles of the frame, or NEVER */
-static s32 look_due, contact_due, over_due;	/* the same for sprites, see contact_look */
-static s32 due_extra;	/* from the next of them to the raster interrupt */
 static u8 copy_waits;	/* for the VBlank */
 static u8 sat_armed;	/* sat_f is that of the next VBlank */
 static s8 sat_fixed;	/* the VDC has decided: 0 or 1, else -1 */
@@ -1122,11 +1229,7 @@ SMALL static void due_raster(void)
 
 SMALL static void due_from(s32 pos)
 {
-  s32 t = sat_due < copy_due ? sat_due : copy_due;
-  if(arm_due < t) t = arm_due;
-  if(look_due < t) t = look_due;
-  if(contact_due < t) t = contact_due;
-  if(over_due < t) t = over_due;
+  s32 t = rp.next_due;
   if(t == NEVER) return;
   t -= pos;
   if(t >= g_cpu.raster_left) return;
@@ -1193,6 +1296,8 @@ static const u16 *loaded(void)
   return table_ready ? table : 0;
 }
 
+static s8 sprite_rows[LINES + 1];	/* shared by load_sprites and next_over */
+
 SMALL static void load_sprites(u16 from)
 {
   table_at = from;
@@ -1202,7 +1307,7 @@ SMALL static void load_sprites(u16 from)
   u16 cr = vram_open();
   vram_reg(1, from);
   vram_data();
-  static u8 cells[LINES / 16 + 1];	/* that touch each 16 lines of the picture */
+  u8 *cells = (u8*)sprite_rows;	/* that touch each 16 lines of the picture */
   int most = 0;
   for(int k = 0; k <= LINES / 16; ++k) cells[k] = 0;
   for(u16 *s = table; s < table + 256; s += 4) {
@@ -1329,7 +1434,7 @@ SMALL static s32 next_contact(s32 z)
 SMALL static s32 next_over(s32 z)
 {
   const int limit = cell_limit(), first = top(), rows = lines - first;
-  static s8 change[LINES + 1];
+  s8 *change = sprite_rows;
   for(int i = 0; i <= rows; ++i) change[i] = 0;
   for(int i = 0; i < 64; ++i) {
     const u16 *s = &table[4*i];
@@ -1359,9 +1464,13 @@ SMALL static void contact_look(s32 z)
 {
   s32 start = (top() - 1) * LINE;
   look_due = contact_due = over_due = NEVER;
-  if(calm()) return;
+  if(calm()) {
+    update_next_due();
+    return;
+  }
   if(z < 3 * start) {
     look_due = start;
+    update_next_due();
     return;
   }
   look_due = NEVER;
@@ -1374,12 +1483,14 @@ SMALL static void contact_look(s32 z)
   s32 at;
   if((CR & 1) && !(vdc_flags & 1) && (at = next_contact(z)) != NEVER) contact_due = cycle_of(at);
   if((CR & 2) && !(vdc_flags & 2) && (at = next_over(z)) != NEVER) over_due = cycle_of(at);
+  update_next_due();
   irq_back(psw);
 }
 
 SMALL static int dma_due(s32 pos)
 {
   int any = 0;
+  if(pos < rp.next_due) return 0;
   if(sat_due <= pos) {
     sat_due = NEVER;
     vdc_flag(8);
@@ -1408,6 +1519,7 @@ SMALL static int dma_due(s32 pos)
     look_due = NEVER;
     contact_look(3 * pos + dots.origin);
   }
+  update_next_due();
   return any;
 }
 
@@ -1435,7 +1547,7 @@ SMALL static void dma_reset(void)
 {
   LOW8(LOW_DUE) = LOW8(LOW_SAT) = LOW8(LOW_SAT_WAIT) = LOW8(LOW_PAT_READY) = LOW8(LOW_PAT_LIVE) = 0;
   fill32((void*)LOW_PATTERNS, 0, 128);
-  sat_due = copy_due = arm_due = look_due = contact_due = over_due = NEVER;
+  sat_due = copy_due = arm_due = look_due = contact_due = over_due = rp.next_due = NEVER;
   table_ready = 0;
   layer_row = -1;
   LOW8(LOW_HOLD) = LOW8(LOW_SYNC) = 0;
@@ -1474,7 +1586,10 @@ SMALL static int contact_change(s32 pos, u16 old)
     layer_was = old;
   }
   if(CR & 3) contact_look(z);
-  else look_due = contact_due = over_due = NEVER;
+  else {
+    look_due = contact_due = over_due = NEVER;
+    update_next_due();
+  }
   return any;
 }
 
@@ -1581,6 +1696,7 @@ SMALL static void copy_go(int first, int limited, int has, int data)
   copy_f = first;
   copy_m = word_end(first, n);
   copy_due = !copy.cut && (DCR & 2) ? cycle_of(control_edge(copy_m)) : NEVER;
+  update_next_due();
   if(VRAM_MAX >= 0) vram_free = 0;
   VRAM_MAX = -1;
 }
@@ -1633,6 +1749,7 @@ SMALL static void dma_frame(s32 cycles, int all)
     if(!calm()) look_due = (top() - 1) * LINE;
   }
   for(int i = 0; i < 3; ++i) copy_reg_was[i] = vdc_regbuf[16 + i];
+  update_next_due();
   due_next();
 }
 
@@ -1741,6 +1858,7 @@ SMALL static int dma_write(int reg, s32 pos, s32 elapsed)
   }
   for(int i = 0; i < 3; ++i) copy_reg_was[i] = vdc_regbuf[16 + i];
   hold();
+  update_next_due();
   return due_cut(any);
 }
 #endif
