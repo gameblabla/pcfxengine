@@ -234,6 +234,10 @@ _vdc_irq_handler:
 	 * cpu_event to deliver at the frame deadline. */
 	mov	1, r12
 	st.b	r0, LOW_PAD_VALID[r0]
+#if !DET
+	jr	vdc_sat_vblank
+vdc_sat_vblank_done:
+#endif
 	ld.b	LOW_CPU+36[r0], r13 /* frame_ready */
 	cmp	0, r13
 	bne	5f
@@ -391,6 +395,18 @@ vdc_some_far:
 vdc_marr_low_far:
 	jr	_vdc_marr_low
 
+#if !DET
+/* VWR selected while the 7up still has the preceding table. */
+vdc_pattern_check:
+	cmp	2, r7
+	bne	1f
+	ld.b	LOW_SAT_WAIT[r0], r1
+	cmp	0, r1
+	be	1f
+	jr	vdc_pattern
+1:	jmp	[lp]
+#endif
+
 /* Loops that copy to VRAM run through all of this up to _vdc_hot_end. It has to
  * stay together: jit.c keeps such loops out of the same cache lines. */
 	.global	_vdc_hot, _vdc_hot_end
@@ -466,7 +482,11 @@ _vdc_w_sel:
 	andi	0x1F, r7, r7
 	st.b	r7, REG[r0]	/* first, for the 7up handler */
 	out.h	r7, VDC_BASE[r0]
+#if !DET
+	br	vdc_pattern_check
+#else
 	jmp	[lp]
+#endif
 
 /* MARR, VWR and LENR have high-byte side effects. */
 	.balign	4
@@ -610,6 +630,96 @@ vdc_w_line:
 vdc_w_line_end:
 #endif
 
+#if !DET
+/* If the transfer touches a sprite pattern that the 7up is drawing now,
+ * let the 7up take the new table first. Otherwise a pose can change size,
+ * position or palette in mid-picture.
+ * Only r1, r7 and r10 are scratch here. */
+vdc_pattern:
+	ld.h	REGBUF[r0], r7
+	andi	0x7FFF, r7, r7
+	shr	6, r7
+	mov	r7, r1
+	shr	3, r1
+	ld.b	LOW_PAT_LIVE[r0], r10
+	add	r10, r1
+	ld.b	LOW_PATTERNS[r1], r10
+	andi	7, r7, r7
+	shr	r7, r10
+	andi	1, r10, r0
+	be	2f
+1:	ld.b	LOW_SAT_WAIT[r0], r10
+	cmp	0, r10
+	bne	1b
+	st.b	r0, LOW_CPU+38[r0]	/* this VBlank belongs to the current guest frame */
+2:	jmp	[lp]
+
+vdc_sat_vblank:
+	st.b	r0, LOW_SAT_WAIT[r0]
+	ld.b	LOW_PAT_READY[r0], r12
+	cmp	0, r12
+	be	2f
+	st.b	r0, LOW_PAT_READY[r0]
+	ld.b	LOW_PAT_LIVE[r0], r12
+	xori	64, r12, r12
+	st.b	r12, LOW_PAT_LIVE[r0]
+2:	mov	1, r12
+	jr	vdc_sat_vblank_done
+
+/* Same check for a TIA stream into VWR, in case it starts before a live
+ * sprite cell and runs into it. Preserves r6, r8 and restores r12 = LOW_VDC. */
+vdc_tia_wait:
+	ld.h	4[r12], r10		/* MAWR */
+	ld.h	2[r12], r11		/* STEP */
+	mov	r8, r13
+	shr	1, r13			/* words */
+	ld.b	LOW_PAT_LIVE[r0], r1
+	cmp	1, r11
+	bne	4f
+	mov	r10, r14
+	andi	63, r10, r10
+	add	r10, r13
+	addi	63, r13, r13
+	shr	6, r13			/* cell count */
+	andi	0x7FFF, r14, r14
+	shr	6, r14			/* first cell */
+3:	mov	r14, r12
+	shr	3, r12
+	add	r1, r12
+	ld.b	LOW_PATTERNS[r12], r12
+	andi	7, r14, r11
+	shr	r11, r12
+	andi	1, r12, r0
+	bne	6f
+	add	1, r14
+	andi	511, r14, r14
+	add	-1, r13
+	bne	3b
+	movea	LOW_VDC, r0, r12
+	jr	vdc_tia_go
+4:	andi	0x7FFF, r10, r14
+	shr	6, r14
+	mov	r14, r12
+	shr	3, r12
+	add	r1, r12
+	ld.b	LOW_PATTERNS[r12], r12
+	andi	7, r14, r14
+	shr	r14, r12
+	andi	1, r12, r0
+	bne	6f
+	add	r11, r10
+	add	-1, r13
+	bne	4b
+	movea	LOW_VDC, r0, r12
+	jr	vdc_tia_go
+6:	ld.b	LOW_SAT_WAIT[r0], r10
+	cmp	0, r10
+	bne	6b
+	st.b	r0, LOW_CPU+38[r0]
+	movea	LOW_VDC, r0, r12
+	jr	vdc_tia_go
+#endif
+
 /* TIA alternates low/high ports. Stream complete VWR pairs only if
  * the entire source is direct mapped in one bank. Return 0 to fall
  * back to byte accesses for odd lengths, I/O or bank crossings. */
@@ -651,7 +761,15 @@ _vdc_try_tia:
 	cmp	0, r14
 	bne	2f
 	jr	_vce_tia
-2:	ld.h	2[r12], r13
+2:
+#if !DET
+	ld.b	LOW_SAT_WAIT[r0], r10
+	cmp	0, r10
+	be	vdc_tia_go
+	jr	vdc_tia_wait
+vdc_tia_go:
+#endif
+	ld.h	2[r12], r13
 	ld.h	4[r12], r14
 1:	ld.b	0[r6], r10
 	ld.b	1[r6], r11

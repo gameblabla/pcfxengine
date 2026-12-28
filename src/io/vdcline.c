@@ -381,6 +381,49 @@ SMALL static void vram_close(u16 cr, u8 select)
 
 static const u16 *loaded(void);
 
+static inline void mark_sprite(u8 *bits, u16 y, u16 pattern, u16 attr)
+{
+  int h = (attr >> 12) & 3, wide = (attr >> 8) & 1;
+  int row = (y & 1023) - 64;
+  if(row >= LINES || row + (h < 2 ? 16 << h : 64) <= 0) return;
+  int code = (pattern >> 1) & 511;
+  int cells = h == 0 ? 1 : h == 1 ? 5 : 0x55;
+  int align = h == 0 ? 7 : h == 1 ? 5 : 1;
+  bits[code >> 3] |= (cells * (1 + 2 * wide)) << (code & align & ~wide);
+}
+
+static u8 *begin_patterns(void)
+{
+  /* Clear READY before reading LIVE so VBlank cannot swap buffers underneath us. */
+  LOW8(LOW_PAT_READY) = 0;
+  u8 *bits = (u8*)(LOW_PATTERNS + (LOW8(LOW_PAT_LIVE) ^ 64));
+  fill32(bits, 0, 64);
+  return bits;
+}
+
+static void scan_patterns(u16 from)
+{
+  u8 *bits = begin_patterns();
+  const u16 *s = loaded();
+  if(s) {
+    for(int i = 0; i < 256; i += 4)
+      mark_sprite(bits, s[i], s[i+2], s[i+3]);
+    return;
+  }
+  u8 select = SELECT;
+  u16 cr = vram_open();
+  vram_reg(1, from);
+  vram_data();
+  for(int i = 0; i < 256; i += 4) {
+    u16 y = in16(VDC_PORT+4);
+    in16(VDC_PORT+4);
+    u16 pattern = in16(VDC_PORT+4);
+    u16 attr = in16(VDC_PORT+4);
+    mark_sprite(bits, y, pattern, attr);
+  }
+  vram_close(cr, select);
+}
+
 static u32 copy_sprites(u32 from)
 {
   static u8 other;
@@ -391,32 +434,29 @@ static u32 copy_sprites(u32 from)
   vram_reg(0, to);
   if(!s) vram_reg(1, from);
   vram_data();
-  if(s) for(int i = 256 / 8; i; --i, s += 8) {	/* reading it once is enough */
-    out16(VDC_PORT+4, s[0]);
-    out16(VDC_PORT+4, s[1]);
-    out16(VDC_PORT+4, s[2]);
-    out16(VDC_PORT+4, s[3]);
-    out16(VDC_PORT+4, s[4]);
-    out16(VDC_PORT+4, s[5]);
-    out16(VDC_PORT+4, s[6]);
-    out16(VDC_PORT+4, s[7]);
-  } else for(int i = 256 / 8; i; --i) {
-    out16(VDC_PORT+4, in16(VDC_PORT+4));
-    out16(VDC_PORT+4, in16(VDC_PORT+4));
-    out16(VDC_PORT+4, in16(VDC_PORT+4));
-    out16(VDC_PORT+4, in16(VDC_PORT+4));
-    out16(VDC_PORT+4, in16(VDC_PORT+4));
-    out16(VDC_PORT+4, in16(VDC_PORT+4));
-    out16(VDC_PORT+4, in16(VDC_PORT+4));
-    out16(VDC_PORT+4, in16(VDC_PORT+4));
+  /* Record the cells of each visible sprite in the next display mask so
+   * a late VBlank handler waits before overwriting live sprite patterns. */
+  u8 *bits = begin_patterns();
+  for(int i = 0; i < 256; i += 4) {
+    u16 y = s ? s[i] : in16(VDC_PORT+4);
+    u16 x = s ? s[i+1] : in16(VDC_PORT+4);
+    u16 pattern = s ? s[i+2] : in16(VDC_PORT+4);
+    u16 attr = s ? s[i+3] : in16(VDC_PORT+4);
+    out16(VDC_PORT+4, y);
+    out16(VDC_PORT+4, x);
+    out16(VDC_PORT+4, pattern);
+    out16(VDC_PORT+4, attr);
+    mark_sprite(bits, y, pattern, attr);
   }
   vram_close(cr, select);
   return to;
 }
 
-static void tell_sprites(u32 from)
+static void tell_sprites(u32 from, int late)
 {
   u32 psw = irq_off();
+  LOW8(LOW_PAT_READY) = 1;
+  LOW8(LOW_SAT_WAIT) = late;
   out16(VDC_PORT, 19);
   out16(VDC_PORT+4, from);
   out16(VDC_PORT, SELECT);
@@ -433,8 +473,10 @@ SMALL static void show_sprites(void)
     return;
   }
   load_sprites(from);
-  if(!g_cpu.frame_ready) from = copy_sprites(from);
-  tell_sprites(from);
+  int late = !g_cpu.frame_ready;
+  if(late) from = copy_sprites(from);
+  else scan_patterns(from);
+  tell_sprites(from, late);
 }
 
 /* The guest finished a frame: show its splits from the next VBlank on, or
@@ -1391,7 +1433,8 @@ SMALL static void hold(void)
 
 SMALL static void dma_reset(void)
 {
-  LOW8(LOW_DUE) = LOW8(LOW_SAT) = 0;
+  LOW8(LOW_DUE) = LOW8(LOW_SAT) = LOW8(LOW_SAT_WAIT) = LOW8(LOW_PAT_READY) = LOW8(LOW_PAT_LIVE) = 0;
+  fill32((void*)LOW_PATTERNS, 0, 128);
   sat_due = copy_due = arm_due = look_due = contact_due = over_due = NEVER;
   table_ready = 0;
   layer_row = -1;
@@ -1455,7 +1498,7 @@ SMALL static void sat_shoot(void)
   if(!sat_armed || sat_shot) return;
   sat_shot = 1;
   load_sprites(vdc_regbuf[19]);
-  tell_sprites(copy_sprites(vdc_regbuf[19]));
+  tell_sprites(copy_sprites(vdc_regbuf[19]), 1);
 }
 
 /* No transfer has the VRAM any more: the quick look in late.S will do again. */

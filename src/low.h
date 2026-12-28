@@ -17,6 +17,9 @@
 #define LOW_MPRMAP	0x10E0	/* g_mprmap */
 #define LOW_MPRWRITE	0x1100	/* g_mpr_write */
 #define LOW_MPRVAL	0x1120	/* g_mprmap_val */
+#define LOW_SAT_WAIT	0x1128	/* the display has yet to take a late sprite table */
+#define LOW_PAT_READY	0x1129	/* a new sprite pattern mask is ready for the next VBlank */
+#define LOW_PAT_LIVE	0x112A	/* offset (0 or 64) in LOW_PATTERNS of the table on display */
 #define LOW_IDLE_LAST	0x1130	/* last short backward branch taken */
 #define LOW_KICK	0x1132	/* an IRQ arrived where the countdown was not live */
 #define LOW_PAD_VALID	0x1133	/* pad already read this frame */
@@ -64,7 +67,11 @@
 #define LOW_PORTS	0x129C	/* pages with ports of the Arcade Card that translated code does not expect, see jit.c */
 #define LOW_JIT_EMIT	0x12A0	/* state of the emitter, see jit.c */
 #define LOW_JCODE	0x12D0	/* like LOW_JRD: code_map of a protected bank less page base / 8, or 0 */
+#if DET
 #define LOW_DET		0x1300	/* deterministic test mode state */
+#else
+#define LOW_PATTERNS	0x1300	/* two 64-byte masks, one bit per 64 words of guest VRAM */
+#endif
 
 /* The table of the interpreter, see cpu_tbl_base: in the same page of the DRAM (2 KiB) as the bank pointers above, as
  * going from one page to another takes 3 clocks */

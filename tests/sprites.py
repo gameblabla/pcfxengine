@@ -27,7 +27,7 @@ FRAMES, FIRST = 1500, 1000
 SLOW = 200
 
 
-def rom(ask, step, bar=False, over=False):
+def rom(ask, step, bar=False, over=False, animate=False, switch=False):
     c = bytearray.fromhex("78 d4 a2 ff 9a a9 ff 53 01 a9 f8 53 02 9c 00 04")
     for n, v in ((5, 0), (9, 0x10), (7, 0), (8, 0), (10, 0x202), (11, 0x31f), (12, 0xf02), (13, 0xef), (14, 3),
                  (15, 0 if ask else 0x10), (19, 0x7f00)):
@@ -40,6 +40,21 @@ def rom(ask, step, bar=False, over=False):
     c += bytes.fromhex("9c 02 04 9c 03 04 9c 04 04 9c 05 04 a9 0f 8d 02 04 a9 01 8d 03 04 a9 ff 8d 04 04 a9 01 8d 05 04")
     table = 0xe000 + 0x1000
     irq = bytes.fromhex("48 ad 00 00 e6 20 68 40")
+    if switch:
+        # Alternate between patterns $1000 and $1200: refill the upcoming pattern in
+        # the main loop and clear the retired one in VBlank, starting the TIA one cell
+        # early so it also covers streams crossing into a live sprite cell.
+        c += reg(0, 0x1200) + bytes.fromhex("03 02 a2 40 13 ff 23 ff ca d0 f9")
+        irq = bytes.fromhex("48 ad 00 00 e6 20 a5 20 29 01 f0")
+        irq_odd = reg(0, 0x11c0) + bytes.fromhex("03 02 e3 00 f5 02 00 00 01 68 40")
+        irq_even = reg(0, 0x0fc0) + bytes.fromhex("03 02 e3 00 f5 02 00 00 01 68 40")
+        irq += bytes([len(irq_odd)]) + irq_odd + irq_even
+    if animate:
+        # Palette 0 has white at 15, palette 1 at 7. Change the pattern
+        # in the VBlank that latches the table with the matching palette.
+        c += bytes.fromhex("a9 17 8d 02 04 a9 01 8d 03 04 a9 ff 8d 04 04 a9 01 8d 05 04")
+        irq = bytes.fromhex("48 ad 00 00 e6 20") + reg(0, 0x1000) + bytes.fromhex("03 02")
+        irq += bytes.fromhex("a5 20 29 01 f0 09 e3 00 f4 02 00 80 00 68 40 e3 80 f4 02 00 80 00 68 40")
     if bar:
         c += reg(0, 0x7f00) + bytes([3, 2, 0xe3, table & 255, table >> 8, 2, 0, 0, 2]) + reg(6, 0x40 + 215)
         irq = bytes.fromhex("48 ad 00 00 29 20 d0 08") + reg(5, 0x8c) + bytes.fromhex("68 40") + reg(7, 0) + reg(8, 0)
@@ -57,7 +72,15 @@ def rom(ask, step, bar=False, over=False):
     c += reg(0, 0x7f00) + bytes.fromhex("03 02 a2 00 13 00 23 00 ca d0 f9")
     # Decimal mode is left to the interpreter, which takes longer than a frame
     c += bytes.fromhex("f8 a0 02 a2 00" if over else "f8 a0 04 a2 00") + bytes([0xea] * 8) + bytes.fromhex("ca d0 f5 88 d0 f2 d8")
-    c += reg(0, 0x7f00) + bytes([3, 2, 0xe3, table & 255, table >> 8, 2, 0, 0, 2])
+    if switch:
+        fill_even = reg(0, 0x1000) + bytes.fromhex("03 02 e3 00 f4 02 00 80 00")
+        fill_odd = reg(0, 0x1200) + bytes.fromhex("03 02 e3 00 f4 02 00 80 00")
+        c += bytes.fromhex("a5 20 29 01 d0") + bytes([len(fill_even) + 2]) + fill_even + bytes([0x80, len(fill_odd)]) + fill_odd
+    c += reg(0, 0x7f00) + bytes([3, 2])
+    if animate or switch:
+        c += bytes.fromhex("a5 20 29 01 d0 09 e3 00 f0 02 00 00 02 80 07 e3 00 f2 02 00 00 02")
+    else:
+        c += bytes([0xe3, table & 255, table >> 8, 2, 0, 0, 2])
     if ask:
         c += reg(19, 0x7f00)
     if step:	# the pointers are elsewhere when the frame ends
@@ -66,6 +89,15 @@ def rom(ask, step, bar=False, over=False):
     b = bytearray(finish(c, irq))
     for i in range(64):
         b[0x1000+i*8:0x1008+i*8] = struct.pack("<4H", 64 + 20 + i // 8 * 24, 32 + 20 + i % 8 * 28, 0x1000 >> 5, 0x80)
+    if animate:
+        b[0x1200:0x1400] = b[0x1000:0x1200]
+        b[0x1206:0x1400:8] = bytes([0x81] * 64)
+        b[0x14e0:0x1500] = bytes(32)
+    if switch:
+        b[0x1200:0x1400] = b[0x1000:0x1200]
+        b[0x1204:0x1400:8] = bytes([0x1200 >> 5]) * 64
+        b[0x1205:0x1400:8] = bytes([0]) * 64
+        b[0x1500:0x1600] = bytes(256)
     return bytes(b)
 
 
@@ -102,9 +134,11 @@ def play(args):
 
 def main():
     cases = {"on its own": (False, False), "asked": (True, False), "other step": (False, True),
-             "status bar": (False, False, True), "more than a frame": (False, False, False, True)}
+             "status bar": (False, False, True), "more than a frame": (False, False, False, True),
+             "animated": (True, False, False, False, True),
+             "switched": (True, False, False, False, False, True)}
     ok = True
-    with ThreadPoolExecutor(5) as pool:
+    with ThreadPoolExecutor(7) as pool:
         for name, (bright, guest) in zip(cases, pool.map(play, cases.values())):
             want = 64 * 256
             bad = sum(n != want for n in bright)
