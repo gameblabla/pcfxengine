@@ -1,4 +1,4 @@
-/* Two loops of Fray in C, which run many times per frame while it loads and fades. jit.c calls jit_loop before the
+/* Loops of Fray and Yuna in C, which run many times per frame while it loads and fades. jit.c calls jit_loop before the
  * blocks that start with them. Like the loops in rt.S, they do whole steps that end before the next event, take
  * as many cycles as the guest code, and leave everything behind as it does, down to the bytes below the stack pointer. */
 #include "top.h"
@@ -58,10 +58,34 @@ static const u8 fade[] = {
 #define FADE 0x51CA
 #define FADE_VARS (FADE + sizeof(fade))
 
+/* Yuna expands a mask to eight bytes, then XORs rows against earlier rows.
+ * There are copies at different addresses in the overlays. */
+static const u8 expand[] = {
+  0xA2, 0x21, 0xF4, 0x29, 0x07, 0xD0, 0x0A, 0xB2, 0xBC, 0x85, 0x22, 0xE6, 0xBC, 0xD0, 0x02, 0xE6,
+  0xBD, 0x62, 0x06, 0x22, 0x90, 0x08, 0xB2, 0xBC, 0xE6, 0xBC, 0xD0, 0x02, 0xE6, 0xBD, 0x92, 0xBE,
+  0xE6, 0xBE, 0xD0, 0x02, 0xE6, 0xBF, 0xE6, 0x21, 0xA5, 0x2B, 0x38, 0xE9, 0x01, 0x85, 0x2B, 0xB0,
+  0x02, 0xC6, 0x2C, 0xA5, 0x2B, 0x05, 0x2C, 0xD0, 0xC7,
+};
+static const u8 delta[] = {
+  0xB2, 0xBC, 0xE6, 0xBC, 0xD0, 0x02, 0xE6, 0xBD, 0x52, 0xBE, 0x92, 0xBE, 0xE6, 0xBE, 0xD0, 0x02,
+  0xE6, 0xBF, 0xA5, 0x2B, 0x38, 0xE9, 0x01, 0x85, 0x2B, 0xB0, 0x02, 0xC6, 0x2C, 0xA5, 0x2B, 0x05,
+  0x2C, 0xD0, 0xDD,
+};
+
 /* Which of them starts at pc? code is the bank. Returns 0 if none, else its number + 1, where it is and how long. */
 int loop_at(const u8 *code, u16 pc, u16 *start, u32 *len)
 {
   int ofs = pc & 0x1FFF;
+  if (code[ofs] == expand[0] || code[ofs] == delta[0]) {
+    int xor_rows = code[ofs] == delta[0];
+    const u8 *bytes = xor_rows ? delta : expand;
+    *len = xor_rows ? sizeof(delta) : sizeof(expand);
+    if (ofs + *len <= 0x2000 && !memcmp8(code + ofs, bytes, *len)) {
+      *start = pc;
+      return 4 + xor_rows;
+    }
+    /* Fray's fade also starts with LDA (zp). */
+  }
   if (pc == FADE) {
     if (code[ofs] != fade[0] || code[ofs + 1] != fade[1])
       return 0;
@@ -344,12 +368,76 @@ static u32 fade_colors(void)
   return leave(FADE, last >> 2, last >> 2, x);
 }
 
+/* A whole number of iterations in one source and destination bank. Leave
+ * writes to translated code, the last byte, and SBC #1 with overflow (which
+ * rt_loop cannot return) to the block. INC or DEC of a high byte costs four
+ * more cycles than the taken branch over it. */
+static u32 picture(u16 start, int xor_rows)
+{
+  u32 from = Z16(0xBC), to = Z16(0xBE), count = Z16(0x2B);
+  const u8 *src = g_mprmap[from >> 13];
+  u8 *dst = g_mpr_write[to >> 13];
+  if (!src || !dst || src == g_cpuram || dst == g_cpuram)
+    return 0;
+  u32 i = from & 0x1FFF, j = to & 0x1FFF, initial = j;
+  u8 bit = Z(0x21), mask = Z(0x22);
+  s32 left = LEFT;
+  while (left > 120 && count > 1 && (u8)count != 0x80 && i < 0x1FFF && j < 0x2000) {
+    u32 old = i;
+    if (xor_rows) {
+      dst[j] ^= src[i++];
+      left -= 69;
+    } else {
+      /* LDX / SET / AND #7 masks the bit index in RAM. The branch
+       * goes to CLA, so a clear bit emits zero without consuming input. */
+      left -= 76;
+      bit &= 7;
+      if (!bit++) {
+        mask = src[i++];
+        left -= 19;
+      }
+      u8 v = 0;
+      if (mask & 0x80) {
+        v = src[i++];
+        left -= 15;
+      }
+      mask <<= 1;
+      dst[j] = v;
+    }
+    ++j;
+    if ((old ^ i) & 0x100) left -= 4;
+    if (!(j & 255)) left -= 4;
+    if (!(count & 255)) left -= 4;
+    --count;
+  }
+  if (initial == j)
+    return 0;
+  LEFT = left;
+  if (!xor_rows) {
+    Z(0x21) = bit;
+    Z(0x22) = mask;
+    g_cpu.x = 0x21;
+  }
+  from = (from & 0xE000) + i;
+  to = (to & 0xE000) + j;
+  Z(0xBC) = from;
+  Z(0xBD) = from >> 8;
+  Z(0xBE) = to;
+  Z(0xBF) = to >> 8;
+  Z(0x2B) = count;
+  Z(0x2C) = count >> 8;
+  u8 a = count | count >> 8;
+  return leave(start, a, (u8)count != 255, a);
+}
+
 /* The registers of the guest are in g_cpu except for P, and the countdown in LOW_BIOS_LEFT. Returns 0 if nothing was done,
  * else $10000 + C * $100 + a value with N and Z. */
 u32 jit_loop(u16 start, int which)
 {
   if (!g_cpu.speed)
     return 0;
+  if (which >= 3)
+    return picture(start, which == 4);
   return which == 2 ? fade_colors() : unpack(start, which);
 }
 #endif

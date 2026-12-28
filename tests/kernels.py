@@ -1,4 +1,4 @@
-"""Check the native versions of loops that jit.c recognizes (kernel_at), and those of Fray in loops.c.
+"""Check the native versions of loops that jit.c recognizes (kernel_at), and those of Fray and Yuna in loops.c.
 
 usage: kernels.py [--seeds N] [--first N] [--guest N] [--defs ...]
 
@@ -95,30 +95,34 @@ def card(seed):
     return b"".join(banks)
 
 
-def fray(name):
+def loop_code(name):
     """The code that loops.c looks for"""
     text = (ROOT / "src/cpu/jit/loops.c").read_text()
     return bytearray(int(x, 16) for x in re.findall(r"0x\w\w", re.search(name + r"\[\] = \{(.*?)\};", text, re.S)[1]))
 
 
 def loops_card(seed):
-    """Fray's unpacker and its fade. Page 2 has the code in bank 80, page 3 the source from bank 81 on, page 4 the output in
+    """Yuna's picture loops, Fray's unpacker and its fade. Page 2 has the code in bank 80, page 3 the source from bank 81 on, page 4 the output in
     bank 85, page 6 the last 4 KiB of output in bank 83."""
     r = random.Random(seed)
     banks = [bytearray(r.randbytes(0x2000)) for _ in range(8)]
     code = banks[1]
-    fade = fray("fade")
+    fade = loop_code("fade")
     code[0x11CA:0x11CA + len(fade)] = fade
     code[0x10C6] = 0x60	# where it goes at the end
     code[0x10D0:0x10D8] = bytes([0xA2, 1, 0xDA, 0xA6, 0x50, 0x4C, 0xCA, 0x51])
     starts = []
     for low, high in ((0, 0xF00), (0x1300, 0x1EF0)):
         ofs = r.randrange(low, high)
-        lz, start = fray("lz"), 0x4000 + ofs
+        lz, start = loop_code("lz"), 0x4000 + ofs
         for at, to in ((0x29, 0xE8), (0x4C, 0xE8), (0x6D, 0xE8), (0xE0, 0xE8), (0x45, 0xC9), (0xD9, 0), (0xE5, 0)):
             lz[at:at + 2] = W16(start + to)
         code[ofs:ofs + len(lz)] = lz
         starts.append(start)
+    # Both Yuna loops fit in the gap between the first unpacker and the fade.
+    picture = 0x5000 + r.randrange(0x60)
+    expand, delta = (loop_code(name) + b"\x60" for name in ("expand", "delta"))
+    code[picture - 0x4000:picture - 0x4000 + len(expand + delta)] = expand + delta
     source = bytes(banks[2] + banks[3])
     b = bytearray()
 
@@ -139,6 +143,16 @@ def loops_card(seed):
     reg(6, r.randrange(0x40, 0x130))
     emit(0xA9, r.randrange(40), 0x8D, 0x00, 0x0C, 0xA9, 1, 0x8D, 0x01, 0x0C, 0x9C, 0x02, 0x14, 0x58)
     loop = 0xE000 + len(b)
+    # Cross pages and banks, expand a mask, then XOR the output in place.
+    # Include the bytes themselves in lockstep's work RAM hash.
+    for count in (0x81, 0x100, 0x203, 0x3ff):
+        out = r.choice((0x80fe, 0x9fef))
+        emit(0xA9, 0x81, 0x53, 8)
+        for pc in (picture, picture + len(expand)):
+            zp(0x21, r.randrange(8), r.randrange(256))
+            zp(0xBC, *W16(r.choice((0x60fe, 0x7ff8))), *W16(out))
+            zp(0x2B, *W16(count))
+            emit(0x20, *W16(pc), 0x73, *W16(out), *W16(0x2400), *W16(count))
     for _ in range(26):
         emit(0xA9, 0x81, 0x53, 8)
         out = 0x8000 + r.choice((r.randrange(0x1C00), r.randrange(0x1C00), r.randrange(0x1F00, 0x2000)))

@@ -442,6 +442,10 @@ Fields without progress of the guest for two `JIT_PAD` (0 and 264):
 - Half of what Fray lost was in two loops: an unpacker with a window of 4 KiB, and a fade that takes about 100 instructions for each color. `src/cpu/jit/loops.c` does them in C
   (`jit_loop`), with the cycles, flags and leftovers of the guest code. Fray loses 135 fields of 5000 instead of 186 (mean of 8 `JIT_PAD`). The other games lose as many as before. The unpacker is on the disc
   twice, so its address may differ. Only the Super CD build has this, `-DFRAY_LOOPS=0` turns it off, and `tests/kernels.py` tests it.
+- The same Super CD code recognizes Yuna's two picture loops wherever they appear in CD RAM. One expands a mask
+  into eight bytes, the other applies an XOR to earlier rows. They stop at bank boundaries and before a guest event.
+  The guest handles the last byte and any subtraction that would set the overflow flag. The XOR loop and Fray's fade
+  start with the same opcode, so a failed match must still check the fade.
 - The 30 fields that Asuka loses in a row at the start of a fight go to the translator: about 30 KiB of new code within a few guest frames.
 - Means over fewer than about 8 `JIT_PAD` do not show differences below 5 fields for Asuka: one run varies by 15. Moving the translator in the instruction cache by steps of 128 bytes
   changed Valis and Fray by 3 fields at most.
