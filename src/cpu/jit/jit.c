@@ -2437,6 +2437,18 @@ static int emit(const Ins *i, int n)
     do_adc_zero(i + 1);
     return 1;
   }
+  if((i->kind == CLA || (i->kind == LDA && i->mode == IM && !i->arg)) && n
+     && (i[1].kind == ROL || i[1].kind == ROR) && i[1].mode == IMP && !i[1].label) {
+    if(fl.c == C_REG) {
+      mov(CY, A);
+      if(i[1].kind == ROR) r2(SHLI, 7, A);
+    } else li(fl.c == C_0 ? 0 : i[1].kind == ROL ? 1 : 0x80, A);
+    fl.c = C_0;
+    c_at = NULL;
+    fl.junk = 0;
+    set_nz(A);
+    return 1;
+  }
   switch(i->kind) {
   case LDA: case LDX: case LDY: {
     int r = i->kind == LDA ? A : i->kind == LDX ? X : Y;
@@ -2453,7 +2465,14 @@ static int emit(const Ins *i, int n)
     }
     break;
   }
-  case STA: store(i, A); break;
+  case STA:
+    /* Clean A before a direct store so the following BEQ/BNE reuses its Z flag without stalling. */
+    if(fl.junk && fl.nz == A && n && !i[1].label && (i[1].kind == BEQ || i[1].kind == BNE)
+       && (i->mode == ZP || (i->mode == AB && work_ram(i->arg))
+           || ((i->mode == ABX || i->mode == ABY) && work_ram(i->arg) && PAGE_OK(i->arg))))
+      clean_a();
+    store(i, A);
+    break;
   case STX: store(i, X); break;
   case STY: store(i, Y); break;
   case STZ: store(i, 0); break;
@@ -2505,6 +2524,38 @@ static int emit(const Ins *i, int n)
     break;
   case ASL: case ROL: case LSR: case ROR: case INC: case DEC:
     if(i->mode == IMP) {
+      if((i->kind == ASL || i->kind == LSR) && n >= 1
+         && i[1].kind == i->kind && i[1].mode == IMP && !i[1].label) {
+        int k = 2;
+        while(k < 8 && k <= n && i[k].kind == i->kind && i[k].mode == IMP && !i[k].label) ++k;
+        int c = i[k - 1].live & F_C;
+        if(i->kind == LSR) {
+          clean_a();
+          if(c) {
+            r2(SHRI, k - 1, A);
+            r2(SHRI, 1, A);
+            c_cc = CC_C;
+            c_at = out;
+            r2(SETF, CC_C, CY);
+          } else {
+            r2(SHRI, k, A);
+            c_at = NULL;
+          }
+          fl.c = C_REG;
+          set_a(0);
+        } else {
+          r2(SHLI, k, A);
+          c_at = NULL;
+          if(c) {
+            mov(A, CY);
+            r2(SHLI, 23, CY);
+            r2(SHRI, 31, CY);
+          }
+          fl.c = C_REG;
+          set_a(1);
+        }
+        return k - 1;
+      }
       set_a(do_shift(i, A));
       break;
     }
@@ -2772,9 +2823,9 @@ static int needed_at(u16 pc)
   const int page = pc >> 13, in_ram = page == block_page && block_ram;
   if(!linkable(page) || (block_work && page == block_page)) return F_LIVE;
   const u8 *code = page == block_page ? block_code : g_hwmap[fixed_bank];
-  int need = 0, open = F_LIVE, ofs = pc & 0x1FFF;
+  int need = 0, open = F_LIVE, ofs = pc & 0x1FFF, jumped = 0;
 #if PCE_CD_MEMORY
-  const int far = pc < block_pc || pc > block_end;
+  int far = pc < block_pc || pc > block_end;
 #endif
   /* In RAM, everything looked at has to stay as it is. */
   for(int count = in_ram ? 6 : LOOK_AHEAD; count > 0; --count) {
@@ -2782,7 +2833,7 @@ static int needed_at(u16 pc)
     int op = code[ofs], cls = op_class[op], flags = ((Ins*)op_info[op])->flags;
     int kind = optab[op][0];
     if(kind == BAD || (in_ram && patched(ofs))) break;
-    if(cls & OP_ENDS && !is_branch(kind) && kind != TAM) break;
+    if(cls & OP_ENDS && !is_branch(kind) && kind != TAM && kind != BRA && kind != JMP) break;
 #if PCE_CD_MEMORY
     /* A change to this instruction has to drop the block. */
     if(in_ram) {
@@ -2793,7 +2844,19 @@ static int needed_at(u16 pc)
     need |= flags & open;
     open &= ~(flags >> 4) & ~flags;
     if(!open) return need;
-    if(is_branch(kind) || kind == TAM) break;
+    if(kind == BRA || (kind == JMP && optab[op][1] == AB)) {
+      if(jumped) break;
+      u16 to = kind == BRA ? (u16)((pc & 0xE000) + ofs + 2 + (s8)code[ofs + 1])
+                           : (u16)(code[ofs + 1] | code[ofs + 2] << 8);
+      if((to >> 13) != page) break;
+      jumped = 1;
+      ofs = to & 0x1FFF;
+#if PCE_CD_MEMORY
+      far = to < block_pc || to > block_end;
+#endif
+      continue;
+    }
+    if(kind == JMP || is_branch(kind) || kind == TAM) break;
     ofs += cls & OP_LEN;
   }
   return need | open;
@@ -2819,27 +2882,77 @@ static int leaves_loop(u16 pc, u16 target)
   return 0;
 }
 
+#if JIT_EXIT_FLAGS
+/* A short branchless leaf subroutine that another leaf may inline without
+ * nesting CALL/RET markers or needing a second return address for rt_stx. */
+static int tiny_leaf(u16 pc, int *count)
+{
+  int ofs = pc & 0x1FFF, cyc = 0;
+  for(int n = 1; n <= 6 && ofs < 0x1FF8; ++n) {
+    const u8 *b = block_code + ofs;
+    int cls = op_class[*b], kind = optab[*b][0], mode = optab[*b][1], len = cls & OP_LEN;
+    cyc += ((Ins*)op_info[*b])->cyc;
+    if(cls & OP_CHECK) cyc += video_cycles(mode, b[1] | b[2] << 8);
+    if(cyc > MAXCYC) return 0;
+    if(kind == RTS) {
+      *count = n;
+      return cyc;
+    }
+    if(kind == BAD || (cls & OP_ENDS) || kind == TII || kind == TIA || kind == TSX || kind == TXS
+       || (kind >= PHP && kind <= PLY)) return 0;
+    if(block_ram) {
+      if(may_be_patched(ofs, len)) return 0;
+      if(kind == STA || kind == STX || kind == STY || kind == STZ || kind == TSB || kind == TRB
+         || kind == RMB || kind == SMB || (kind >= ASL && kind <= INC && mode != IMP)) {
+        u16 a = len == 3 ? (u16)(b[1] | b[2] << 8) : b[1];
+        int direct = mode == ZP || mode == ZPX || mode == ZPY
+          || (mode == AB && (is_io(a) || work_ram(a)))
+          || ((mode == ABX || mode == ABY) && !is_io(a) && PAGE_OK(a) && work_ram(a));
+        if(!direct) return 0;
+      }
+    }
+    ofs += len;
+  }
+  return 0;
+}
+#endif
+
 /* Calling and returning costs more than many short subroutines do themselves.
  * If the one at pc in this bank is straight code up to its RTS, but for
  * branches forward, and leaves the stack alone, it can become part of the block.
  * Returns its cycles with the RTS, and the number of instructions, or 0. */
 static int leaf(u16 pc, int *count)
 {
-  int ofs = pc & 0x1FFF, far = 0, cyc = 0;
+  int ofs = pc & 0x1FFF, far = 0, cyc = 0, extra = 0;
+#if JIT_EXIT_FLAGS
+  int nested = 0;
+#endif
 #if NO_LEAF
   return 0;
 #endif
   if(block_work) return 0;
-  for(int n = 1; n < MAXINS - 1 && ofs < 0x1FF8; ++n) {
+  for(int n = 1; n + extra < MAXINS - 1 && ofs < 0x1FF8; ++n) {
     const u8 *b = block_code + ofs;
     int cls = op_class[*b], kind = optab[*b][0], len = cls & OP_LEN;
     cyc += ((Ins*)op_info[*b])->cyc;
     if(cls & OP_CHECK) cyc += video_cycles(optab[*b][1], b[1] | b[2] << 8);
     if(cyc > MAXCYC) return 0;
     if(kind == RTS) {
-      *count = n;
+      *count = n + extra;
       return ofs >= far ? cyc : 0;
     }
+#if JIT_EXIT_FLAGS
+    if((kind == JSR || kind == BSR) && !nested) {
+      u16 to = kind == JSR ? (u16)(b[1] | b[2] << 8) : (u16)((pc & 0xE000) + ofs + 2 + (s8)b[1]);
+      int sub_n = 0, sub_c = to >> 13 == block_page ? tiny_leaf(to, &sub_n) : 0;
+      if(!sub_c || cyc + sub_c > MAXCYC || n + extra + sub_n >= MAXINS - 1) return 0;
+      cyc += sub_c;
+      extra += sub_n;
+      nested = 1;
+      ofs += len;
+      continue;
+    }
+#endif
     if(kind == BAD || kind == TII || kind == TIA || kind == TSX || kind == TXS || (kind >= PHP && kind <= PLY)) return 0;
     if(cls & OP_ENDS) {
       if(!is_branch(kind) || (s8)b[len - 1] < 0) return 0;
@@ -2984,13 +3097,21 @@ static Ins *before_close(Ins *stop)
 
 static int loop_calls(const Ins *i);
 static int calls;	/* the last instruction repeats a loop with calls, see jit_idle_call */
+#if PCE_CD_MEMORY && JIT_EXIT_FLAGS
+static u16 sub_from[16], sub_to[16];
+static int nsub;
+#else
+static int nsub;
+#endif
 
 static int decode(u16 pc, int *end)
 {
   Ins *i = ins, *const stop = ins + MAXINS;
   const u8 *const code = block_code;
-  int cyc = 0, ofs = pc & 0x1FFF;
-  Ins *call = NULL, *plain = NULL;	/* the call being inlined, one that cannot be */
+  int cyc = 0, ofs = pc & 0x1FFF, call_nsub = 0;
+  Ins *call = NULL, *call2 = NULL, *plain = NULL;	/* the call being inlined, a tiny one inside it, one that cannot be */
+  u16 call2_to = 0;
+  nsub = 0;
   *end = END_FALL;
   for(;; ++i) {
     if(i >= stop) break;
@@ -3030,7 +3151,8 @@ static int decode(u16 pc, int *end)
       if(call) {
 undo:   /* Not this subroutine, then. Start over at the call. */
         i = plain = call;
-        call = NULL;
+        call = call2 = NULL;
+        nsub = call_nsub;
         cyc = i->before;
         pc = i->pc;
         ofs = pc & 0x1FFF;
@@ -3043,10 +3165,28 @@ undo:   /* Not this subroutine, then. Start over at the call. */
     if(i != ins && cyc + i->cyc > MAXCYC) break;
     if((i->kind == JSR || i->kind == BSR) && i != plain) {
       u16 to = i->kind == JSR ? i->arg : i->target;
+#if JIT_EXIT_FLAGS
+      if(call) {
+        int count, c = !call2 && to >> 13 == block_page ? tiny_leaf(to, &count) : 0;
+#if PCE_CD_MEMORY
+        if(nsub >= 16) c = 0;
+#endif
+        if(!c || cyc + i->cyc + c > MAXCYC || i + count >= stop) goto undo;
+        call2 = i;
+        call2_to = to;
+        i->kind = NOP;
+        i->before = cyc;
+        cyc += i->cyc;
+        pc = to;
+        ofs = pc & 0x1FFF;
+        continue;
+      }
+#endif
       int count, c = to >> 13 == block_page ? leaf(to, &count) : 0;
       if(c && c + i->cyc <= MAXCYC) {
         if(cyc + i->cyc + c > MAXCYC || i + count >= stop) break;	/* it fits in the next block */
         call = i;
+        call_nsub = nsub;
         i->kind = CALL;
         i->target = to;
         i->imm = count;
@@ -3058,6 +3198,22 @@ undo:   /* Not this subroutine, then. Start over at the call. */
       }
     }
     if(call && i->kind == RTS) {
+#if JIT_EXIT_FLAGS
+      if(call2) {
+#if PCE_CD_MEMORY
+        sub_from[nsub] = call2_to & 0x1FFF;
+        sub_to[nsub] = i->pc & 0x1FFF;
+        ++nsub;
+#endif
+        i->kind = NOP;
+        i->before = cyc;
+        cyc += i->cyc;
+        pc = call2->pc + modelen[call2->mode];
+        ofs = pc & 0x1FFF;
+        call2 = NULL;
+        continue;
+      }
+#endif
       for(const Ins *k = call + 1; k < i; ++k) if(is_branch(k->kind)) {
         const Ins *j = k + 1;
         while(j < i && j->pc != k->target) ++j;
@@ -3770,12 +3926,22 @@ static void emit_block(int n, int end)
         branch_stub(cc, ST_EXIT, i->target, block_cost - i[1].before - 2, i->live);
       }
     } else if(i == last && end == END_LOOP) {
-      if(idle || calls) canon(F_LIVE);
-      else canon_branch(i, i->kind == BBR || i->kind == BBS ? 0 : i->flags & F_ALL);
-      int cc = condition(i), e = entry_of(i->target);
+      int e = entry_of(i->target);
       u16 *to = lasts(e) ? BLOCK(e) : NULL;
       /* Still the same code? Else leave() has to tell the next block of the chain. */
       if(chained) to = i->target == block_pc ? block_host : NULL;
+      int skip_a = !idle && !calls && fl.junk && fl.nz != A && i->target == block_pc
+        && i->kind != BBR && i->kind != BBS
+        && ((ins[0].flags >> 4) & F_A) && !(ins[0].flags & F_A)
+        && to && out - to < 110 && to - out < 110;
+      if(idle || calls) canon(F_LIVE);
+      else if(skip_a) {
+        Ins tmp = *i;
+        tmp.live &= ~F_A;
+        canon_branch(&tmp, i->flags & F_ALL);
+        fl.junk = 1;
+      } else canon_branch(i, i->kind == BBR || i->kind == BBS ? 0 : i->flags & F_ALL);
+      int cc = condition(i);
       if(idle) branch_stub(cc, ST_IDLE, i->pc, i->target, 0);
       else if(calls) branch_stub(cc, ST_CALLS, i->target, 0, 0);
       else if(to && out - to < 126 && to - out < 126) {
@@ -4320,6 +4486,12 @@ static u32 translate(u16 pc, u32 tab)
       depends_far(bank, c->target & 0x1FFF, c[c->imm].pc & 0x1FFF);
       cover(c->target & 0x1FFF, (c[c->imm].pc & 0x1FFF) + 1);
     }
+#if JIT_EXIT_FLAGS
+    for(int k = 0; k < nsub; ++k) {
+      depends_far(bank, sub_from[k], sub_to[k]);
+      cover(sub_from[k], sub_to[k] + 1);
+    }
+#endif
     if(!bank_protected[bank]) {
       bank_protected[bank] = 1;
       for(int i = 0; i < 8; ++i) if(g_mprmap_val[i] == bank) update_page(i);

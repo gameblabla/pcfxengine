@@ -470,7 +470,7 @@ static inline void mark_sprite(u8 *bits, u16 y, u16 pattern, u16 attr)
   int code = (pattern >> 1) & 511;
   int cells = h == 0 ? 1 : h == 1 ? 5 : 0x55;
   int align = h == 0 ? 7 : h == 1 ? 5 : 1;
-  bits[code >> 3] |= (cells * (1 + 2 * wide)) << (code & align & ~wide);
+  bits[code >> 3] |= (cells + (wide ? cells << 1 : 0)) << (code & align & ~wide);
 }
 
 static u8 *begin_patterns(void)
